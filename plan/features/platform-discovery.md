@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Spec review R-4 clean at 4344b8b; awaiting the owner's acceptance."
+status: planned
+status_description: "Accepted by the owner at 4344b8b on 2026-12-09; tasks next."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
 covers:
