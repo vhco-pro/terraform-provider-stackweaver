@@ -1,0 +1,155 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+)
+
+// agentPoolDataSourceRead reads the forked agent pool data source with config, the way
+// Terraform's plan drives an SDKv2 data source.
+func agentPoolDataSourceRead(t *testing.T, meta ConfiguredClient, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
+	t.Helper()
+	r := dataSourceTFEAgentPool()
+	raw := ctyConfigOf(t, r.CoreConfigSchema().ImpliedType(), config)
+	d, err := r.Diff(context.Background(), &sdkterraform.InstanceState{RawConfig: raw}, sdkterraform.NewResourceConfigRaw(config), meta)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if d == nil {
+		d = &sdkterraform.InstanceDiff{}
+	}
+	d.RawConfig = raw
+	return r.ReadDataApply(context.Background(), d, meta)
+}
+
+func TestAgentPoolDataSourceNativeSchema(t *testing.T) {
+	s := dataSourceTFEAgentPool().Schema
+	for _, k := range []string{
+		"keep_failed_jobs_for", "cpu_limit", "memory_limit", "limits_required", "local_readthrough",
+		"pending_by_engine", "capacity", "in_flight", "headroom",
+	} {
+		a, ok := s[k]
+		if !ok {
+			t.Errorf("attribute %s is missing", k)
+			continue
+		}
+		if !a.Computed || a.Optional || a.Required {
+			t.Errorf("attribute %s must be Computed only", k)
+		}
+	}
+	if dataSourceTFEAgentPool().ReadContext == nil {
+		t.Error("the agent pool data source read must be a ReadContext, so it can return a warning")
+	}
+}
+
+func TestAgentPoolDataSourceReadsNativeSettingsAndQueueDepth(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, native: map[string]any{
+		"keep-failed-jobs-for": 3600, "cpu-limit": "500m", "memory-limit": "1Gi",
+		"limits-required": true, "local-readthrough": false,
+	}}
+	meta := startAgentPoolAPI(t, api)
+
+	state, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"})
+	if len(diags) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diags)
+	}
+	want := map[string]string{
+		"id": "apool-1", "keep_failed_jobs_for": "3600", "cpu_limit": "500m", "memory_limit": "1Gi",
+		"limits_required": "true", "local_readthrough": "false",
+		"pending_by_engine.%": "3", "pending_by_engine.tofu": "1", "pending_by_engine.ansible": "2",
+		"pending_by_engine.any": "1", "capacity": "6", "in_flight": "2", "headroom": "4",
+	}
+	for k, v := range want {
+		if state.Attributes[k] != v {
+			t.Errorf("%s = %q, want %q", k, state.Attributes[k], v)
+		}
+	}
+	var paths []string
+	for _, r := range api.take() {
+		paths = append(paths, r.method+" "+r.path)
+	}
+	if !strings.Contains(strings.Join(paths, ","), "GET /api/v2/agent-pools/apool-1/queue-depth") {
+		t.Errorf("requests %v did not read the queue depth", paths)
+	}
+}
+
+func TestAgentPoolDataSourceQueueDepthForbidden(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, queueDepthStatus: http.StatusForbidden, native: map[string]any{
+		"keep-failed-jobs-for": 3600, "cpu-limit": "500m", "memory-limit": "",
+		"limits-required": false, "local-readthrough": true,
+	}}
+	meta := startAgentPoolAPI(t, api)
+
+	state, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"})
+	if diags.HasError() {
+		t.Fatalf("a refused queue-depth read failed the lookup: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	if msg := diags[0].Summary + " " + diags[0].Detail; !strings.Contains(msg, "runner:register") {
+		t.Errorf("warning %q does not name runner:register", msg)
+	}
+	if state.Attributes["id"] != "apool-1" || state.Attributes["cpu_limit"] != "500m" || state.Attributes["keep_failed_jobs_for"] != "3600" {
+		t.Errorf("the pool and its settings were not kept: %v", state.Attributes)
+	}
+	for _, k := range []string{"capacity", "in_flight", "headroom", "pending_by_engine.%", "pending_by_engine.tofu"} {
+		if v, ok := state.Attributes[k]; ok {
+			t.Errorf("%s = %q, want null", k, v)
+		}
+	}
+}
+
+func TestAgentPoolDataSourceQueueDepthOtherErrorFails(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", queueDepthStatus: http.StatusInternalServerError}
+	meta := startAgentPoolAPI(t, api)
+	if _, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"}); !diags.HasError() {
+		t.Fatal("a queue-depth read answered 500 returned no error")
+	}
+}
+
+// --- acceptance tests ---
+
+func TestAccStackweaverAgentPoolDataSource_native(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	poolID := testAccAgentPoolFixture(t)
+	doc := testAccAPI(t, http.MethodGet, "/agent-pools/"+poolID, nil)
+	poolName, _ := testAccAttribute(doc, "name").(string)
+	testAccAPI(t, http.MethodPatch, "/agent-pools/"+poolID, map[string]any{"data": map[string]any{
+		"type": "agent-pools", "attributes": map[string]any{"cpu-limit": "500m", "keep-failed-jobs-for": 3600},
+	}})
+	const name = "data.stackweaver_agent_pool.test"
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: `
+data "stackweaver_agent_pool" "test" {
+  name         = "` + poolName + `"
+  organization = "` + testAccOrganization() + `"
+}
+`,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(name, "id", poolID),
+					tfresource.TestCheckResourceAttr(name, "cpu_limit", "500m"),
+					tfresource.TestCheckResourceAttr(name, "keep_failed_jobs_for", "3600"),
+					tfresource.TestCheckResourceAttr(name, "local_readthrough", "true"),
+					tfresource.TestCheckResourceAttrSet(name, "capacity"),
+					tfresource.TestCheckResourceAttrSet(name, "headroom"),
+					tfresource.TestCheckResourceAttrSet(name, "pending_by_engine.tofu"),
+				),
+			},
+		},
+	})
+}
