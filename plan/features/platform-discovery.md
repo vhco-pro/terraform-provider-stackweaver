@@ -184,3 +184,97 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | R-1 | spec | `2c7a311` | claude-opus-5-5 | procedural | 3 blocking, 8 should-fix, 2 nits; revised |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context (Background, Administrators bullet); Context (Owner summary, "the provider passes the API's refusal through otherwise"); Design D1 (last two sentences); Test Plan AC-01 (TestAccStackweaverPlatformAdmin_forbidden)
+EVIDENCE: Context says "a caller without the role 404 "User not found, or client is not an administrator." (admin_users.go:154-169)", and D1 says "A token without the role gets the API's 404 sentence, which the error explains as a missing platform administrator token." At Stackweaver d3c04fd82, every admin route calls platformadmin.Service.Require first (admin_users.go:86 and :148). A caller without the role gets `jsonapi.WriteErrorNoDetail(c, http.StatusNotFound, "Not Found")`, a 404 with no detail at all (backend/internal/services/platformadmin/service.go:91-100). The sentence at admin_users.go:154 and :160 is sent only to an administrator whose target id is malformed or unknown. Create's first call is the `GET /admin/users?q=` lookup, so a token without the role never sees that sentence. An implementer who keys the explanation on the sentence will never show it, and will show the "missing token" explanation for an unknown user id instead. Require also refuses an organization-bound token and a user token without the platform:admin scope in the same way (service.go:106-121). (api-parity lens)
+PROPOSAL: State that a caller without the role gets a bare 404 "Not Found" with no detail on every admin route, including the lookup. Have D1 map a detail-less 404 from these routes to the missing-token explanation. Align the Owner summary with D1.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context (Background, Work items and Placement bullets); Design D2 (stackweaver_work_item, stackweaver_work_items, stackweaver_run_placement); Design D3; Scope
+EVIDENCE: The placement record on the wire also carries `queue-position` (backend/internal/api/v2/placement/placement.go:33-35). The cited range placement.go:19-32 stops just before it, so the doc's queue field list ("queue-reason, queue-cap, queue-in-flight") and D2's "the placement record and queue fields" leave it out. The work item attributes also include `commit` and `output` (work_items.go:31, :33), and the doc's list omits both. `output` is sent only by `GET /work-items/:id`, never by the list (work_items.go:106 passes withOutput false, :130 passes true), so stackweaver_work_item and stackweaver_work_items differ on that attribute, and the doc decides neither whether to expose it nor how. The JSON:API types are also unnamed: `placements` (run_placement.go:15), `work-items` (work_items.go:166), `platform-settings` (platform_settings.go:45). The work item relationship types are unnamed too (agent-pools, ansible-playbooks, ansible-inventories, inventory-sources, runs, work_items.go:149-163), along with the always-present `organization` relationship (:146). (api-parity lens)
+PROPOSAL: List the full placement record including `queue-position`, and add `commit` to the work item attributes. Decide whether `output` is exposed (on the single read only, or not at all) and say so. Name each resource's JSON:API type and each relationship key.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context (Background, Platform settings, Work items and Placement bullets); Design D2 (stackweaver_platform_settings, work item and placement data sources)
+EVIDENCE: The doc names no nullability. On the wire, `deployment.mirror` is null when jobs use the public upstreams (platform_settings_deployment.go:28-29, set only at :87-99). `identity-binding-id`, `queue-cap`, `queue-in-flight` and `queue-position` are nullable pointers (placement.go:25, :31-35), and queue-cap and queue-in-flight are null off a hosted pool. Work item `queued-at`, `started-at` and `finished-at` are nullable (work_items.go:34-36). D2 says only "a `deployment` block mirroring the API object in snake case". An implementer could model `mirror` as a non-null nested block, or map null queue-cap to 0, and the doc's own comment at placement.go:27-29 says 0 means unlimited. A null cap would then read as "unlimited". (api-parity lens)
+PROPOSAL: State per attribute which values can be null and that the provider keeps null as null: `mirror` is null when no mirror is configured, the placement pointers and queue fields are null off a hosted pool, and the work item timestamps are null until set.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope (stackweaver_ansible_job bullet); Design D3
+EVIDENCE: Scope gives the job resource "computed `placement` and `queue_reason`", and D3 says it "maps `placement` and `queue-reason` from its existing native read". The job resource has no top-level `queue-reason`. The only one is inside `placement` (job_types.go:65 `Placement placement.Attributes json:"placement"`; placement.go:30), and the job handler fills it through placement.WithQueue (handlers/ansible/jobs.go:533). The provider's existing native client does not decode placement at all: jobResource lists status, extra-vars, started-at, finished-at, exit-code and host counts only (internal/stackweaver/ansible_job.go:90-103). So the client struct needs extending, which "existing native read" hides. Two implementers would differ on whether `queue_reason` is a top-level copy, part of the nested object, or both.
+PROPOSAL: Say that D3 extends AnsibleJobsService's jobResource with the `placement` object, and state whether `queue_reason` is a top-level copy of `placement.queue-reason` or only a nested attribute.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter covers
+EVIDENCE: covers lists internal/stackweaver/ and four named files under internal/provider/ (data_source_current_user.go, resource_stackweaver_ansible_job.go, provider.go, provider_next.go). The new resource and five new data sources in Scope will be new files under internal/provider/, for example a resource_stackweaver_platform_admin.go and its tests. No covers path matches them. A later change to them would not make this feature's reviews stale, and feature_tree_clean would not see uncommitted work in them. The convention says covers "lists every path whose change can affect the feature".
+PROPOSAL: Add covers entries for the new provider files, for example name globs per new surface or internal/provider/ as a whole, plus their acceptance test files.
+
+FINDING: F-06
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D1
+EVIDENCE: D1 makes `email` Required and ForceNew, and Read "looks the user up by email". The lookup matches case-insensitively (admin_users.go:103 GetByEmailCaseInsensitive), and the API returns the stored address (admin_users.go:69). D1 does not say whether Read writes the API's email back into state. If it does, a config written as `Ops@Example.com` against a stored `ops@example.com` plans a replacement on every run, which revokes and regrants the role. D1 also makes the declared check "a `ModifyPlan` check on create" that needs an API lookup by email, but does not say what happens when `email` is unknown at plan time, for example taken from another resource. `q` must also be one full address or the API answers 400 (admin_users.go:94 with isFullEmail).
+PROPOSAL: State that Read keeps the configured email (or compares case-insensitively and keeps state as configured), so case never causes a diff. Say that the ModifyPlan check is skipped when email is unknown and the declared refusal then comes from create. Validate the email format at plan time.
+
+FINDING: F-07
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D1; Acceptance Criteria AC-01
+EVIDENCE: The plan-time refusal applies only "on create". An operator who later adds a managed user's email to STACKWEAVER_PLATFORM_ADMINS makes them declared. Read then finds them still an administrator and keeps them in state, and destroy calls revoke_admin, which answers 422 (service.go:244-245, admin_users.go:165-166). D1's delete treats only "User is not an administrator." as success, so the destroy fails with no defined behavior. The reverse case is also undefined: a declared user dropped from the deployment list becomes a plain user or loses the role at startup reconcile (service.go:192-210).
+PROPOSAL: Define the behavior for a managed user who becomes declared. One option: Read reports `declared = true` and plan shows an error or warning, and Delete treats the 422 as success after removing the resource from state with a warning. Add a unit test row for it.
+
+FINDING: F-08
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-01; Design D1; Test Plan AC-01
+EVIDENCE: AC-01 says "without the role the apply fails with an explanation". D1's create-time ModifyPlan check must call `GET /admin/users?q=` during plan, and a token without the role gets 404 there (service.go:91-100). A correct implementation therefore fails at plan, not at apply. TestAccStackweaverPlatformAdmin_forbidden only "expects the error". Two implementers would place the refusal differently: one swallows the lookup error at plan and fails at apply, the other fails at plan.
+PROPOSAL: Say where the missing-token error appears, at plan from the ModifyPlan lookup or at apply, and word AC-01 and the forbidden test to match.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-01, AC-02, AC-03
+EVIDENCE: These rows need a platform administrator token (minted interactively, out of scope per Scope), an ordinary token, an existing second user to grant, and the declared administrator's email. Only AC-05 names its fixture variable (`STACKWEAVER_ACC_VCS_CONNECTION_ID`) and its skip behavior. A user row exists only after that person has signed in, so "grant a second user" names no user the test can create. The rows say neither how the test gets the admin token or the second user's email nor what happens when they are unset. On a slot the declared administrator comes from ZITADEL_ADMIN_USERNAME when STACKWEAVER_PLATFORM_ADMINS is unset (backend/internal/services/platformadmin/declared.go:34-40; deploy/docker-compose.yml:288-292). Per the product profile, a proof-execution gap where the criterion can still be proven is should-fix.
+PROPOSAL: Name the environment variables for the admin token, the ordinary token, the second user's email and the declared administrator's email, and say that each test skips with a message when they are unset and is run when evidence is recorded.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-04; Acceptance Criteria AC-04
+EVIDENCE: The row checks that "`terraform show -json` contains no token or certificate text". The mirror block exists only when a mirror is configured (platform_settings_deployment.go:87-99), and the row does not require the slot to configure one with a Galaxy token, a CA bundle and a proxy URL with user information. On a slot without a mirror, the check passes for an implementation that copied secrets, because there are none to copy.
+PROPOSAL: Require the slot to set a mirror with a Galaxy server token, CA certificates and a proxy URL with credentials, and assert that `has_token` and `has_ca_certificates` are true while none of those values appears in the JSON.
+
+FINDING: F-11
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D2 (stackweaver_work_items); Scope
+EVIDENCE: stackweaver_work_items reads "every page" of `GET /organizations/:name/work-items` (work_items.go:98-108; pages of at most 100). Every sync is a work item: playbook snapshots, inventory syncs, configuration snapshots for every run and module tag snapshots (core/models/work_item.go:22-29). The repository has no retention or pruning of work items (no prune function under core/repository or backend/internal). An organization with scheduled syncs therefore makes the data source fetch an ever-growing list on every plan and store it in state. The proportionate alternative is a bound: a `limit` (newest N) argument, or filtering client-side by kind or target id after reading a bounded number of pages.
+PROPOSAL: Give stackweaver_work_items a bound, such as a `limit` argument with a default, and optional `kind` and target filters. State the bound in D2 and test it.
+
+FINDING: F-12
+KIND: judgement
+SEVERITY: nit
+WHERE: Design D3
+EVIDENCE: D3 adds "a native read of `/account/details` for the three attributes" beside the go-tfe read. go-tfe v1.112.0 already decodes `is-site-admin` (User.IsSiteAdmin) and `permissions.can-create-organizations` (UserPermissions.CanCreateOrganizations) from the same response (go-tfe user.go). Only `platform-admin-declared` needs a native decode. The design makes two requests to the same endpoint where one would do.
+PROPOSAL: Take `is_site_admin` and `can_create_organizations` from the go-tfe User, and read only `platform-admin-declared` natively. Alternatively, record why a second request is preferred.
+
+FINDING: F-13
+KIND: factual
+SEVERITY: nit
+WHERE: Scope ("A provider guide note"); Acceptance Criteria AC-07; Test Plan AC-07
+EVIDENCE: The tree at 2c7a311 has no guides directory under website/docs/. The only provider-level page is website/docs/index.html.markdown. Scope, AC-07 and the AC-07 row all say "the provider guide" without naming the file the grep checks.
+PROPOSAL: Name the page, for example website/docs/index.html.markdown, in Scope and the AC-07 row.
