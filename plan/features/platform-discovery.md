@@ -276,6 +276,7 @@ None.
 | 2026-12-08 | R-2 | spec | `9327fa6` | claude-opus-5-5 | procedural | 0 blocking, 9 should-fix, 1 nit; revised |
 | 2026-12-08 | R-3 | spec | `d5c07e5` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
 | 2026-12-08 | R-4 | spec | `4344b8b` | claude-opus-5-5 | procedural | clean; acceptance requested |
+| 2026-12-09 | R-4 | spec | `4344b8b` | n/a | n/a | accepted by owner |
 
 ### R-1
 
