@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -211,25 +212,82 @@ func ctyConfigOf(t *testing.T, ty cty.Type, config map[string]any) cty.Value {
 }
 
 // agentPoolApply plans config against prior (nil to create) and applies the plan with the forked
-// agent pool resource, the way Terraform's apply drives an SDKv2 resource.
+// agent pool resource in the two phases Terraform drives an SDKv2 resource through: the plan as
+// PlanResourceChange builds it (the proposed new state diffed with CustomizeDiff), then the apply
+// as ApplyResourceChange builds it (DiffFromValues of the prior and planned values, without
+// CustomizeDiff).
 func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
 	t.Helper()
+	ctx := context.Background()
 	r := resourceTFEAgentPool()
-	raw := ctyConfigOf(t, r.CoreConfigSchema().ImpliedType(), config)
-	state := &sdkterraform.InstanceState{RawConfig: raw}
+	block := r.CoreConfigSchema()
+	ty := block.ImpliedType()
+	configVal := ctyConfigOf(t, ty, config)
+
+	// Plan.
+	planState := &sdkterraform.InstanceState{RawConfig: configVal}
+	priorVal := cty.NullVal(ty)
 	if prior != nil {
-		state.ID = prior["id"]
-		state.Attributes = prior
+		planState.ID = prior["id"]
+		planState.Attributes = prior
+		v, err := planState.AttrsAsObjectValue(ty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorVal = v
 	}
-	d, err := r.Diff(context.Background(), state, sdkterraform.NewResourceConfigRaw(config), meta)
+	proposed := map[string]cty.Value{}
+	for name, at := range ty.AttributeTypes() {
+		attr := block.Attributes[name]
+		switch c := configVal.GetAttr(name); {
+		case !c.IsNull():
+			proposed[name] = c
+		case !priorVal.IsNull() && attr.Computed:
+			proposed[name] = priorVal.GetAttr(name)
+		case attr.Computed:
+			proposed[name] = cty.UnknownVal(at)
+		default:
+			proposed[name] = cty.NullVal(at)
+		}
+	}
+	planDiff, err := r.SimpleDiff(ctx, planState, sdkterraform.NewResourceConfigShimmed(cty.ObjectVal(proposed), block), meta)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	if d == nil {
-		return state, nil
+	if planDiff == nil || len(planDiff.Attributes) == 0 {
+		// No change planned: Terraform does not apply.
+		return planState, nil
 	}
-	d.RawConfig = raw
-	return r.Apply(context.Background(), state, d, meta)
+	plannedState := planState.MergeDiff(planDiff)
+	plannedVal, err := plannedState.AttrsAsObjectValue(ty)
+	if err != nil {
+		t.Fatalf("planned value: %v", err)
+	}
+	if prior == nil {
+		m := plannedVal.AsValueMap()
+		m["id"] = cty.UnknownVal(cty.String)
+		plannedVal = cty.ObjectVal(m)
+	}
+
+	// Apply.
+	applyState, err := r.ShimInstanceStateFromValue(priorVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := schema.DiffFromValues(ctx, priorVal, plannedVal, configVal, r)
+	if err != nil {
+		t.Fatalf("apply diff: %v", err)
+	}
+	if d == nil {
+		d = &sdkterraform.InstanceDiff{Attributes: map[string]*sdkterraform.ResourceAttrDiff{}, RawConfig: configVal, RawPlan: plannedVal, RawState: priorVal}
+	}
+	for k, a := range d.Attributes {
+		a.RequiresNew = false
+		if _, ok := applyState.Attributes[k]; a.NewRemoved && !ok {
+			delete(d.Attributes, k)
+		}
+	}
+	return r.Apply(ctx, applyState, d, meta)
 }
 
 // agentPoolPrior is a state of apool-1 with the given native settings.
@@ -445,6 +503,30 @@ func TestAgentPoolResetValuesReadLikeANewPool(t *testing.T) {
 		if state.Attributes[k] != v {
 			t.Errorf("state %s = %q, want %q", k, state.Attributes[k], v)
 		}
+	}
+}
+
+// TestAgentPoolConfiguredEmptyLimitPlansUpdate: the legacy SDK reads a configured "" over a set
+// Computed string as unset; the CustomizeDiff plans it, so clearing one limit reaches the API.
+func TestAgentPoolConfiguredEmptyLimitPlansUpdate(t *testing.T) {
+	api := &agentPoolAPI{native: map[string]any{
+		"keep-failed-jobs-for": 0, "cpu-limit": "500m", "memory-limit": "",
+		"limits-required": false, "local-readthrough": true,
+	}}
+	meta := startAgentPoolAPI(t, api)
+	state, diags := agentPoolApply(t, meta, agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "", "keep_failed_jobs_for": "0",
+		"limits_required": "false", "local_readthrough": "true",
+	}), map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": ""})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	w := writes(api.take())
+	if len(w) != 1 || w[0].goTFE || w[0].body != `{"data":{"attributes":{"cpu-limit":""},"type":"agent-pools"}}` {
+		t.Fatalf("writes = %+v, want one native PATCH clearing cpu-limit", w)
+	}
+	if state.Attributes["cpu_limit"] != "" {
+		t.Errorf("state cpu_limit = %q, want \"\"", state.Attributes["cpu_limit"])
 	}
 }
 
