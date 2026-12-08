@@ -35,6 +35,8 @@ import (
 	sdkdiag "github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -803,8 +805,10 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 		api := &levelAPI{}
 		meta := startLevelAPI(t, api)
 		r := resourceTFEOrganization()
+		// The native settings in the configuration change none of go-tfe's bytes.
 		state, diags := levelSDKApply(t, r, meta, nil, map[string]any{
 			"name": "acme", "email": "admin@example.com", "session_timeout_minutes": 20,
+			"run_timeout": 3600, "tofu_run_image_id": "ri-1", "default_terraform_version": "1.9.0",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
@@ -813,6 +817,7 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 
 		_, diags = levelSDKApply(t, r, meta, state, map[string]any{
 			"name": "acme", "email": "ops@example.com", "session_timeout_minutes": 30,
+			"run_timeout": 7200, "tofu_run_image_id": "", "default_terraform_version": "",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
@@ -860,4 +865,117 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 		}
 		levelCheckGolden(t, "workspace_gotfe_update.golden", levelFormatWrites(levelWrites(api.take(), true)))
 	})
+}
+
+// --- acceptance fixtures ---
+
+// levelAccPreCheck skips an acceptance test that creates fixtures in its body unless TF_ACC and
+// the connection variables are set.
+func levelAccPreCheck(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("skipping: set TF_ACC to run this acceptance test")
+	}
+	testAccStackweaverPreCheck(t)
+}
+
+// levelAccOrganization creates an organization through the API, deleted at the end of the test,
+// and returns its name. The test owns it, so it may change every setting.
+func levelAccOrganization(t *testing.T) string {
+	t.Helper()
+	name := testAccName("lvl-org")
+	return testAccCreate(t, "/organizations", "organizations",
+		map[string]any{"name": name, "email": levelAccEmail}, nil, "/organizations/%s")
+}
+
+// levelAccEmail is the email of the organizations the tests create.
+const levelAccEmail = "tf-acc@example.com"
+
+// levelAccRunImage creates a run image of kind ("tofu" or "ansible") in org and returns its id.
+func levelAccRunImage(t *testing.T, org, kind string) string {
+	t.Helper()
+	return testAccCreate(t, "/organizations/"+org+"/run-images", "run-images", map[string]any{
+		"name": testAccName("image-" + kind), "kind": kind, "image": "ghcr.io/example/" + kind + ":1",
+	}, nil, "/run-images/%s")
+}
+
+// levelAccAgentPool creates an agent pool in org and returns its id.
+func levelAccAgentPool(t *testing.T, org string) string {
+	t.Helper()
+	return testAccCreate(t, "/organizations/"+org+"/agent-pools", "agent-pools",
+		map[string]any{"name": testAccName("pool")}, nil, "/agent-pools/%s")
+}
+
+// levelAccBinding creates an identity binding on agent pool pool and returns its id.
+func levelAccBinding(t *testing.T, pool string) string {
+	t.Helper()
+	return testAccCreate(t, "/agent-pools/"+pool+"/identity-bindings", "identity-bindings", map[string]any{
+		"name": testAccName("binding"), "mechanism": "azure-workload-identity", "service-account": "sw-acc-level",
+		"annotations": map[string]any{"azure.workload.identity/client-id": "11111111-1111-1111-1111-111111111111"},
+	}, nil, "/identity-bindings/%s")
+}
+
+// levelAccStateID reads the id of resource name from the state.
+func levelAccStateID(s *terraform.State, name string) (string, error) {
+	rs, ok := s.RootModule().Resources[name]
+	if !ok {
+		return "", fmt.Errorf("resource %s not found in state", name)
+	}
+	return rs.Primary.ID, nil
+}
+
+// levelAccValue normalizes an attribute the API answered for comparison: JSON numbers are integers.
+func levelAccValue(v any) string {
+	if f, ok := v.(float64); ok {
+		return fmt.Sprint(int64(f))
+	}
+	return fmt.Sprint(v)
+}
+
+// levelAccCheckAPI compares the attributes the API reads at pathOf(id) with want (nil for null),
+// id being resource name's id in state.
+func levelAccCheckAPI(t *testing.T, name string, pathOf func(id string) string, want map[string]any) tfresource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		id, err := levelAccStateID(s, name)
+		if err != nil {
+			return err
+		}
+		doc := testAccAPI(t, http.MethodGet, pathOf(id), nil)
+		for k, v := range want {
+			if got := levelAccValue(testAccAttribute(doc, k)); got != levelAccValue(v) {
+				return fmt.Errorf("the API reads %s = %s, want %s", k, got, levelAccValue(v))
+			}
+		}
+		return nil
+	}
+}
+
+// levelAccNotTainted checks that resource name is in state and not tainted.
+func levelAccNotTainted(name string) tfresource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[name]
+		if !ok {
+			return fmt.Errorf("%s is not in state", name)
+		}
+		if rs.Primary.Tainted {
+			return fmt.Errorf("%s is tainted", name)
+		}
+		return nil
+	}
+}
+
+// levelAccLiveMeta returns a provider meta for the live API authenticated with token, for tests
+// that drive a resource's functions directly.
+func levelAccLiveMeta(t *testing.T, token string) ConfiguredClient {
+	t.Helper()
+	host := strings.TrimSpace(os.Getenv("TFE_HOSTNAME"))
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: "https://" + host, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: "https://" + host, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ConfiguredClient{Client: tfeClient, Organization: testAccOrganization(), Stackweaver: sw}
 }
