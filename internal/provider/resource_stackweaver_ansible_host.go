@@ -281,25 +281,11 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
+	id := state.ID.ValueString()
+	options, d := hostUpdateOptions(ctx, plan, state)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-
-	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	hostname := plan.Hostname.ValueString()
-	port := plan.Port.ValueInt64()
-
-	options := stackweaver.AnsibleHostUpdateOptions{
-		Name:        &name,
-		Description: &description,
-		Hostname:    &hostname,
-		Port:        &port,
-		Variables:   vars,
-		Enabled:     boolPointer(plan.Enabled),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible host %s", id))
@@ -314,7 +300,72 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, hostStateAfterUpdate(plan, model))...)
+}
+
+// hostUpdateOptions sends only the attributes whose known planned value differs from the state
+// (D9), so an update never overwrites a value another writer, such as a sync, stored since.
+func hostUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleHost) (stackweaver.AnsibleHostUpdateOptions, diag.Diagnostics) {
+	var opts stackweaver.AnsibleHostUpdateOptions
+	var diags diag.Diagnostics
+	opts.Name = changedString(plan.Name, state.Name)
+	opts.Description = changedString(plan.Description, state.Description)
+	opts.Hostname = changedString(plan.Hostname, state.Hostname)
+	if !plan.Port.IsUnknown() && !plan.Port.Equal(state.Port) {
+		port := plan.Port.ValueInt64()
+		opts.Port = &port
+	}
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.Equal(state.Enabled) {
+		opts.Enabled = boolPointer(plan.Enabled)
+	}
+	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
+		vars, d := mapVariables(ctx, plan.Variables)
+		diags.Append(d...)
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		opts.Variables = vars
+	}
+	return opts, diags
+}
+
+// hostStateAfterUpdate is the state an update writes (D9): every attribute known in the plan keeps
+// its planned value, and the response supplies the computed fields and any planned-unknown
+// attribute. Taking the whole response would fail the apply with Terraform's inconsistent-result
+// error when another writer changed an unsent attribute between plan and apply; the next refresh
+// shows that writer's value instead.
+func hostStateAfterUpdate(plan, response modelStackweaverAnsibleHost) modelStackweaverAnsibleHost {
+	m := plan
+	m.ID, m.InventoryID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.InventoryID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	if plan.Name.IsUnknown() {
+		m.Name = response.Name
+	}
+	if plan.Description.IsUnknown() {
+		m.Description = response.Description
+	}
+	if plan.Hostname.IsUnknown() {
+		m.Hostname = response.Hostname
+	}
+	if plan.Port.IsUnknown() {
+		m.Port = response.Port
+	}
+	if plan.Variables.IsUnknown() {
+		m.Variables = response.Variables
+	}
+	if plan.Enabled.IsUnknown() {
+		m.Enabled = response.Enabled
+	}
+	return m
+}
+
+// changedString returns the planned value to send when it is known and differs from the state
+// ("" for a removed value), or nil.
+func changedString(plan, state types.String) *string {
+	if plan.IsUnknown() || plan.Equal(state) {
+		return nil
+	}
+	v := plan.ValueString()
+	return &v
 }
 
 // Delete implements resource.Resource.

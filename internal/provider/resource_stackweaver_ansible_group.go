@@ -258,22 +258,11 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
+	id := state.ID.ValueString()
+	options, d := groupUpdateOptions(ctx, plan, state)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-
-	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	parentID := plan.ParentID.ValueString()
-
-	options := stackweaver.AnsibleGroupUpdateOptions{
-		Name:        &name,
-		Description: &description,
-		Variables:   vars,
-		ParentID:    &parentID,
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible group %s", id))
@@ -288,7 +277,46 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, groupStateAfterUpdate(plan, model))...)
+}
+
+// groupUpdateOptions sends only the attributes whose known planned value differs from the state
+// (D9); a removed parent is sent as "", which detaches the group.
+func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
+	var opts stackweaver.AnsibleGroupUpdateOptions
+	var diags diag.Diagnostics
+	opts.Name = changedString(plan.Name, state.Name)
+	opts.Description = changedString(plan.Description, state.Description)
+	opts.ParentID = changedString(plan.ParentID, state.ParentID)
+	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
+		vars, d := mapVariables(ctx, plan.Variables)
+		diags.Append(d...)
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		opts.Variables = vars
+	}
+	return opts, diags
+}
+
+// groupStateAfterUpdate keeps every known planned value and takes the computed fields and any
+// planned-unknown attribute from the response, as hostStateAfterUpdate does.
+func groupStateAfterUpdate(plan, response modelStackweaverAnsibleGroup) modelStackweaverAnsibleGroup {
+	m := plan
+	m.ID, m.InventoryID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.InventoryID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	if plan.Name.IsUnknown() {
+		m.Name = response.Name
+	}
+	if plan.Description.IsUnknown() {
+		m.Description = response.Description
+	}
+	if plan.ParentID.IsUnknown() {
+		m.ParentID = response.ParentID
+	}
+	if plan.Variables.IsUnknown() {
+		m.Variables = response.Variables
+	}
+	return m
 }
 
 // Delete implements resource.Resource.

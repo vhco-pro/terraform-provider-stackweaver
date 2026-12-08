@@ -1,0 +1,195 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+)
+
+func testHostModel(description, hostname string) modelStackweaverAnsibleHost {
+	vars, _ := types.MapValue(types.StringType, map[string]attr.Value{"a": types.StringValue("1")})
+	return modelStackweaverAnsibleHost{
+		ID: types.StringValue("h1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web1"),
+		Description: types.StringValue(description), Hostname: types.StringValue(hostname),
+		Port: types.Int64Value(22), Variables: vars, Enabled: types.BoolValue(true),
+		SourceID: types.StringNull(), CreatedAt: types.StringValue("c"), UpdatedAt: types.StringValue("u1"),
+	}
+}
+
+// TestHostUpdateOptionsChangedOnly pins D9: only attributes whose known planned value differs from
+// state are sent.
+func TestHostUpdateOptionsChangedOnly(t *testing.T) {
+	ctx := context.Background()
+	state := testHostModel("old", "10.0.0.1")
+	plan := testHostModel("new", "10.0.0.1")
+	opts, diags := hostUpdateOptions(ctx, plan, state)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if opts.Description == nil || *opts.Description != "new" {
+		t.Errorf("description = %v, want \"new\"", opts.Description)
+	}
+	if opts.Name != nil || opts.Hostname != nil || opts.Port != nil || opts.Variables != nil || opts.Enabled != nil {
+		t.Errorf("unchanged attributes were sent: %+v", opts)
+	}
+
+	plan.Variables = types.MapUnknown(types.StringType)
+	opts, _ = hostUpdateOptions(ctx, plan, state)
+	if opts.Variables != nil {
+		t.Errorf("an unknown planned variables map was sent: %v", opts.Variables)
+	}
+}
+
+// TestHostStateAfterUpdateKeepsPlan pins D9's state rule: known planned values stay, even when the
+// response carries another writer's value; computed fields and unknown planned values come from
+// the response.
+func TestHostStateAfterUpdateKeepsPlan(t *testing.T) {
+	plan := testHostModel("new", "10.0.0.1")
+	plan.Variables = types.MapUnknown(types.StringType)
+	plan.UpdatedAt = types.StringUnknown()
+	response := testHostModel("new", "10.9.9.9")
+	response.UpdatedAt = types.StringValue("u2")
+
+	got := hostStateAfterUpdate(plan, response)
+	if got.Hostname.ValueString() != "10.0.0.1" {
+		t.Errorf("hostname = %v, want the planned 10.0.0.1, not the other writer's value", got.Hostname)
+	}
+	if got.UpdatedAt.ValueString() != "u2" {
+		t.Errorf("updated_at = %v, want the response's u2", got.UpdatedAt)
+	}
+	if got.Variables.IsUnknown() || got.Variables.IsNull() {
+		t.Errorf("variables = %v, want the response's map for an unknown planned value", got.Variables)
+	}
+}
+
+// TestGroupUpdateOptionsChangedOnly pins D9 for groups.
+func TestGroupUpdateOptionsChangedOnly(t *testing.T) {
+	ctx := context.Background()
+	vars, _ := types.MapValue(types.StringType, map[string]attr.Value{})
+	state := modelStackweaverAnsibleGroup{
+		ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
+		Description: types.StringValue("old"), Variables: vars, ParentID: types.StringValue("p1"),
+		SourceID: types.StringNull(), CreatedAt: types.StringValue("c"), UpdatedAt: types.StringValue("u1"),
+	}
+	plan := state
+	plan.Description = types.StringValue("new")
+	opts, diags := groupUpdateOptions(ctx, plan, state)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if opts.Description == nil || *opts.Description != "new" || opts.Name != nil || opts.ParentID != nil || opts.Variables != nil {
+		t.Errorf("options = %+v, want only description", opts)
+	}
+	plan.ParentID = types.StringNull()
+	opts, _ = groupUpdateOptions(ctx, plan, state)
+	if opts.ParentID == nil || *opts.ParentID != "" {
+		t.Errorf("removed parent: parent_id = %v, want \"\"", opts.ParentID)
+	}
+}
+
+// testAccHostChangeHostname is a PreApply plan check that changes the host's hostname through the
+// API after the plan is saved and before it is applied, as a sync would.
+type testAccHostChangeHostname struct{ addr, hostname string }
+
+func (c testAccHostChangeHostname) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.addr {
+			continue
+		}
+		before, _ := rc.Change.Before.(map[string]any)
+		id, _ := before["id"].(string)
+		_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/hosts/"+id, map[string]any{
+			"data": map[string]any{"type": "ansible-hosts", "attributes": map[string]any{"hostname": c.hostname}},
+		}, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			resp.Error = fmt.Errorf("changing the hostname: %w", err)
+		} else if status != http.StatusOK {
+			resp.Error = fmt.Errorf("changing the hostname: status %d", status)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s not in the plan", c.addr)
+}
+
+// testAccHostDriftIn is a post-refresh plan check that finds the hostname change in the plan's
+// resource drift.
+type testAccHostDriftIn struct{ addr, hostname string }
+
+func (c testAccHostDriftIn) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceDrift {
+		if rc.Address != c.addr {
+			continue
+		}
+		after, _ := rc.Change.After.(map[string]any)
+		if after["hostname"] == c.hostname {
+			return
+		}
+	}
+	resp.Error = fmt.Errorf("no drift to hostname %q on %s", c.hostname, c.addr)
+}
+
+func testAccHostConfig(org, description string) string {
+	return fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = "tf-acc-host-changed-only"
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "web1"
+  description  = %[2]q
+}
+`, org, description)
+}
+
+// TestAccStackweaverAnsibleHost_changedOnly proves AC-09 against a live API: another writer
+// changes the hostname between plan and apply, the description-only apply succeeds, the API keeps
+// that hostname, and the refresh shows it as drift.
+func TestAccStackweaverAnsibleHost_changedOnly(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_host.h"
+	const synced = "10.42.0.7"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: testAccHostConfig(org, "first")},
+			{
+				Config: testAccHostConfig(org, "second"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{testAccHostChangeHostname{addr, synced}},
+					PostApplyPostRefresh: []plancheck.PlanCheck{testAccHostDriftIn{addr, synced}},
+				},
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources[addr].Primary.ID
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+id, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil {
+						return fmt.Errorf("reading the host: %w", err)
+					}
+					if status != http.StatusOK {
+						return fmt.Errorf("reading the host: status %d", status)
+					}
+					if got := testAccAttribute(out, "hostname"); got != synced {
+						return fmt.Errorf("hostname = %v, want the other writer's %s", got, synced)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
