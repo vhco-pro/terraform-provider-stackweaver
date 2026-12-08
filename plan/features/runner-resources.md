@@ -418,6 +418,7 @@ None.
 | 2026-12-08 | R-2 | spec | `b5bd930` | claude-opus-5-5 | procedural | 2 blocking, 5 should-fix, 2 nits; revised |
 | 2026-12-08 | R-3 | spec | `6dafa35` | claude-opus-5-5 | procedural | 1 blocking, 3 should-fix, 1 nit; revised |
 | 2026-12-08 | R-4 | spec | `8e6bdae` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; deferred to implementation, acceptance requested |
+| 2026-12-09 | R-4 | spec | `8e6bdae` | n/a | n/a | accepted by owner |
 
 ### R-1
 
