@@ -41,6 +41,9 @@ func init() {
 				client, err := getClientUsingEnv()
 				cc := ConfiguredClient{
 					Client: client,
+					// The native client, for the SDKv2 resources' native seam; it resolves
+					// TFE_HOSTNAME and TFE_TOKEN as the configured provider does.
+					Stackweaver: newNativeClient("", ""),
 				}
 
 				// Save a reference to the configured client instance for use in tests.
