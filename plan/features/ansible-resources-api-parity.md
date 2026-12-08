@@ -61,7 +61,8 @@ This feature adds the missing attributes to seven existing resources and adds no
 templates and inventory sources get `run_image_id` and `identity_binding_id`, inventory sources get
 `sync_timeout`, and VCS inventories get `identity_binding_id`. Credentials document the `registry`
 type. A credential's vault label is not exposed: the credential API neither returns nor accepts it,
-which is a Stackweaver gap reported separately. Schedules get typed `extra_vars`, `limit`, `tags` and
+which is a Stackweaver gap tracked in
+[michielvha/stackweaver#1284](https://github.com/michielvha/stackweaver/issues/1284). Schedules get typed `extra_vars`, `limit`, `tags` and
 `skip_tags` in place of the raw `config` string, the read-only `last_work_item_id`, and the
 `inventory_sync` type with `inventory_id` and `last_run_error`.
 
@@ -182,8 +183,8 @@ Out of scope:
 - Agent pools, identity bindings, run images and pull secrets as resources, and organization,
   project and workspace settings: separate features.
 - Data sources for these resources: the provider has none for them today.
-- A credential's `vault_id`: the credential API neither returns nor accepts it; it is reported to the
-  Stackweaver workstream as an API gap.
+- A credential's `vault_id`: the credential API neither returns nor accepts it; it is a Stackweaver API gap
+  tracked in [michielvha/stackweaver#1284](https://github.com/michielvha/stackweaver/issues/1284).
 - Repository (`scm`) inventory sources (provider #39), parked by the owner.
 - Not handled: `extra_vars` values other than strings. The schedule's `extra_vars` is a map of
   strings, like the job template's (`resource_stackweaver_ansible_job_template.go:237`); a nested
