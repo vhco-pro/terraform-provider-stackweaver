@@ -251,6 +251,7 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `3ba83d7` | claude-opus-5-5 | procedural | 2 blocking, 6 should-fix, 1 nit; revised |
+| 2026-12-08 | R-2 | spec | `e64ac1a` | claude-opus-5-5 | procedural | 2 blocking, 1 should-fix, 1 nit; convergence trigger, proportionality question to the owner |
 
 ### R-1
 
@@ -316,3 +317,33 @@ SEVERITY: nit
 WHERE: Design D1
 EVIDENCE: D1 sends the native PATCH to `/organizations/:name` after the go-tfe update, but `tfe_organization` renames in place, and the API applies a rename in the same PATCH (`organizations.go:820-829`). After a rename in the same apply, the native PATCH must target the new name or it gets "Organization not found".
 PROPOSAL: Say in D1 that the native PATCH and GET use the organization name the go-tfe update returned.
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D2 (Reset value column and the line "Every attribute is Optional and Computed with no default"); Design D3; Owner summary; Acceptance Criteria AC-01, AC-03, AC-06; Test Plan rows AC-01, AC-03, AC-06
+EVIDENCE: D2 makes every attribute plain Optional and Computed and gives `""` as the reset value for `default_terraform_version`, `tofu_run_image_id`, `ansible_run_image_id`, `identity_binding_id` and `ansible_adhoc_modules` on the organization, and for `run_image_id` and `identity_binding_id` on the workspace. Both resources are SDKv2: `resource_tfe_organization.go:17` and `resource_tfe_workspace.go` import `terraform-plugin-sdk/v2/helper/schema`, with `go.mod:19` at sdk v2.41.1. In SDKv2, `(*Schema).finalizeDiff` (`helper/schema/schema.go:582-592` in v2.40.1, the copy in the module cache) drops the diff for a Computed attribute when "d.Old != \"\" && d.New == \"\"" unless the diff was customized, logging "Interpreting the empty string as \"unset\" to align with legacy behavior". A configured `""` over a non-empty state value therefore plans no change, and no PATCH is ever sent. That makes the reset step of AC-01 and AC-03, and the clear in AC-06 (`default_terraform_version = ""` sent as JSON null, D3), impossible to meet with the schema D2 specifies. The integer and bool resets (`0`, `false`) are not affected, and neither is the framework `stackweaver_project`. The organization has no CustomizeDiff today; the workspace has one (`resource_tfe_workspace.go:50`). This does not reopen the owner decision in D3. It is the mechanism that decision needs.
+PROPOSAL: State in D1 or D2 that the SDKv2 organization and workspace use a CustomizeDiff. When the raw configuration (`d.GetRawConfig()`) holds a known `""` for one of these attributes and state is non-empty, it calls `SetNew("")`, so the plan shows the reset. Add a unit or acceptance step showing that `""` over a set value plans an in-place update.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Acceptance Criteria AC-07; Test Plan row AC-07; Design D1 ("Each resource keeps its go-tfe calls")
+EVIDENCE: AC-07 requires that "the next apply with a permitted value sends only the native PATCH", and its acceptance proof creates an organization. `resourceTFEOrganizationUpdate` (`resource_tfe_organization.go:201-289`) builds `OrganizationUpdateOptions` and calls `config.Client.Organizations.Update` on every update with no HasChange guard. D1 keeps that call ("Each resource keeps its go-tfe calls"), so an implementation that follows D1 sends a go-tfe PATCH and then the native PATCH, and fails AC-07. The acceptance test also names no way to observe which requests an apply against a live slot sent.
+PROPOSAL: Either state in D1 that the organization update skips the go-tfe call when no TFE attribute changed, keeping its bytes unchanged when it is sent, and prove "only the native PATCH" in the `httptest` unit test; or reword AC-07 so the retry applies the native setting, and drop "sends only the native PATCH" from the acceptance step.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1 (create failure path); Owner summary ("A failed native request after a create never taints the new object"); Acceptance Criteria AC-07; Test Plan row AC-07
+EVIDENCE: D1 says that after a failed native PATCH the create "reads the native attributes back from the server, saves that state, and returns the API's error as a warning". `stackweaver_project` is a plugin-framework resource (`resource_tfe_project.go` imports `terraform-plugin-framework/resource`). For a configured Optional and Computed attribute, the planned value is the configured value. A framework create that saves a different value fails Terraform core's "Provider produced inconsistent result after apply" check, which is an error, and an error on create taints the object. That is the exact outcome D1 promises to avoid. SDKv2 resources get a logged warning for the same inconsistency under the legacy type system, so the organization and workspace are not affected. AC-07 and its proofs exercise only the organization, so the project path is never proven. A plausible trigger is a project created with a run image or binding id that levelrefs refuses (`levelrefs.go:43-85`).
+PROPOSAL: For the framework project, specify that a failed native PATCH on create keeps the planned native values in state with the warning, so the next plan's refresh shows the drift and retries. Alternatively, specify read-back only for the SDKv2 resources. Add an AC-07 unit or acceptance step for the project.
+
+FINDING: F-04
+KIND: judgement
+SEVERITY: nit
+WHERE: Design D1
+EVIDENCE: D1 returns "the API's error as a warning diagnostic" from create. The organization and workspace wire the legacy `Create: resourceTFEOrganizationCreate` and `Create: resourceTFEWorkspaceCreate` (`resource_tfe_workspace.go:33`). Those signatures return a plain `error` and cannot carry a warning diagnostic.
+PROPOSAL: Say in D1 that the two SDKv2 resources switch their create to `CreateContext` returning `diag.Diagnostics`, inside the marked seam.
