@@ -1,6 +1,6 @@
 ---
 status: planned
-status_description: "Accepted by the owner at 4344b8b on 2026-12-09; tasks next."
+status_description: "Planned; tasks written; implementation after the pilot groups."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
 covers:
@@ -262,7 +262,16 @@ neither the second user nor the declared administrator, so it reads `platform_ad
 
 ## Tasks
 
-None yet; written once the document is planned.
+- [ ] T1 `internal/stackweaver/platform_test.go` - failing tests for the native client calls: the admin user lookup by `q`, grant and revoke (already-administrator and not-administrator answers as success), a detail-less 404 mapped to the missing-token error, the declared 422, the admins list over every page, platform settings with a null and a present `mirror`, the VCS connection list, the work item list with the `limit` window, de-duplication and the `kind` filter, the single work item with `output`, the run placement with nulls kept; they fail because the calls do not exist (AC-01, AC-02, AC-04, AC-05, AC-06)
+- [ ] T2 `internal/stackweaver/platform.go` - those client calls; T1 passes (AC-01, AC-02, AC-04, AC-05, AC-06)
+- [ ] T3 `internal/provider/resource_stackweaver_platform_admin_test.go` - failing unit tests for the D1 plan and apply paths (declared user at plan and at create when the email is unknown at plan time, case-insensitive email keeping the prior value, a now-declared user kept with a warning, the 422 on delete removing with a warning, the missing-token error at plan) and the acceptance tests `TestAccStackweaverPlatformAdmin_basic`, `_declared` and `_forbidden`; they fail because the resource does not exist (AC-01)
+- [ ] T4 `internal/provider/resource_stackweaver_platform_admin.go`, `internal/provider/provider_next.go` - the resource with its email plan modifier, `ModifyPlan` check and import by email; T3's unit tests pass (AC-01)
+- [ ] T5 `internal/provider/data_source_stackweaver_platform_admins_test.go`, `internal/provider/data_source_stackweaver_platform_settings_test.go`, `internal/provider/data_source_stackweaver_vcs_connection_test.go`, `internal/provider/data_source_stackweaver_work_item_test.go`, `internal/provider/data_source_stackweaver_work_items_test.go`, `internal/provider/data_source_stackweaver_run_placement_test.go` - failing schema and mapping tests for the six data sources and their acceptance tests of AC-02, AC-04, AC-05 and AC-06; they fail because the data sources do not exist (AC-02, AC-04, AC-05, AC-06)
+- [ ] T6 `internal/provider/data_source_stackweaver_platform_admins.go`, `internal/provider/data_source_stackweaver_platform_settings.go`, `internal/provider/data_source_stackweaver_vcs_connection.go`, `internal/provider/data_source_stackweaver_work_item.go`, `internal/provider/data_source_stackweaver_work_items.go`, `internal/provider/data_source_stackweaver_run_placement.go`, `internal/provider/provider_next.go` - the six data sources (D2); T5's unit tests pass (AC-02, AC-04, AC-05, AC-06)
+- [ ] T7 `internal/provider/data_source_current_user_test.go`, `internal/provider/resource_stackweaver_ansible_job_test.go` - failing tests: the current user takes `is_site_admin` and `can_create_organizations` from go-tfe and `platform_admin_declared` from the native read; the Ansible job maps its `placement`; plus `TestAccStackweaverCurrentUser_platformRole` and `TestAccStackweaverAnsibleJob_placement`; they fail because the attributes do not exist (AC-03, AC-06)
+- [ ] T8 `internal/provider/data_source_current_user.go`, `internal/stackweaver/ansible_job.go`, `internal/provider/resource_stackweaver_ansible_job.go` - the D3 seam and the job's `placement`; T7's unit tests pass (AC-03, AC-06)
+- [ ] T9 `website/docs/`, `website/docs/index.html.markdown`, the new `spec/` files, `spec/README.md`, `README.md` - every surface of D1 to D3 and the platform administrator token note; the AC-07 `grep` checks pass (AC-07)
+- [ ] T10 acceptance run - every acceptance test above on a slot behind a TLS terminator with the admin, ordinary, second-user, declared-administrator and VCS fixtures, a launcher for AC-06, and two runs for AC-04 (with and without the mirror variables); all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-06)
 
 ## Open Questions
 
