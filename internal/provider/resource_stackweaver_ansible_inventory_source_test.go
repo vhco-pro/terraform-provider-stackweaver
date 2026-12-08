@@ -1,0 +1,162 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+)
+
+// TestInventorySourceSyncTimeoutSchema pins D2: sync_timeout defaults to 0 (inherit) and accepts 0
+// to 86400 seconds.
+func TestInventorySourceSyncTimeoutSchema(t *testing.T) {
+	var resp fwresource.SchemaResponse
+	NewAnsibleInventorySourceResource().Schema(context.Background(), fwresource.SchemaRequest{}, &resp)
+	attr, ok := resp.Schema.Attributes["sync_timeout"].(schema.Int64Attribute)
+	if !ok {
+		t.Fatalf("sync_timeout is missing or not an Int64Attribute: %T", resp.Schema.Attributes["sync_timeout"])
+	}
+	if !attr.Optional || !attr.Computed || attr.Default == nil {
+		t.Fatalf("sync_timeout optional=%v computed=%v default=%v, want optional, computed, default 0", attr.Optional, attr.Computed, attr.Default)
+	}
+	var def defaults.Int64Response
+	attr.Default.DefaultInt64(context.Background(), defaults.Int64Request{}, &def)
+	if def.PlanValue.ValueInt64() != 0 {
+		t.Errorf("default = %v, want 0", def.PlanValue)
+	}
+	for _, tc := range []struct {
+		v     int64
+		valid bool
+	}{{-1, false}, {0, true}, {86400, true}, {86401, false}} {
+		var diags int
+		for _, v := range attr.Validators {
+			var vr validator.Int64Response
+			v.ValidateInt64(context.Background(), validator.Int64Request{ConfigValue: types.Int64Value(tc.v)}, &vr)
+			diags += vr.Diagnostics.ErrorsCount()
+		}
+		if (diags == 0) != tc.valid {
+			t.Errorf("sync_timeout = %d: errors %d, want valid=%v", tc.v, diags, tc.valid)
+		}
+	}
+}
+
+func testAccInventorySourceRunSettingsConfig(org, image, binding string, syncTimeout *int) string {
+	settings := ""
+	if image != "" {
+		settings += fmt.Sprintf("  run_image_id        = %q\n", image)
+	}
+	if binding != "" {
+		settings += fmt.Sprintf("  identity_binding_id = %q\n", binding)
+	}
+	if syncTimeout != nil {
+		settings += fmt.Sprintf("  sync_timeout        = %d\n", *syncTimeout)
+	}
+	return fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = "tf-acc-src-run-settings"
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "tf-acc-src-run-settings"
+  source_type  = "aws"
+%[2]s}
+`, org, settings)
+}
+
+// TestAccStackweaverAnsibleInventorySource_runSettings proves AC-01 for inventory sources.
+func TestAccStackweaverAnsibleInventorySource_runSettings(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	images, _, bindings := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_inventory_source.src"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, images[0], bindings[0], nil),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("run_image_id"), knownvalue.StringExact(images[0])),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(bindings[0])),
+				},
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, images[1], bindings[1], nil),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("run_image_id"), knownvalue.StringExact(images[1])),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(bindings[1])),
+				},
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				Check:  testAccCheckLevelRefsCleared(addr, "/ansible/inventory-sources/%s"),
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleInventorySource_syncTimeout proves AC-02: set, change and remove
+// sync_timeout, removal returning it to 0.
+func TestAccStackweaverAnsibleInventorySource_syncTimeout(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_inventory_source.src"
+	v600, v1200 := 600, 1200
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", &v600),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("sync_timeout"), knownvalue.Int64Exact(600)),
+				},
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", &v1200),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("sync_timeout"), knownvalue.Int64Exact(1200)),
+				},
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("sync_timeout"), knownvalue.Int64Exact(0)),
+				},
+			},
+			{
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}

@@ -71,6 +71,10 @@ type AnsibleJobTemplate struct {
 	HostConfigKey     string
 	CreatedAt         string
 	UpdatedAt         string
+	// RunImageID and IdentityBindingID are the template's own run image and identity binding;
+	// empty means the template inherits them from its project, organization or deployment.
+	RunImageID        string
+	IdentityBindingID string
 }
 
 // AnsibleJobTemplateCreateOptions are the fields accepted when creating a job
@@ -100,6 +104,9 @@ type AnsibleJobTemplateCreateOptions struct {
 	AllowSimultaneous bool
 	RetentionDays     *int
 	JobSliceCount     *int
+	// RunImageID and IdentityBindingID are sent only when non-empty.
+	RunImageID        string
+	IdentityBindingID string
 }
 
 // AnsibleJobTemplateUpdateOptions are the fields accepted when updating a job
@@ -129,6 +136,10 @@ type AnsibleJobTemplateUpdateOptions struct {
 	JobSliceCount     *int
 	AllowCallbacks    *bool
 	LaunchOnWebhook   *bool
+	// RunImageID and IdentityBindingID: nil leaves the level as it is, "" clears it so it
+	// inherits, an id sets it.
+	RunImageID        *string
+	IdentityBindingID *string
 }
 
 // jobTemplateResource mirrors the JSON:API resource object the backend returns.
@@ -156,14 +167,16 @@ type jobTemplateResource struct {
 		AllowCallbacks    bool           `json:"allow-callbacks"`
 		LaunchOnWebhook   bool           `json:"launch-on-webhook"`
 		HostConfigKey     string         `json:"host-config-key"`
+		RunImageID        *string        `json:"run-image-id"`
+		IdentityBindingID *string        `json:"identity-binding-id"`
 		CreatedAt         string         `json:"created-at"`
 		UpdatedAt         string         `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
-		Project    jsonAPIRelationship `json:"project"`
-		Playbook   jsonAPIRelationship `json:"playbook"`
-		Inventory  jsonAPIRelationship `json:"inventory"`
-		AgentPool  jsonAPIRelationship `json:"agent-pool"`
+		Project   jsonAPIRelationship `json:"project"`
+		Playbook  jsonAPIRelationship `json:"playbook"`
+		Inventory jsonAPIRelationship `json:"inventory"`
+		AgentPool jsonAPIRelationship `json:"agent-pool"`
 	} `json:"relationships"`
 }
 
@@ -193,6 +206,8 @@ func (r *jobTemplateResource) toModel() *AnsibleJobTemplate {
 		HostConfigKey:     r.Attributes.HostConfigKey,
 		CreatedAt:         r.Attributes.CreatedAt,
 		UpdatedAt:         r.Attributes.UpdatedAt,
+		RunImageID:        derefString(r.Attributes.RunImageID),
+		IdentityBindingID: derefString(r.Attributes.IdentityBindingID),
 	}
 	if r.Relationships.Project.Data != nil {
 		t.ProjectID = r.Relationships.Project.Data.ID
@@ -260,6 +275,12 @@ func (s *AnsibleJobTemplatesService) Create(ctx context.Context, options Ansible
 	}
 	if options.RetentionDays != nil {
 		attributes["retention-days"] = *options.RetentionDays
+	}
+	if options.RunImageID != "" {
+		attributes["run-image-id"] = options.RunImageID
+	}
+	if options.IdentityBindingID != "" {
+		attributes["identity-binding-id"] = options.IdentityBindingID
 	}
 
 	relationships := map[string]jsonAPIRelationship{
@@ -372,6 +393,12 @@ func (s *AnsibleJobTemplatesService) Update(ctx context.Context, id string, opti
 	}
 	if options.LaunchOnWebhook != nil {
 		attributes["launch-on-webhook"] = *options.LaunchOnWebhook
+	}
+	if options.RunImageID != nil {
+		attributes["run-image-id"] = *options.RunImageID
+	}
+	if options.IdentityBindingID != nil {
+		attributes["identity-binding-id"] = *options.IdentityBindingID
 	}
 
 	data := jobTemplateRequestData{

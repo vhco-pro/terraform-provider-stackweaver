@@ -66,6 +66,8 @@ type modelStackweaverAnsibleJobTemplate struct {
 	HostConfigKey     types.String `tfsdk:"host_config_key"`
 	CreatedAt         types.String `tfsdk:"created_at"`
 	UpdatedAt         types.String `tfsdk:"updated_at"`
+	RunImageID        types.String `tfsdk:"run_image_id"`
+	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
 }
 
 // modelFromJobTemplate maps a native job template into the resource model. The
@@ -120,7 +122,34 @@ func modelFromJobTemplate(ctx context.Context, t *stackweaver.AnsibleJobTemplate
 		m.RetentionDays = types.Int64Null()
 	}
 
+	m.RunImageID = levelRefValue(t.RunImageID)
+	m.IdentityBindingID = levelRefValue(t.IdentityBindingID)
+
 	return m, nil
+}
+
+// levelRefValue maps a level reference the API returned (an id, or "" for null) into state: an
+// unset reference is null, so a configuration that leaves it out plans no change.
+func levelRefValue(id string) types.String {
+	if id == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(id)
+}
+
+// levelRefForUpdate is what an update sends for a level reference such as run_image_id (D1): the
+// planned id when set, "" when the configuration removed a value the state holds, which clears
+// the level so it inherits, and nothing (nil) when it stays unset.
+func levelRefForUpdate(plan, state types.String) *string {
+	if !plan.IsNull() && !plan.IsUnknown() {
+		v := plan.ValueString()
+		return &v
+	}
+	if plan.IsNull() && !state.IsNull() && state.ValueString() != "" {
+		empty := ""
+		return &empty
+	}
+	return nil
 }
 
 // extraVarsToMap converts the native extra-vars map into a Terraform string map,
@@ -224,6 +253,16 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 			"agent_pool_id": schema.StringAttribute{
 				Description: "ID of the agent pool to run on. Must belong to the same organization.",
 				Optional:    true,
+			},
+			"run_image_id": schema.StringAttribute{
+				Description: "ID of an Ansible run image of the organization that this template's jobs run in. " +
+					"Leave unset to inherit the run image of the project, organization or deployment; removing it returns to inheriting.",
+				Optional: true,
+			},
+			"identity_binding_id": schema.StringAttribute{
+				Description: "ID of the identity binding this template's jobs run as. The agent pool the template runs on must offer it. " +
+					"Leave unset to inherit the binding of the project, organization or deployment; removing it returns to inheriting.",
+				Optional: true,
 			},
 			"name": schema.StringAttribute{
 				Description: "Name of the job template, unique within the project.",
@@ -405,6 +444,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		AllowSimultaneous: plan.AllowSimultaneous.ValueBool(),
 		RetentionDays:     int64PtrFromPlan(plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
+		RunImageID:        plan.RunImageID.ValueString(),
+		IdentityBindingID: plan.IdentityBindingID.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible job template %s", options.Name))
@@ -535,6 +576,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
 		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
+		RunImageID:        levelRefForUpdate(plan.RunImageID, state.RunImageID),
+		IdentityBindingID: levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID),
 	}
 	if extraVars != nil {
 		options.ExtraVars = &extraVars
