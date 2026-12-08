@@ -363,7 +363,7 @@ None.
 
 ## Deferred
 
-- D-01: The `stackweaver_hosted_capacity` resource, waiting for a Stackweaver route a platform administrator can use without organization membership. From: owner cut on 2026-12-08. Verdict: pending.
+- D-01: The `stackweaver_hosted_capacity` resource, waiting for a Stackweaver route a platform administrator can use without organization membership, tracked in [michielvha/stackweaver#1285](https://github.com/michielvha/stackweaver/issues/1285). From: owner cut on 2026-12-08. Verdict: pending.
 
 ## Review Log
 
