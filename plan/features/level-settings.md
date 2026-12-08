@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after spec review R-1; awaiting R-2."
+status_description: "Revised after spec review R-2 (owner chose to keep going); awaiting R-3."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
@@ -45,9 +45,10 @@ retention and the ad hoc module allowlist.
 The three resources are forked from the Terraform Enterprise provider and shared with existing TFE
 configurations. Their TFE requests stay exactly as they are. The native settings go in a second,
 native request after the TFE one and are read with a native read, through a small helper this
-feature defines and the runner resources feature shares. A failed native request after a create
-never taints the new object: the apply reports it as a warning and the next plan shows only the
-native settings to retry, because recreating an organization would lose its name for good.
+feature defines and the runner resources feature shares. An organization update that changes only
+native settings skips the TFE request. A failed native request after a create never taints the new
+object: the apply reports it as a warning and the next plan shows only the native settings to
+retry, because recreating an organization would lose its name for good.
 
 Every native setting is Optional and Computed: leaving it out of configuration leaves the server
 value alone, so a TFE configuration, or one that never mentions a setting, plans no change. To
@@ -126,8 +127,12 @@ Out of scope:
 
 ### D1. Native seam on forked resources
 
-Each resource keeps its go-tfe calls. A helper in `internal/provider/native_seam.go` does the native
-part, with one contract for SDKv2 and framework resources:
+Each resource keeps the bytes of its go-tfe calls. The organization update makes its go-tfe call only
+when a TFE attribute changed (today `resourceTFEOrganizationUpdate` calls it on every update,
+`internal/provider/resource_tfe_organization.go:201-289`), so an update that changes only native
+settings sends only the native PATCH; when the go-tfe call is made, its request is unchanged. A
+helper in `internal/provider/native_seam.go` does the native part, with one contract for SDKv2 and
+framework resources:
 
 - `nativeRead(ctx, path) (attributes map[string]any, err)` reads the native attributes with a
   native GET of `path` through the `internal/stackweaver` client.
@@ -139,10 +144,19 @@ from state. Paths: `/organizations/<name>`, `/projects/<id>`, `/workspaces/<id>`
 uses the name the go-tfe create or update returned, so an in-place rename in the same apply targets
 the new name.
 
-After a go-tfe create succeeds, a failed native PATCH does not fail the create: the resource reads
-the native attributes back from the server, saves that state, and returns the API's error as a
-warning diagnostic naming the settings it could not apply. The next plan then shows only those
-settings as an in-place update. Returning an error from create would taint the new object, and
+After a go-tfe create succeeds, a failed native PATCH does not fail the create; it returns the API's
+error as a warning diagnostic naming the settings it could not apply. The two SDKv2 resources move
+their create to `CreateContext`, returning `diag.Diagnostics`, inside the marked seam, so they can
+return a warning. What the create saves differs by plugin type:
+
+- The SDKv2 organization and workspace read the native attributes back from the server and save
+  them; the legacy type system logs, rather than refuses, a value that differs from the plan.
+- The framework project saves the planned native values, because Terraform core refuses a framework
+  create whose state differs from a known planned value ("Provider produced inconsistent result
+  after apply"), which is an error and would taint the project. The next refresh reads the server's
+  values and shows the difference.
+
+Either way the next plan shows only the settings that were not applied as an in-place update. Returning an error from create would taint the new object, and
 recreating an organization fails for good because the API reserves a deleted organization's name
 (`core/repository/organization.go:16-18`). On update, a failed native PATCH is an error, which does
 not taint. Whichever of this feature and the runner resources feature lands first adds the helper;
@@ -152,6 +166,14 @@ the other reuses it unchanged.
 
 Every attribute is Optional and Computed with no default, and none is ForceNew. An attribute absent
 from configuration is never sent, so the server keeps its value and the read puts it in state.
+
+The SDKv2 plugin discards a planned change from a set value to `""` on a Computed string attribute,
+treating `""` as unset (`helper/schema/schema.go`, `finalizeDiff`), so a configured `""` reset would
+plan nothing. The organization and workspace therefore add a `CustomizeDiff` step (the workspace
+extends its existing one, `resource_tfe_workspace.go:50`): when the raw configuration
+(`d.GetRawConfig()`) holds a known `""` for one of their string settings and the state value is not
+empty, it calls `SetNew("")`, so the plan shows the reset as an in-place update. The framework
+project needs no such step.
 
 | Attribute | Resource | Wire key | Type | Reset value | Read mapping |
 | --- | --- | --- | --- | --- | --- |
@@ -219,9 +241,10 @@ Rolling the provider back leaves the values on the server; the older provider ig
       the cache limit sentence of D2.
 - [ ] AC-06: The default OpenTofu version can be set, changed and cleared back to the installation
       default by setting `""`, and removing it from configuration leaves it set.
-- [ ] AC-07: A create whose native settings the API refuses leaves an untainted object with its go-tfe
-      attributes and a warning, and the next apply with a permitted value sends only the native
-      PATCH.
+- [ ] AC-07: A create whose native settings the API refuses leaves an untainted organization or
+      project with its go-tfe attributes and a warning, and the next apply with a permitted value
+      applies the native setting with an in-place update; an organization update that changes only
+      native settings sends only the native PATCH.
 - [ ] AC-08: Registry docs and `spec/` files describe every attribute above, and the README names
       Stackweaver 5.130.0 as the minimum.
 
@@ -229,13 +252,13 @@ Rolling the provider back leaves the values on the server; the older provider ig
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit tests on the native PATCH document: only configured, changed attributes; `""` ids sent as `""`; nothing sent when nothing changed; a rename followed by a native PATCH to the new name. Acceptance `TestAccStackweaverOrganization_nativeSettings` on a slot, with an Ansible and an OpenTofu run image and a binding created through the Stackweaver API by the test's setup (the `internal/stackweaver` client), never through resources of another unmerged feature: set every setting, change each, set the reset values and read them through the API, `ImportStateVerify`, then remove them from configuration and check `plancheck.ExpectEmptyPlan` and the API values unchanged. |
+| AC-01 | Unit tests on the native PATCH document and the diff: a configured `""` over a set string setting on the organization and on the workspace plans an in-place update (the `CustomizeDiff` step); only configured, changed attributes; `""` ids sent as `""`; nothing sent when nothing changed; a rename followed by a native PATCH to the new name. Acceptance `TestAccStackweaverOrganization_nativeSettings` on a slot, with an Ansible and an OpenTofu run image and a binding created through the Stackweaver API by the test's setup (the `internal/stackweaver` client), never through resources of another unmerged feature: set every setting, change each, set the reset values and read them through the API, `ImportStateVerify`, then remove them from configuration and check `plancheck.ExpectEmptyPlan` and the API values unchanged. |
 | AC-02 | Acceptance `TestAccStackweaverProject_nativeSettings`: the same steps for the project settings, fixtures created the same way. |
-| AC-03 | Acceptance `TestAccStackweaverWorkspace_nativeSettings`: the same steps for the workspace settings, including `run_timeout = 0` read back as 0 when the API omits it. |
+| AC-03 | Acceptance `TestAccStackweaverWorkspace_nativeSettings`: the same steps for the workspace settings, including `run_timeout = 0` read back as 0 when the API omits it, and `run_image_id = ""` over a set value planning an in-place update (`plancheck.ResourceActionUpdate`) and reading null through the API. |
 | AC-04 | Unit test: golden request bodies for the go-tfe create and update of the three resources, captured from the resources at `2238b26` and committed with the test, equal the requests the changed resources send (captured with `httptest`). Acceptance `TestAccStackweaverTFEConfig_noNativeDrift`: set organization, project and workspace native settings through the API, apply a `tfe_*` configuration without them, `plancheck.ExpectEmptyPlan`, read the settings unchanged through the API. |
 | AC-05 | Acceptance `TestAccStackweaverOrganization_storedVCSCredentials`: a new organization reads false; true and back to false apply; removal leaves the value and plans no change; import reads it; a token of a member without manage permission (`STACKWEAVER_ACC_MEMBER_TOKEN`, skipped with a message when unset, run when recording evidence) expects "You do not have permission to update this organization". `TestAccStackweaverOrganization_cacheLimitCeiling`: an owner token setting a limit above the slot's `CACHE_SIZE_LIMIT` on an existing organization expects the cache limit sentence. |
 | AC-06 | Unit test: configured `""` sends `"default-terraform-version": null`. Acceptance `TestAccStackweaverOrganization_defaultTofuVersion`: set a version, change it, remove it from configuration and read it unchanged with an empty plan, then set `""` and read the installation default through a workspace's effective version. |
-| AC-07 | Unit test with `httptest`: the go-tfe create succeeds and the native PATCH answers 403; the result is a warning, state holds the read-back values, and no error is returned. Acceptance `TestAccStackweaverOrganization_createNativeRefused`: create a new organization with `cache_size_limit` above the ceiling using an owner token; the apply succeeds with the warning, `terraform state show` shows no taint, and the next apply with a permitted limit plans an in-place update (`plancheck.ResourceActionUpdate`) and sends only the native PATCH. |
+| AC-07 | Unit tests with `httptest`: the organization's go-tfe create succeeds and the native PATCH answers 403; the result is a warning, state holds the read-back values, and no error is returned; the project's create in the same situation returns a warning and saves the planned native values; an organization update whose plan changes only `run_timeout` sends one request, the native PATCH, and no go-tfe PATCH. Acceptance `TestAccStackweaverOrganization_createNativeRefused`: create a new organization with `cache_size_limit` above the ceiling using an owner token; the apply succeeds with the warning, `terraform state show` shows no taint, and the next apply with a permitted limit plans an in-place update (`plancheck.ResourceActionUpdate`) and reads the limit back through the API. `TestAccStackweaverProject_createNativeRefused`: create a project with a `tofu_run_image_id` naming an Ansible run image (refused with 422); the apply succeeds with the warning and no taint, and the next apply with an OpenTofu image plans an in-place update and reads it back. |
 | AC-08 | Written check: each attribute in Scope appears in its `website/docs/r/` page and `spec/resources/` file (`grep` per name), and `grep '5.130.0' README.md` finds the compatibility line. |
 
 ## Tasks
