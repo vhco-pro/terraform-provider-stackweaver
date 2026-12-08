@@ -1,0 +1,155 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package stackweaver
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	busyDetail      = "this inventory is busy with a sync or another change; nothing was saved, try again"
+	duplicateDetail = `a host named "web1" already exists in this inventory`
+)
+
+// recordingServer answers each request with the next status and detail from answers (the last
+// one repeats) and records every request body.
+type recordingServer struct {
+	mu      sync.Mutex
+	answers []answer
+	bodies  []string
+}
+
+type answer struct {
+	status int
+	detail string
+}
+
+func (s *recordingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	n := len(s.bodies)
+	s.bodies = append(s.bodies, string(b))
+	a := s.answers[min(n, len(s.answers)-1)]
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	w.WriteHeader(a.status)
+	if a.status >= 300 {
+		_, _ = io.WriteString(w, `{"errors":[{"status":"409","title":"Conflict","detail":"`+strings.ReplaceAll(a.detail, `"`, `\"`)+`"}]}`)
+		return
+	}
+	_, _ = io.WriteString(w, `{"data":{"id":"h1","type":"ansible-hosts","attributes":{}}}`)
+}
+
+func (s *recordingServer) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.bodies...)
+}
+
+// newRetryTestClient returns a client of srv whose waits are recorded instead of slept.
+func newRetryTestClient(t *testing.T, srv *httptest.Server) (*Client, *[]time.Duration) {
+	t.Helper()
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waits []time.Duration
+	c.sleep = func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return ctx.Err()
+	}
+	return c, &waits
+}
+
+func TestClientRetriesBusyInventory(t *testing.T) {
+	rs := &recordingServer{answers: []answer{{409, busyDetail}, {409, busyDetail}, {200, ""}}}
+	srv := httptest.NewServer(rs)
+	defer srv.Close()
+	c, waits := newRetryTestClient(t, srv)
+
+	body := []byte(`{"data":{"type":"ansible-hosts","attributes":{"description":"d"}}}`)
+	if _, err := c.do(context.Background(), http.MethodPatch, "/ansible/hosts/h1", body); err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	got := rs.requests()
+	if len(got) != 3 {
+		t.Fatalf("requests = %d, want 3", len(got))
+	}
+	for i, b := range got {
+		if b != string(body) {
+			t.Errorf("request %d body = %q, want %q", i, b, body)
+		}
+	}
+	if want := []time.Duration{time.Second, 2 * time.Second}; !reflect.DeepEqual(*waits, want) {
+		t.Errorf("waits = %v, want %v", *waits, want)
+	}
+}
+
+func TestClientDoesNotRetryOtherConflicts(t *testing.T) {
+	rs := &recordingServer{answers: []answer{{409, duplicateDetail}, {200, ""}}}
+	srv := httptest.NewServer(rs)
+	defer srv.Close()
+	c, waits := newRetryTestClient(t, srv)
+
+	_, err := c.do(context.Background(), http.MethodPost, "/ansible/inventories/i1/hosts", []byte(`{}`))
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Detail != duplicateDetail {
+		t.Fatalf("err = %v, want the duplicate-name 409", err)
+	}
+	if n := len(rs.requests()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+	if len(*waits) != 0 {
+		t.Errorf("waits = %v, want none", *waits)
+	}
+}
+
+func TestClientGivesUpAfterSixBusyAttempts(t *testing.T) {
+	rs := &recordingServer{answers: []answer{{409, busyDetail}}}
+	srv := httptest.NewServer(rs)
+	defer srv.Close()
+	c, waits := newRetryTestClient(t, srv)
+
+	_, err := c.do(context.Background(), http.MethodDelete, "/ansible/groups/g1", nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Detail != busyDetail {
+		t.Fatalf("err = %v, want the busy 409 with its detail", err)
+	}
+	if n := len(rs.requests()); n != 6 {
+		t.Errorf("requests = %d, want 6", n)
+	}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+	if !reflect.DeepEqual(*waits, want) {
+		t.Errorf("waits = %v, want %v", *waits, want)
+	}
+}
+
+func TestClientStopsRetryingWhenContextEnds(t *testing.T) {
+	rs := &recordingServer{answers: []answer{{409, busyDetail}}}
+	srv := httptest.NewServer(rs)
+	defer srv.Close()
+	c, _ := newRetryTestClient(t, srv)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	c.sleep = func(context.Context, time.Duration) error {
+		cancel()
+		return context.Canceled
+	}
+	_, err := c.do(ctx, http.MethodPatch, "/ansible/hosts/h1", []byte(`{}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if n := len(rs.requests()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}

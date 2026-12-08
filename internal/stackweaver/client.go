@@ -83,8 +83,32 @@ type Client struct {
 	jsonapi *jsonAPICodec
 	plain   *plainJSONCodec
 
+	// sleep waits d before a retry and returns the context's error if it ends first. Tests
+	// replace it to record the waits.
+	sleep func(ctx context.Context, d time.Duration) error
+
 	// Services. One field per resource family (added over the native waves).
 	AnsiblePlaybooks *AnsiblePlaybooksService
+}
+
+// inventoryBusyDetail is the detail of the 409 an inventory write gets when a sync holds the
+// inventory. The API guarantees nothing was saved, so the request is safe to send again.
+const inventoryBusyDetail = "this inventory is busy with a sync or another change; nothing was saved, try again"
+
+// busyRetryWaits are the waits between the attempts of a request the API answered with the
+// inventory busy 409: six attempts in all.
+var busyRetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+
+// sleepContext waits d, or returns ctx's error when ctx ends first.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // NewClient constructs a native Stackweaver Client from cfg.
@@ -107,6 +131,7 @@ func NewClient(cfg Config) (*Client, error) {
 		httpClient: httpClient,
 		jsonapi:    &jsonAPICodec{},
 		plain:      &plainJSONCodec{},
+		sleep:      sleepContext,
 	}
 
 	c.AnsiblePlaybooks = &AnsiblePlaybooksService{client: c}
@@ -119,7 +144,25 @@ func NewClient(cfg Config) (*Client, error) {
 // raw response body; callers decode it with the codec their endpoint uses. Error
 // mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
 // other non-2xx becomes an *APIError carrying the decoded error envelope.
+//
+// A 409 whose detail is exactly the inventory busy sentence is sent again, with the same body,
+// after each wait in busyRetryWaits; any other 409 is returned at once.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		out, err := c.doOnce(ctx, method, path, body)
+		var apiErr *APIError
+		if attempt >= len(busyRetryWaits) || !errors.As(err, &apiErr) ||
+			apiErr.StatusCode != http.StatusConflict || apiErr.Detail != inventoryBusyDetail {
+			return out, err
+		}
+		if serr := c.sleep(ctx, busyRetryWaits[attempt]); serr != nil {
+			return nil, serr
+		}
+	}
+}
+
+// doOnce sends one request; do adds the busy retry around it.
+func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	url := c.baseURL + apiPrefix + path
 
 	var reqBody io.Reader
