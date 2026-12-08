@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Being written; one owner question open."
+status_description: "Drafted; awaiting the first spec review."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
@@ -44,8 +44,8 @@ feature introduces for agent pools.
 Every native setting is Optional and Computed: leaving it out of configuration leaves the server
 value alone, so a TFE configuration, or one that never mentions a setting, plans no change. To
 return a setting to inheriting, a configuration sets its inherit value: 0 for a timeout or the cache
-limit, `""` for a run image, identity binding or version. Provider #29 asked for a different rule on
-the default OpenTofu version; that choice is the one open question.
+limit, `""` for a run image, identity binding or version. The default OpenTofu version follows the
+same rule (owner decision); provider #29 is updated to match.
 
 A cache size limit above the deployment's ceiling needs a platform administrator, and the stored VCS
 credential switch needs someone who may manage the organization; the provider passes the API's
@@ -135,8 +135,11 @@ change once applied. Plan-time validators: timeouts 0 to 86400, `cache_size_limi
 
 ### D3. Default OpenTofu version
 
-Pending Q1. Under the recommended option, `default_terraform_version` follows D2, and a configured
-`""` is sent as JSON null, the API's clear, because the API keeps the value on `""`.
+`default_terraform_version` follows D2: leaving it out keeps the server value, and a configured `""`
+is sent as JSON null, the API's clear, because the API keeps the value on `""`. Removing the attribute
+does not clear it (owner, 2026-12-08, through the orchestrator): with the read value in state, a
+removal rule would let any configuration that omits the attribute, every TFE configuration included,
+wipe a default set in the UI on an unrelated update. Provider #29 records the same rule.
 
 ### D4. Permissions
 
@@ -165,7 +168,7 @@ the older provider ignores them.
       manage the organization gets the API's 403; a `cache_size_limit` above the deployment ceiling
       without a platform administrator token gets the API's 403.
 - [ ] AC-06: The default OpenTofu version can be set, changed and cleared back to the installation
-      default, as Q1 decides.
+      default by setting `""`, and removing it from configuration leaves it set.
 - [ ] AC-07: Registry docs and `spec/` files describe every attribute above, and the README names the
       minimum Stackweaver version.
 
@@ -178,7 +181,7 @@ the older provider ignores them.
 | AC-03 | Acceptance `TestAccStackweaverWorkspace_nativeSettings`: the same steps for the workspace settings. |
 | AC-04 | Unit test: go-tfe's create and update requests for the three resources are byte-identical with and without the seam (captured with `httptest`). Acceptance `TestAccStackweaverTFEConfig_noNativeDrift`: set native settings through the API, apply a `tfe_*` configuration without them, `plancheck.ExpectEmptyPlan`, read the settings unchanged through the API. |
 | AC-05 | Acceptance `TestAccStackweaverOrganization_storedVCSCredentials`: a new organization reads false; true and back to false apply; removal leaves the value and plans no change; import reads it; a member token without manage permission expects the 403 sentence. `TestAccStackweaverOrganization_cacheLimitCeiling`: an owner token setting a limit above the slot's `CACHE_SIZE_LIMIT` expects the 403 sentence. |
-| AC-06 | Unit test: configured `""` sends `"default-terraform-version": null`. Acceptance `TestAccStackweaverOrganization_defaultTofuVersion`: set a version, change it, clear it per Q1 and read the installation default through a workspace's effective version. |
+| AC-06 | Unit test: configured `""` sends `"default-terraform-version": null`. Acceptance `TestAccStackweaverOrganization_defaultTofuVersion`: set a version, change it, remove it from configuration and read it unchanged with an empty plan, then set `""` and read the installation default through a workspace's effective version. |
 | AC-07 | Written check: each attribute in Scope appears in its `website/docs/r/` page and `spec/resources/` file (`grep` per name), and the README compatibility section names the Stackweaver version. |
 
 ## Tasks
@@ -187,18 +190,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: How should a configuration clear the organization's default OpenTofu version?
-
-**Recommendation:** A. Clear it by setting `""`, like every other native setting, because removing the
-attribute then never clears a value someone set in the UI.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Set `""` to clear; leaving it out keeps the value** | One rule for every native setting; a TFE configuration that never names the attribute cannot clear a UI-set default on an unrelated update | Differs from provider #29, which asked for removal to clear; #29 is updated to match |
-| **B. Removing it from configuration clears it (provider #29)** | Matches #29 as written | Any update of an organization whose configuration omits the attribute clears a default set in the UI, including every TFE configuration, because the state holds the read value |
-
-**Why this is yours:** it changes the behaviour provider #29 records, and the two options differ in
-what an existing TFE configuration does to a UI-set default.
+None.
 
 ## Review Log
 
