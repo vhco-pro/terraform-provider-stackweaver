@@ -34,3 +34,17 @@ In addition to all arguments above, the following attributes are exported:
 * `allowed_workspace_ids` - The set of workspace IDs that have permission to use the agent pool.
 * `excluded_workspace_ids` - The set of workspace IDs that are excluded from the scope of the agent pool.
 * `organization_scoped` - Whether or not the agent pool can be used by all workspaces in the organization.
+* `keep_failed_jobs_for` - How long, in seconds, a failed job's container or pod is kept for inspection.
+* `cpu_limit` - Each job's CPU limit. Empty when unset.
+* `memory_limit` - Each job's memory limit. Empty when unset.
+* `limits_required` - Whether a job is refused a placement that cannot enforce its limits.
+* `local_readthrough` - Whether the pool's launchers keep a node-local, read-only copy of the organization's cache for their jobs.
+* `pending_by_engine` - Map of the pool's waiting work by the engine it needs, with the keys `tofu`, `ansible` and `any` (work any launcher takes, such as snapshot syncs).
+* `capacity` - How many jobs the pool's online launchers take at once.
+* `in_flight` - Jobs the pool's launchers hold now.
+* `headroom` - How many more jobs the pool's launchers can take now.
+
+The queue depth (`pending_by_engine`, `capacity`, `in_flight` and `headroom`) needs more access than
+the rest of the pool: an organization API key needs the `runner:register` scope. When Stackweaver
+refuses the queue depth, the data source still returns the pool and its settings, leaves the
+queue-depth attributes null and returns a warning naming the scope.

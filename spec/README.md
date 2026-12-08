@@ -8,7 +8,8 @@ sibling files (spec/<name>.md); this file classifies the surface and records the
 
 Spec-first index of the provider surface. Every row is classified by **client approach**; the tally
 of that column is the objective answer to "do we need to fork `go-tfe`?". Per-resource formal specs
-(schema, wire contract, acceptance criteria) live in `spec/resources/<name>.md` and `spec/data-sources/<name>.md`. Nothing is implemented until
+(schema, wire contract, acceptance criteria) live in `spec/resources/<name>.md`, `spec/data-sources/<name>.md` and
+`spec/ephemeral-resources/<name>.md`. Nothing is implemented until
 the spec is reviewed and approved.
 
 - **Baseline:** upstream `terraform-provider-tfe` **v0.79.0** (the tracked watermark, and the latest
@@ -37,7 +38,7 @@ divergence is captured as a documented usage/migration note in its per-resource 
 |---|---|---|
 | `go-tfe (clean)` | 39 (5 with a documented value-level divergence note) | 22 (3 with a note) |
 | `go-tfe + wrapper` | **0** | **0** |
-| `native client` | 17 (the Stackweaver-native Ansible/AWX + runner surface) | 9 |
+| `native client` | 20 (the Stackweaver-native Ansible/AWX + runner surface), plus 1 ephemeral resource | 14 |
 
 This verdict is provisional on each per-resource spec confirming its wire contract; the signal (0
 struct-shape divergences across 39 resources) is overwhelming, but each `spec/<name>.md` re-checks it.
@@ -58,7 +59,7 @@ backing API and are **not** in v0.1.
 |---|---|---|---|
 | `tfe_organization_membership` | Organizations | none | spec'd |
 | `tfe_organization_default_settings` | Organizations | none | spec'd |
-| `tfe_workspace` | Workspaces | none | spec'd |
+| `tfe_workspace` | Workspaces | none; `execution-mode: remote` clears the pool, and a pool without `agent` mode fails at plan ([spec](./resources/tfe_workspace.md)) | spec'd |
 | `tfe_workspace_settings` | Workspaces | none | spec'd |
 | `tfe_team` | Teams | none (wire); **backing caveat** - `sso_team_id` + some org-access booleans accepted-but-not-enforced (see spec) | spec'd |
 | `tfe_team_access` | Teams | none | spec'd |
@@ -76,10 +77,10 @@ backing API and are **not** in v0.1.
 | `tfe_project_variable_set` | Variables | **YES** - returns **bare UUID** project ids (not `prj-`), round-tripped verbatim; rejects attaching a project-owned set | spec'd |
 | `tfe_run_trigger` | Runs | none | spec'd |
 | `tfe_workspace_run` | Runs | none | spec'd |
-| `tfe_agent_pool` | Agent Pools | none | spec'd |
-| `tfe_agent_pool_allowed_workspaces` | Agent Pools | none | spec'd |
-| `tfe_agent_pool_allowed_projects` | Agent Pools | none | spec'd |
-| `tfe_agent_pool_excluded_workspaces` | Agent Pools | none | spec'd |
+| `tfe_agent_pool` | Agent Pools | none for go-tfe; five native settings travel in a second, native request ([spec](./resources/tfe_agent_pool.md)) | spec'd |
+| `tfe_agent_pool_allowed_workspaces` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_workspaces.md)) | spec'd |
+| `tfe_agent_pool_allowed_projects` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_projects.md)) | spec'd |
+| `tfe_agent_pool_excluded_workspaces` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_excluded_workspaces.md)) | spec'd |
 | `tfe_agent_token` | Agent Pools/Tokens | **YES** - `created-by` relation omitted (provider Read consumes `description` only) | spec'd |
 | `tfe_azure_oidc_configuration` | OIDC | none | spec'd |
 | `tfe_aws_oidc_configuration` | OIDC | none (token-from-file is runtime, not wire) | spec'd |
@@ -114,7 +115,7 @@ backing API and are **not** in v0.1.
 | `tfe_variable_set` | none | spec'd |
 | `tfe_variables` | none | spec'd |
 | `tfe_outputs` | none | spec'd |
-| `tfe_agent_pool` | none | spec'd |
+| `tfe_agent_pool` | none for the upstream read; native settings and queue depth read natively ([spec](./data-sources/tfe_agent_pool.md)) | spec'd |
 | `tfe_organization_run_task` | none | spec'd |
 | `tfe_organization_run_task_global_settings` | none | spec'd |
 | `tfe_workspace_run_task` | none | spec'd |
@@ -176,7 +177,7 @@ Surfaced while writing the per-resource specs; worth an eyeball before `implemen
 ## Native surface (`origin: native`, `client: native-client`)
 
 Stackweaver-only resources with **no** TFE equivalent - mostly a full AWX-style Ansible subsystem plus
-runner/VCS observability. **Spec'd (17 resources + 9 data sources); 3 workflow resources DEFERRED (engine unused/unverified) → 14 native resources in build scope.** Unlike the forked resources
+runner/VCS observability. **Spec'd (20 resources + 14 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 17 native resources in build scope.** Unlike the forked resources
 these are real codegen against a new `internal/stackweaver` client. Built after the forked v0.1 waves
 (they depend on the native client existing). See `plan/tasks.md` for the native waves.
 
@@ -196,7 +197,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (17)
+### Native resources (20)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -217,8 +218,11 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
 | `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`) |
+| `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
+| `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
+| `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
 
-### Native data sources (9)
+### Native data sources (14)
 
 | Data source | Notes |
 |---|---|
@@ -229,6 +233,17 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_collections` | pre-installed Galaxy collections (search is a backend stub) |
 | `stackweaver_ansible_adhoc_modules` | effective org ad-hoc allowlist |
 | `stackweaver_webhook_events` | VCS webhook delivery log |
+| `stackweaver_identity_binding` | binding lookup by name across the organization, narrowed by `agent_pool_id` or `hosted` ([spec](./data-sources/stackweaver_identity_binding.md)) |
+| `stackweaver_pull_secret` | pull Secret by id, or by name within a pool ([spec](./data-sources/stackweaver_pull_secret.md)) |
+| `stackweaver_run_image` | run image by id or name within an organization ([spec](./data-sources/stackweaver_run_image.md)) |
+| `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
+| `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
+
+### Native ephemeral resources (1)
+
+| Ephemeral resource | Notes |
+|---|---|
+| `stackweaver_agent_pool_jit_token` | just-in-time launcher registration token; registers one launcher once, never stored in state ([spec](./ephemeral-resources/stackweaver_agent_pool_jit_token.md)) |
 
 ### Native backing gaps (route to `/tfe-compat` before those parts ship)
 

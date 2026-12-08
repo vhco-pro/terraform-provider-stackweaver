@@ -1,0 +1,87 @@
+<!-- Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0 -->
+---
+name: stackweaver_identity_binding
+tfe_alias: n/a
+kind: resource
+family: runners
+origin: native
+backing_api: implemented
+client_approach: native-client
+status: implemented
+upstream_file: n/a (native - no terraform-provider-tfe equivalent)
+go_tfe_type: n/a
+compat_doc: n/a (native surface; source of record is this spec + core/models/identity_binding.go)
+---
+# stackweaver_identity_binding
+
+**Native resource - no TFE equivalent.** An identity binding names the Kubernetes ServiceAccount a
+job pod of a customer agent pool runs as and the cloud workload identity mechanism it uses
+(`aws-irsa`, `aws-pod-identity`, `azure-workload-identity`, `gcp-workload-identity`). Model:
+`core/models/identity_binding.go` (`IdentityBinding`). Registered as `stackweaver_identity_binding`
+only (no `tfe_` alias).
+
+## Client approach
+
+`native-client`. Served by `IdentityBindingsService` in `internal/stackweaver/identity_binding.go`
+(Create, Read, Update, Delete, and `ListOrganization`, which the data source uses), a framework
+resource in `internal/provider/resource_stackweaver_identity_binding.go`.
+
+## Schema
+
+| Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
+|-----------|------|------------------|----------|---------|-----------|-------|
+| `id` | string | Computed | - | - | no | server id |
+| `agent_pool_id` | string | Required | yes | - | no | the route's pool id; read from the `agent-pool` relationship |
+| `name` | string | Required | no | - | no | unique within the pool |
+| `mechanism` | string | Required | no | - | no | plan-time `OneOf` the four mechanisms |
+| `service_account` | string | Required | no | - | no | Kubernetes ServiceAccount name |
+| `annotations` | map(string) | Optional | no | - | no | at least one entry when set (plan-time); an empty map reads as null; removal sends `{}` |
+| `per_job_sa` | bool | Optional+Computed | no | `false` | no | removal sends `false` |
+| `reference` | bool | Optional+Computed | no | `false` | no | removal sends `false` |
+| `declared_externally` | bool | Computed | - | - | no | |
+| `external_manager` | string | Computed | - | - | no | `""` reads as null |
+| `object_present` | bool | Computed | - | - | no | nullable; null until the launcher reports |
+
+## Wire contract
+
+- **Create:** `POST /agent-pools/:id/identity-bindings` with every configured attribute: `name`,
+  `mechanism`, `service-account`, `annotations?`, `per-job-sa`, `reference`.
+- **Read:** `GET /identity-bindings/:id`. 404 removes the resource from state.
+- **Update:** `PATCH /identity-bindings/:id` with only the changed attributes. The API keeps a field
+  a PATCH omits, so a removed Optional attribute is sent as its empty value (`"annotations": {}`,
+  `false`).
+- **Delete:** `DELETE /identity-bindings/:id`; a 404 counts as deleted.
+- **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic
+  unchanged: a binding declared outside Stackweaver refuses any request carrying `mechanism`,
+  `service-account`, `annotations`, `per-job-sa` or `reference` with "the binding's ServiceAccount is
+  declared outside Stackweaver (<manager>); change it where it is declared", and its deletion, unless
+  it is a reference binding, with "...; remove it there, or reference it instead". A
+  `azure-workload-identity` or `aws-irsa` binding whose ServiceAccount Stackweaver creates needs the
+  `azure.workload.identity/client-id` or `eks.amazonaws.com/role-arn` annotation (422).
+- **Import:** by id (`ImportStatePassthroughID`); `agent_pool_id` comes from the `agent-pool`
+  relationship.
+
+## Acceptance criteria (these ARE the test)
+
+1. `apply` creates an `azure-workload-identity` binding with its client id annotation; every
+   attribute round-trips into state, and a re-`plan` shows no drift.
+2. Changing `annotations` applies in place; `ImportStateVerify` with the binding id passes.
+3. Changing `agent_pool_id` plans a replacement.
+4. `mechanism = "bogus"` fails at plan.
+5. Removing the annotations of a `gcp-workload-identity` binding with `reference = true` sends
+   `"annotations": {}` and the API then reads empty annotations.
+6. `destroy` removes the binding.
+
+## Runtime criterion
+
+A job of the pool that selects the binding runs as its ServiceAccount with the mechanism's
+annotations, so it reaches the cloud through workload identity. The provider's tests prove the
+configuration; the runtime effect belongs to the launcher.
+
+## Docs + example
+
+- Provider docs page: `website/docs/r/identity_binding.html.markdown`.
+
+## Divergences from upstream / TFE
+
+Native resource - no TFE equivalent.

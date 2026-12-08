@@ -28,6 +28,20 @@ resource "stackweaver_agent_pool" "test-agent-pool" {
 }
 ```
 
+With job limits and failed-job retention:
+
+```hcl
+resource "stackweaver_agent_pool" "aks" {
+  name                 = "aks"
+  organization         = "my-org-name"
+  cpu_limit            = "2"
+  memory_limit         = "4Gi"
+  limits_required      = true
+  keep_failed_jobs_for = 3600
+  local_readthrough    = true
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -36,11 +50,39 @@ The following arguments are supported:
 * `organization` - (Optional) Name of the organization. If omitted, organization must be defined in the provider config.
 * `organization_scoped` - (Optional) Whether or not the agent pool is scoped to all workspaces in the organization. Defaults to `true`. Should be `false` when limiting workspaces that can use the agent pool with the [stackweaver_agent_pool_allowed_workspaces](agent_pool_allowed_workspaces.html) resource.
 
+The following Stackweaver settings are also supported. Each is optional and has no default, so a
+configuration that does not name them, such as an existing `tfe_agent_pool` configuration, plans no
+change.
+
+* `keep_failed_jobs_for` - (Optional) How long, in seconds, a failed job's container or pod is kept for inspection. `0` removes it at once.
+* `cpu_limit` - (Optional) Each job's CPU limit, as cores (`0.5`, `2`) or millicores (`500m`), at least `10m`.
+* `memory_limit` - (Optional) Each job's memory limit, as bytes or a number with `Ki`, `Mi`, `Gi`, `Ti`, `K`, `M`, `G` or `T` (`512Mi`, `2Gi`), at least `6Mi`.
+* `limits_required` - (Optional) Whether a job is refused a placement that cannot enforce its limits. Needs `cpu_limit` or `memory_limit`.
+* `local_readthrough` - (Optional) Whether the pool's launchers keep a node-local, read-only copy of the organization's cache for their jobs. A new pool has it on.
+
+Removing one of these settings from the configuration keeps the value Stackweaver holds. To clear
+a setting, set its reset value, which returns it to what a new pool has:
+
+| Setting | Reset value |
+|---------|-------------|
+| `keep_failed_jobs_for` | `0` |
+| `cpu_limit` | `""` |
+| `memory_limit` | `""` |
+| `limits_required` | `false` |
+| `local_readthrough` | `true` |
+
+The provider applies these settings in a second request after it creates or updates the pool. If
+Stackweaver refuses them when the pool is created, the pool is still created and saved with the
+values Stackweaver holds, the apply returns a warning naming the settings it could not apply, and
+the next plan shows them as an in-place update. If Stackweaver refuses them on an update, the apply
+fails.
+
 ## Attributes Reference
 
 * `id` - The ID of the agent pool.
 * `name` - The name of agent pool.
 * `organization` - The name of the organization associated with the agent pool.
+* `keep_failed_jobs_for`, `cpu_limit`, `memory_limit`, `limits_required`, `local_readthrough` - The values Stackweaver holds for the pool's settings.
 
 ## Import
 

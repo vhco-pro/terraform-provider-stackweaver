@@ -102,6 +102,13 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   still manages resources.
 - **JSON:API type:** `workspaces`. No sensitive/write-only fields on this resource. `resource_count`
   reads back `0`; `operations` reads back `true`.
+- **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`, and
+  the API refuses a non-empty `agent-pool-id` with a mode other than `agent` with 422 "agent-pool-id
+  needs execution-mode agent". The provider refuses that configuration earlier: a configuration with
+  `execution_mode` other than `agent` and an `agent_pool_id` fails at plan with "execution_mode must
+  be set to 'agent' to assign agent_pool_id" (`validateAgentExecution`). A workspace moved from
+  `agent` to `remote` without a pool reaches the API and reads back no pool. The resource's requests
+  are unchanged; `internal/provider/resource_tfe_workspace_pool_test.go` guards both cases.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -130,6 +137,10 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 8. Default `destroy` of an **empty** workspace safe-deletes and a subsequent `ReadByID` returns 404; a
    workspace that still manages resources refuses destroy (409) unless `force_delete = true`, which then
    hard-deletes it.
+9. Against the agent pool policy rules, a workspace moved from `execution_mode = "agent"` to
+   `"remote"` reads back an empty `agent_pool_id` and the next plan is empty; a `remote` workspace
+   with an `agent_pool_id` fails at plan with "execution_mode must be set to 'agent' to assign
+   agent_pool_id".
 
 ## Runtime criterion
 
