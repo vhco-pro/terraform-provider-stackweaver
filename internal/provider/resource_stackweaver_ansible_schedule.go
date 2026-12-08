@@ -54,6 +54,7 @@ type modelStackweaverAnsibleSchedule struct {
 	InventorySourceID types.String `tfsdk:"inventory_source_id"`
 	PlaybookID        types.String `tfsdk:"playbook_id"`
 	WorkflowID        types.String `tfsdk:"workflow_id"`
+	InventoryID       types.String `tfsdk:"inventory_id"`
 	CronExpression    types.String `tfsdk:"cron_expression"`
 	Timezone          types.String `tfsdk:"timezone"`
 	StartDateTime     types.String `tfsdk:"start_date_time"`
@@ -263,7 +264,7 @@ func scheduleSchema(version int64) schema.Schema {
 				Computed:    true,
 			},
 			"type": schema.StringAttribute{
-				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", or \"workflow\". Determines which target id is required. Changing this forces a new schedule.",
+				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
 				Required:      true,
 				PlanModifiers: forceNewString,
 			},
@@ -341,6 +342,12 @@ func scheduleSchema(version int64) schema.Schema {
 		}
 		return sch
 	}
+	sch.Attributes["inventory_id"] = schema.StringAttribute{
+		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a repository and path, " +
+			"and have synced successfully once. Changing this forces a new schedule.",
+		Optional:      true,
+		PlanModifiers: forceNewString,
+	}
 	sch.Attributes["extra_vars"] = schema.MapAttribute{
 		Description: "Extra variables the launched job gets in place of the job template's. Only a job_template schedule takes launch values. " +
 			"Values are strings; a non-string value stored by another client reads back as its JSON text.",
@@ -407,7 +414,7 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 				resp.Diagnostics.Append(resp.State.Set(ctx, modelStackweaverAnsibleSchedule{
 					ID: old.ID, Name: old.Name, Description: old.Description, Type: old.Type,
 					JobTemplateID: old.JobTemplateID, InventorySourceID: old.InventorySourceID,
-					PlaybookID: old.PlaybookID, WorkflowID: old.WorkflowID,
+					PlaybookID: old.PlaybookID, WorkflowID: old.WorkflowID, InventoryID: types.StringNull(),
 					CronExpression: old.CronExpression, Timezone: old.Timezone,
 					StartDateTime: old.StartDateTime, EndDateTime: old.EndDateTime,
 					ExtraVars: lv.ExtraVars, Limit: lv.Limit, Tags: lv.Tags, SkipTags: lv.SkipTags,
@@ -434,6 +441,7 @@ func (r *resourceStackweaverAnsibleSchedule) ConfigValidators(_ context.Context)
 			path.MatchRoot("inventory_source_id"),
 			path.MatchRoot("playbook_id"),
 			path.MatchRoot("workflow_id"),
+			path.MatchRoot("inventory_id"),
 		),
 	}
 }
@@ -477,6 +485,7 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		InventorySourceID: plan.InventorySourceID.ValueString(),
 		PlaybookID:        plan.PlaybookID.ValueString(),
 		WorkflowID:        plan.WorkflowID.ValueString(),
+		InventoryID:       plan.InventoryID.ValueString(),
 		CronExpression:    plan.CronExpression.ValueString(),
 		Timezone:          plan.Timezone.ValueString(),
 		StartDateTime:     plan.StartDateTime.ValueString(),
@@ -630,6 +639,7 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		InventorySourceID: prior.InventorySourceID,
 		PlaybookID:        prior.PlaybookID,
 		WorkflowID:        prior.WorkflowID,
+		InventoryID:       prior.InventoryID,
 		StartDateTime:     prior.StartDateTime,
 		EndDateTime:       prior.EndDateTime,
 	}
@@ -644,10 +654,11 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		// Import begins with only an ID. Read the target and window from the
 		// service so a matching configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
-			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() {
+			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() && prior.InventoryID.IsNull() {
 			m.JobTemplateID = stringOrNull(s.JobTemplateID)
 			m.InventorySourceID = stringOrNull(s.InventorySourceID)
 			m.PlaybookID = stringOrNull(s.PlaybookID)
+			m.InventoryID = stringOrNull(s.InventoryID)
 			m.StartDateTime = stringOrNull(s.StartDateTime)
 			m.EndDateTime = stringOrNull(s.EndDateTime)
 		}

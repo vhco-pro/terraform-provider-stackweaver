@@ -9,8 +9,11 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -204,6 +207,139 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
+			},
+		},
+	})
+}
+
+// TestScheduleInventoryIDIsForceNewTarget pins D7's schema: inventory_id is an optional, ForceNew
+// target, and the type description names inventory_sync.
+func TestScheduleInventoryIDIsForceNewTarget(t *testing.T) {
+	sch := scheduleSchema(1)
+	attr, ok := sch.Attributes["inventory_id"].(schema.StringAttribute)
+	if !ok {
+		t.Fatal("inventory_id is missing")
+	}
+	if !attr.Optional || len(attr.PlanModifiers) == 0 {
+		t.Errorf("inventory_id optional=%v plan modifiers=%d, want optional and ForceNew", attr.Optional, len(attr.PlanModifiers))
+	}
+	if typ := sch.Attributes["type"].(schema.StringAttribute); !regexp.MustCompile(`inventory_sync`).MatchString(typ.Description) {
+		t.Errorf("type description %q does not name inventory_sync", typ.Description)
+	}
+}
+
+func testAccScheduleInventorySyncConfig(org, connection, repository, inventory string) string {
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization      = %[1]q
+  name              = "tf-acc-inv-sync-a"
+  type              = "vcs"
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization      = %[1]q
+  name              = "tf-acc-inv-sync-b"
+  type              = "vcs"
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+}
+
+resource "stackweaver_ansible_inventory" "static" {
+  organization = %[1]q
+  name         = "tf-acc-inv-sync-static"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = "tf-acc-inv-sync"
+  type            = "inventory_sync"
+  inventory_id    = stackweaver_ansible_inventory.%[4]s.id
+  cron_expression = "0 4 * * *"
+}
+`, org, connection, repository, inventory)
+}
+
+// testAccWaitInventorySynced waits, bounded, until the inventory's file sync has applied once.
+func testAccWaitInventorySynced(addr string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		for i := 0; i < 60; i++ {
+			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventories/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err == nil && status == http.StatusOK && testAccAttribute(out, "last-sync-status") == "successful" {
+				return nil
+			}
+			time.Sleep(5 * time.Second)
+		}
+		return fmt.Errorf("%s did not sync successfully within 5 minutes", addr)
+	}
+}
+
+// TestAccStackweaverAnsibleSchedule_inventorySync proves AC-07 against the #1112 API, with a
+// launcher on the slot and the fixture repository.
+func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_schedule.s"
+	var scheduleID string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				// The inventories first, so each has synced once before a schedule names it.
+				Config: strings.SplitN(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"), `resource "stackweaver_ansible_schedule"`, 2)[0],
+				Check: resource.ComposeTestCheckFunc(
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.a"),
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.b"),
+				),
+			},
+			{
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					func(s *terraform.State) error {
+						scheduleID = s.RootModule().Resources[addr].Primary.ID
+						_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+scheduleID+"/actions/run-now", nil, os.Getenv("TFE_TOKEN"))
+						if err != nil {
+							return fmt.Errorf("run-now: %w", err)
+						}
+						if status != http.StatusOK {
+							return fmt.Errorf("run-now: status %d", status)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// A refresh after the run reads the work item the run requested.
+				RefreshState: true,
+				Check:        resource.TestCheckResourceAttrSet(addr, "last_work_item_id"),
+			},
+			{
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+			},
+			{
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
+				ExpectError: regexp.MustCompile(`only a VCS inventory with a repository and path can be synced on a schedule`),
 			},
 		},
 	})

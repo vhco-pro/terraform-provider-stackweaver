@@ -196,3 +196,33 @@ func TestAnsibleScheduleDecodesTrackingAttributes(t *testing.T) {
 		t.Errorf("last work item %q, last run error %q", s.LastWorkItemID, s.LastRunError)
 	}
 }
+
+// TestAnsibleScheduleInventorySync pins D7: an inventory_sync create carries inventory-id and no
+// other target key; an update carries neither the type nor a target; a read decodes inventory-id.
+func TestAnsibleScheduleInventorySync(t *testing.T) {
+	const doc = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
+	  "name":"inv-sync","schedule-type":"inventory_sync","inventory-id":"inv-1","cron-expression":"0 * * * *","timezone":"UTC"},
+	  "relationships":{"organization":{"data":{"id":"` + testScheduleOrgID + `","type":"organizations"}},
+	  "inventory":{"data":{"id":"inv-1","type":"ansible-inventories"}}}}}`
+	c, got := newReplayClient(t, http.StatusOK, doc, doc)
+	svc := NewAnsibleSchedulesService(c)
+	s, err := svc.Create(t.Context(), AnsibleScheduleCreateOptions{
+		Organization: "org", Name: "inv-sync", Type: "inventory_sync", InventoryID: "inv-1",
+		CronExpression: "0 * * * *", Timezone: "UTC",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRequest(t, &(*got)[0], http.MethodPost, "/api/v2/organizations/org/ansible/schedules",
+		`{"data":{"type":"schedules","attributes":{"name":"inv-sync","schedule-type":"inventory_sync","inventory-id":"inv-1","cron-expression":"0 * * * *","timezone":"UTC"}}}`)
+	if s.InventoryID != "inv-1" || s.Type != "inventory_sync" {
+		t.Errorf("decoded inventory %q type %q", s.InventoryID, s.Type)
+	}
+
+	cron := "30 * * * *"
+	if _, err := svc.Update(t.Context(), testScheduleID, AnsibleScheduleUpdateOptions{CronExpression: &cron, Config: map[string]interface{}{}}); err != nil {
+		t.Fatal(err)
+	}
+	assertRequest(t, &(*got)[1], http.MethodPatch, "/api/v2/ansible/schedules/"+testScheduleID,
+		`{"data":{"type":"schedules","attributes":{"cron-expression":"30 * * * *","config":{}}}}`)
+}

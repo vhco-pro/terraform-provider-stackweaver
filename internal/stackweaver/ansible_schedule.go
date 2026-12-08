@@ -60,6 +60,7 @@ type AnsibleSchedule struct {
 	InventorySourceID string
 	PlaybookID        string
 	WorkflowID        string
+	InventoryID       string
 	CronExpression    string
 	Timezone          string
 	StartDateTime     string
@@ -87,11 +88,13 @@ type AnsibleScheduleCreateOptions struct {
 	InventorySourceID string
 	PlaybookID        string
 	WorkflowID        string
-	CronExpression    string
-	Timezone          string
-	StartDateTime     string
-	EndDateTime       string
-	Config            map[string]interface{}
+	// InventoryID is the target of an inventory_sync schedule, sent as inventory-id.
+	InventoryID    string
+	CronExpression string
+	Timezone       string
+	StartDateTime  string
+	EndDateTime    string
+	Config         map[string]interface{}
 }
 
 // AnsibleScheduleUpdateOptions are the in-place-updatable fields (a nil pointer /
@@ -122,6 +125,7 @@ type scheduleCreateAttributes struct {
 	InventorySourceID string                 `json:"inventory-source-id,omitempty"`
 	PlaybookID        string                 `json:"playbook-id,omitempty"`
 	WorkflowID        string                 `json:"workflow-id,omitempty"`
+	InventoryID       string                 `json:"inventory-id,omitempty"`
 	CronExpression    string                 `json:"cron-expression"`
 	Timezone          string                 `json:"timezone"`
 	StartDateTime     string                 `json:"start-date-time,omitempty"`
@@ -177,6 +181,7 @@ type scheduleJSONAPIResource struct {
 		LastRunStatus  string                 `json:"last-run-status"`
 		RunCount       int                    `json:"run-count"`
 		LastRunError   string                 `json:"last-run-error"`
+		InventoryID    string                 `json:"inventory-id"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -205,6 +210,7 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		LastRunStatus:  r.Attributes.LastRunStatus,
 		RunCount:       r.Attributes.RunCount,
 		LastRunError:   r.Attributes.LastRunError,
+		InventoryID:    r.Attributes.InventoryID,
 	}
 	if r.Relationships.LastWorkItem.Data != nil {
 		s.LastWorkItemID = r.Relationships.LastWorkItem.Data.ID
@@ -244,6 +250,7 @@ func (s *AnsibleSchedulesService) Create(ctx context.Context, options AnsibleSch
 				InventorySourceID: options.InventorySourceID,
 				PlaybookID:        options.PlaybookID,
 				WorkflowID:        options.WorkflowID,
+				InventoryID:       options.InventoryID,
 				CronExpression:    options.CronExpression,
 				Timezone:          options.Timezone,
 				StartDateTime:     options.StartDateTime,
