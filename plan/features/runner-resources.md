@@ -1,6 +1,7 @@
 ---
-status: planned
-status_description: "Planned; tasks written; implementation next."
+status: in-progress
+status_description: "Implementing on feat/runner-resources; lands with Stackweaver #1261."
+branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
 covers:
