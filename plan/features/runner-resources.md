@@ -296,3 +296,104 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | R-1 | spec | `ae97d21` | claude-opus-5-5 | procedural | 3 blocking, 6 should-fix, 5 nits; revised |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan (AC-11 row); Acceptance Criteria (AC-11); Design D7
+EVIDENCE: Test Plan AC-11 says: "for a workspace, a job template, an inventory source and an inventory, an organization-level run timeout reads back with level `organization`". At d3c04fd82, `backend/internal/api/v2/handlers/effective_settings.go:113-117` (inventoryEffectiveSettings) returns only `IdentityBindingID` for an inventory. It has no `run-timeout`, and `RunTimeout` is `omitempty` (`effective_settings.go:36`). A correct implementation of the inventory case can never return a run timeout, so the proof fails. The row also does not say how the test sets an organization-level run timeout. The provider at ae97d21 has no `run_timeout` attribute anywhere under `internal/` (grep finds none), and Scope moves organization settings to a later feature.
+PROPOSAL: Prove the inventory case on a setting it actually has: an organization-level `identity_binding_id` read back with level `organization`. Keep run timeout for the other three kinds. Say how the test sets the organization-level values, for example a direct API call in a PreConfig step.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D3; Background (Agent pool policy bullet, workspace updates)
+EVIDENCE: D3 says "a configuration with both `remote` and a pool fails with the API's 422 sentence". At ae97d21, `internal/provider/resource_tfe_workspace.go:50-51` runs `validateAgentExecution` in CustomizeDiff, and `:1124-1126` returns "execution_mode must be set to 'agent' to assign agent_pool_id" at plan time. The request never reaches the API, so a test that expects the API's "agent-pool-id needs execution-mode agent" sentence fails a correct implementation.
+PROPOSAL: Change D3 to expect the provider's existing plan-time error for that configuration, or name a configuration that does reach the API. Either way, state which sentence the test asserts.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D6; Acceptance Criteria AC-10; Test Plan AC-10; Context Owner summary (hosted capacity paragraph); Background (Hosted capacity bullet)
+EVIDENCE: D6 says create and update "read the hosted pool id from the capacity endpoint and PATCH that pool", and that the resource "needs a platform administrator token". `backend/internal/api/v2/handlers/hosted_capacity.go:61-63` refuses with 403 "You are not a member of this organization" to anyone not in the organization, platform administrators included (`rbac/subject.go:125-136` checks membership only). Platform administration is a user token that carries the `platform:admin` scope, or a session (`platformadmin/service.go:106-135`). A token that only carries `platform:admin` is judged as a plain user token (`apikey/scopes_platform_test.go:38`). So on the managed SaaS, a platform administrator who is not a member of the tenant organization fails at the first read with a sentence the document never names. A user token without the scope gets the 403 even with the administrator flag. The AC-10 proof passes only because the slot's administrator is also a member. Under the api-parity lens, the document leaves out a refusal the resource will meet.
+PROPOSAL: State the contract in D6 and AC-10: a user token carrying `platform:admin` whose user is a member of the organization. Then either add a Scope `Not handled:` line for non-member administrators or raise an Open Question about an API route the administrator can read. Add a proof row for the non-member and no-scope refusals.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2
+EVIDENCE: D2 says "If the native PATCH fails after a create ... the resource is saved to state with the error, so the next apply retries only the native settings rather than creating a second pool." `stackweaver_agent_pool` is the SDKv2 resource (`internal/provider/resource_tfe_agent_pool.go`). When Create returns an error after setting the ID, Terraform marks the new object tainted. The next apply then destroys and re-creates the pool; it does not retry only the native PATCH. The design describes behaviour the implementation will not have, and no criterion checks it.
+PROPOSAL: Either state the taint and replacement honestly, or return a warning instead of an error and keep the read-back native values in state so the next plan shows the diff and retries the PATCH. Add a unit test for whichever is chosen.
+
+FINDING: F-05
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D1 (run image `digest`, `description`; identity binding `annotations`; "Updates send only changed attributes"); Design D2 ("All five settings are Optional and Computed")
+EVIDENCE: D1 defines removal only for `registry_credential_id` (send `""`). The API keeps a field it is not sent: `run_images.go:171-176` changes digest and description only when present, and `identity_bindings.go:433-438` replaces annotations only when present. An implementer following "send only changed attributes" could leave out a removed `digest` or `annotations`. The server would then keep the old value and every plan would show a diff. In D2, Optional and Computed means removing `cpu_limit` or `memory_limit` from the configuration plans no change, so a user who deletes a limit line silently keeps the limit.
+PROPOSAL: For each Optional attribute, state what removal sends (`""` for digest and description, `{}` for annotations). For D2, either state the limit as a Scope line (clear by setting `""` or `0`) or send the API's empty value when a previously configured setting is removed.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter covers
+EVIDENCE: covers lists `internal/stackweaver/`, five named `internal/provider/` files, `website/docs/`, `spec/` and `README.md`. Native framework resources in this repository live in `internal/provider/` as `resource_stackweaver_*.go`, `data_source_stackweaver_*.go` and `ephemeral_resource_*.go` (`ls internal/provider`). The D3 relationship resources are `internal/provider/resource_tfe_agent_pool_allowed_workspaces.go`, `_allowed_projects.go` and `_excluded_workspaces.go`, and there is also `agent_pool_helpers.go`. None of these is covered, so staleness checks and `feature_tree_clean` would miss changes to most of the feature's code.
+PROPOSAL: Add the new file paths, or the matching globs, and the three relationship resource files and their tests to covers.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan (AC-02 row); Acceptance Criteria AC-02; Scope (Out of scope, `registry` credential type)
+EVIDENCE: AC-02 needs a pull Secret "created with a registry credential", and the API requires a credential of type `registry` (`pull_secrets.go:156-163`). At ae97d21, `stackweaver_ansible_credential` accepts only "ssh, scm, vault, machine-ssh, aws, azure, gcp, vmware" (`internal/provider/resource_stackweaver_ansible_credential.go:146-147`). Scope places the `registry` type in another feature on `feat/ansible-runner-settings`. The proof does not say how the test gets a registry credential, and the document does not state any dependency on that feature.
+PROPOSAL: Either make this feature depend on the Ansible parity feature merging first (state it in Scope and the Owner summary), or have the test create the registry credential through the API in a PreConfig step and say so in the row.
+
+FINDING: F-08
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan (AC-10 row); Design D6 (Delete)
+EVIDENCE: The AC-10 test sets `max_concurrent_jobs = 3` and a placement group on the slot organization's existing hosted pool, then changes both. D6 says Delete "changes nothing on the server", so after the test the slot's hosted capacity keeps a placement group that may have no online launchers (`reservation.go` sets QueueReasonNoHostedCapacity). Later hosted runs on the slot would then wait. The test changes an object it did not create, which goes against AGENTS.md: "A test cleans up only the objects it created."
+PROPOSAL: Have the test record the original cap and group and restore them in a final step or a CheckDestroy, and say so in the row.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-12; Test Plan (AC-12 row); Scope (Registry docs, `spec/` files)
+EVIDENCE: Per-resource-spec lens. `spec/` has only `resources/` and `data-sources/` (`ls spec`), and `spec/README.md` lists no ephemeral resource, so `stackweaver_agent_pool_jit_token` has no defined spec file location. D3 changes the request contract of `tfe_agent_pool_allowed_workspaces`, `_allowed_projects` and `_excluded_workspaces`, and of `tfe_workspace` pool assignment, under #1261. D2 extends `tfe_agent_pool`, which has `spec/resources/tfe_agent_pool.md` and `spec/data-sources/tfe_agent_pool.md`. AC-12's per-name grep would pass without those existing spec files recording the #1261 wire contract.
+PROPOSAL: Name each spec file the feature creates or updates, including the relationship resources, `tfe_workspace` and both `tfe_agent_pool` files. Choose a home for the ephemeral resource's spec, such as `spec/ephemeral-resources/`, listed in `spec/README.md`.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: nit
+WHERE: Design D6
+EVIDENCE: Both D6 attributes are Optional. A configuration that names neither sends a PATCH without cap or group, which `agent_pools.go:917-922` answers with 404 "Agent pool not found". An organization without hosted capacity answers 404 "the organization has no hosted capacity" (`hosted_capacity.go:67-69`). D6 states neither outcome.
+PROPOSAL: Require at least one of the two attributes at plan time, and state the no-hosted-capacity 404 sentence the resource surfaces.
+
+FINDING: F-11
+KIND: factual
+SEVERITY: nit
+WHERE: Context Background (Identity bindings, Pull Secrets, routes and provider grep citations)
+EVIDENCE: "a binding whose ServiceAccount another manager declares refuses changes and deletion with 409": a name change is accepted (`identity_bindings.go:493`), and a reference binding can still be deleted (`:522`, `b.DeclaredExternally && !b.Reference`). The same holds for pull Secrets (`pull_secrets.go:298`, `:330`). "a duplicate name is 409" holds only on create: a rename onto an existing name falls to 500 in both handlers (`identity_bindings.go:506-508`, `pull_secrets.go:314-316`). The routes range `:966-994` ends at `:987`. The provider grep `-c` prints one 0 per file rather than a single 0.
+PROPOSAL: Narrow the sentences to what the handlers do and fix the line range.
+
+FINDING: F-12
+KIND: judgement
+SEVERITY: nit
+WHERE: Design D3
+EVIDENCE: D3 keeps a conditional path that replaces a go-tfe call in a forked `tfe_*` resource with a native PATCH. A scratch marshal of go-tfe v1.112.0 `AgentPoolAllowedWorkspacesUpdateOptions` and `AgentPoolAllowedProjectsUpdateOptions` with empty slices gave `"relationships":{"allowed-workspaces":{"data":[]}}` and `{"allowed-projects":{"data":[]}}`. A one-entry set gave typed `{"type":"workspaces","id":...}` entries. The provider sends empty slices on clear (`resource_tfe_agent_pool_allowed_workspaces.go:55,104,134`). The fallback is never needed.
+PROPOSAL: Record the observed bytes and drop the fallback, keeping the unit tests as regression guards, so the forked resources stay on go-tfe's bytes.
+
+FINDING: F-13
+KIND: factual
+SEVERITY: nit
+WHERE: Design D2; Scope (`kind` read-only)
+EVIDENCE: `GET /agent-pools/:id` loads with `GetCustomerByID` (`agent_pools.go:324`), and `agentPoolAttributes` defaults an empty kind to customer (`:152-154`). So the read-only `kind` the resource and data source read is always the customer value.
+PROPOSAL: Say that `kind` always reads as customer through these routes, or drop it.
+
+FINDING: F-14
+KIND: factual
+SEVERITY: nit
+WHERE: Scope (Stackweaver provider plan table); Acceptance Criteria AC-12
+EVIDENCE: The Stackweaver plan's runner architecture table at d3c04fd82 (`docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251`) still says the `stackweaver_agent_pool` resource sets hosted `max_concurrent_jobs` and `placement_group`. Its `stackweaver_hosted_capacity` row (`:253`) lists only a data source. Scope and AC-12 only add a resource row, which leaves the plan contradicting D6.
+PROPOSAL: Have the plan update also move the hosted settings off the agent pool row and change the hosted capacity row to resource and data source.
