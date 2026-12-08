@@ -254,6 +254,7 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `2c7a311` | claude-opus-5-5 | procedural | 3 blocking, 8 should-fix, 2 nits; revised |
+| 2026-12-08 | R-2 | spec | `9327fa6` | claude-opus-5-5 | procedural | 0 blocking, 9 should-fix, 1 nit; revised |
 
 ### R-1
 
@@ -347,3 +348,75 @@ SEVERITY: nit
 WHERE: Scope ("A provider guide note"); Acceptance Criteria AC-07; Test Plan AC-07
 EVIDENCE: The tree at 2c7a311 has no guides directory under website/docs/. The only provider-level page is website/docs/index.html.markdown. Scope, AC-07 and the AC-07 row all say "the provider guide" without naming the file the grep checks.
 PROPOSAL: Name the page, for example website/docs/index.html.markdown, in Scope and the AC-07 row.
+
+### R-2
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D1 (Lookup bullet); Acceptance Criteria AC-01 ("a configured email in another letter case plans no change"); Test Plan AC-01 (TestAccStackweaverPlatformAdmin_basic "plans nothing with the email upper-cased"; unit "an email in another case plans no change")
+EVIDENCE: D1 gets case stability only from "Read keeps the configured `email` in state and never writes the API's spelling back". That covers the API returning a different spelling. It does not cover the tested case. TestAccStackweaverPlatformAdmin_basic upper-cases the email in configuration after create, so configuration and state now differ. `email` is Required and ForceNew, so Terraform plans a replacement unless something marks the two values as equal, either a plan modifier that keeps the prior state value on a case-insensitive match or a case-insensitive custom type. D1 names neither. An implementer who follows D1 as written fails the AC-01 proof. A replacement is also unsafe, not only noisy. With `create_before_destroy`, the grant answers "User is already an administrator." (treated as success), then the destroy revokes, and the user loses the role (backend/internal/services/platformadmin/service.go:238-260). This traces to the R-1 revision of D1.
+PROPOSAL: State in D1 that a plan modifier on `email` keeps the prior state value when the configured value matches it case-insensitively, so no replacement is planned. Keep the unit and acceptance rows as they are.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D2 (stackweaver_work_items); Context Owner summary ("The work item list is bounded by a `limit`"); Acceptance Criteria AC-06; Test Plan AC-06
+EVIDENCE: D2 says it "reads pages of 100 ... until it has `limit` items after the `kind` filter or the list ends". The API has no kind filter. The list takes only paging (backend/internal/api/v2/handlers/work_items.go:98-99; core/repository/work_item.go:70-78). So the `limit` caps what the data source returns, not what it reads. With `kind` set to a rare kind, such as an inventory sync in an organization whose history is mostly configuration snapshots, the data source still pages through the whole unpruned history on every plan. That is the harm the R-1 F-11 revision says the bound removes ("keeps an organization with years of syncs from fetching every item on each plan"). This traces to the R-1 revision.
+PROPOSAL: Bound the pages read as well as the items returned. For example, stop after `limit` items have been read before filtering, and say that `kind` filters within that window. Alternatively add a separate page cap. State the rule in D2 and the Owner summary, and add a unit test row for a rare kind.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D2 (stackweaver_work_items); Test Plan AC-06
+EVIDENCE: The data source reads offset pages "newest first" (core/repository/work_item.go:77 `Order("created_at DESC").Limit(limit).Offset(offset)`). Every run with VCS configuration and every scheduled sync inserts a work item. If an item is created between reading page 1 and page 2, every offset shifts by one, and the last item of page 1 comes back as the first item of page 2. The list then holds a duplicate, which breaks a `for_each` keyed on work item ids with a duplicate key error. D2 does not say whether duplicates are dropped. Two implementers would differ, and the AC-06 unit tests do not cover it. This traces to the R-1 revision that introduced the paging rule.
+PROPOSAL: State in D2 that items are de-duplicated by id across pages, and that the count toward `limit` is taken after de-duplication. Add a unit test where page 2 repeats the last item of page 1.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-03; Test Plan preamble (`TFE_TOKEN` "an organization owner on the slot"); Acceptance Criteria AC-03
+EVIDENCE: AC-03 requires the attributes "for an administrator and for an ordinary user". The row proves the ordinary case "with `TFE_TOKEN`", defined only as an organization owner. `is-site-admin` and `platform-admin-declared` come from the user row, not from the token's scope (backend/internal/api/v2/handlers/account.go:199 `platformadmin.Status(user)`). On a slot, the declared administrator is the `ZITADEL_ADMIN_USERNAME` bootstrap user (backend/internal/services/platformadmin/declared.go:34-40). That user is normally the person who signs in and owns the organizations, and so owns `TFE_TOKEN`. In that setup the "ordinary user" read reports `is_site_admin = true`. A test that asserts false fails a correct implementation, and a test that asserts true leaves the ordinary-user half unproven. The row also states no expected values. This traces to the R-1 F-09 revision.
+PROPOSAL: Add a fixture token for a user who is not a platform administrator, for example `STACKWEAVER_ACC_ORDINARY_TOKEN` for the second user, or require that `TFE_TOKEN` belongs to such a user. State the expected values for each token in the row.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-04; Test Plan preamble ("every test runs when evidence is recorded")
+EVIDENCE: `TestAccStackweaverPlatformSettingsDataSource_basic` asserts that `mirror` is null on "a slot without mirror variables". `TestAccStackweaverPlatformSettingsDataSource_mirror` needs a slot API started with `STACKWEAVER_GALAXY_SERVERS`, `STACKWEAVER_JOB_CA_FILE` and `STACKWEAVER_JOB_HTTPS_PROXY`. The mirror is read from the API process environment (backend/internal/api/v2/handlers/platform_settings.go:48, core/settings/mirror.go:33-66), so one API cannot satisfy both tests, and one of them fails in any single run. The preamble says that a test skips only when "its fixture variable is unset", and the mirror test names no fixture variable that tells it the slot has a mirror. The row also says `STACKWEAVER_GALAXY_SERVERS` names "a server with a token". The token comes from a separate `STACKWEAVER_GALAXY_SERVER_<NAME>_TOKEN` variable (mirror.go:18-20, :52), which the row does not name.
+PROPOSAL: Give the mirror test a fixture variable, for example `STACKWEAVER_ACC_MIRROR=1`, and have `_basic` skip its null-mirror assertion when that variable is set. Say that evidence is recorded from two runs. Name `STACKWEAVER_GALAXY_SERVER_<NAME>_TOKEN` in the row.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope (index.html.markdown note bullet); Acceptance Criteria AC-07; Test Plan AC-07; Context Owner summary
+EVIDENCE: The note lists `tfe_terraform_version`, the admin listing of `stackweaver_organizations` and `stackweaver_platform_admin` as needing a platform administrator token. The `stackweaver_platform_admins` data source reads `GET /admin/users?filter[admin]=true` (D2). That route calls `platformadmin.Service.Require` first and gives every other caller a detail-less 404 (backend/internal/api/v2/handlers/admin_users.go:86-88; service.go:91-100), and the AC-02 row uses "the admin token". So the data source needs the same token, but the guide note and the AC-07 check leave it out. This traces to the R-1 F-13 revision of this bullet.
+PROPOSAL: Add `stackweaver_platform_admins` to the Scope note, AC-07 and the AC-07 row, and say in D2 that the data source gets the same missing-token error as D1.
+
+FINDING: F-07
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-07; Test Plan AC-07; Scope ("Registry docs, `spec/` files and the README compatibility section")
+EVIDENCE: The per-resource-spec lens requires that spec/README.md lists any new surface. spec/README.md indexes surfaces in tables, for example `stackweaver_ansible_playbook` at spec/README.md:203 and `tfe_current_user` at :105. The feature adds one resource and six data sources. AC-07 and its row check only that "each surface ... appears in its `website/docs/` page and `spec/` file (`grep` per name)". A tree with new spec files that spec/README.md does not list passes. (per-resource-spec lens)
+PROPOSAL: Extend AC-07 and its row to require each new surface in the spec/README.md index, with a grep per name in that file.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter covers
+EVIDENCE: The revised covers list adds named source files and `data_source_stackweaver_*_test.go`, but not the test file for the Ansible job resource. The AC-06 proof `TestAccStackweaverAnsibleJob_placement` and any unit test of the new `placement` attribute will live beside `resource_stackweaver_ansible_job.go`, in internal/provider/resource_stackweaver_ansible_job_test.go. No covers entry matches that file. A change to it would not make reviews stale, and feature_tree_clean would not see uncommitted work in it. This traces to the R-1 F-05 revision.
+PROPOSAL: Add internal/provider/resource_stackweaver_ansible_job_test.go to covers.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-06
+EVIDENCE: The row says that after "an inventory sync and an OpenTofu run finish", `stackweaver_work_items` with `limit = 1` "returns the newest item", without saying which item that is. A run whose configuration comes from VCS creates a `configuration_snapshot` work item (core/models/work_item.go:17-29), which is newer than the inventory sync. A test that expects the inventory sync's id then fails a correct implementation. The row neither fixes the order nor names the expected item.
+PROPOSAL: Name the expected item, for example the work item with the latest `created_at` among those the test created, read back through `GET /organizations/:name/work-items?page[size]=1`, or make the inventory sync the last thing the test creates.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: nit
+WHERE: Test Plan AC-01 (unit tests, "a declared user fails at plan and, with an unknown email, at create")
+EVIDENCE: D1 uses "unknown user" for an email with no account, which fails at plan, and "`email` is unknown at plan time" for a value Terraform does not know yet, which moves the checks to create. The row's "with an unknown email" can be read as the first meaning, which would contradict D1.
+PROPOSAL: Write "with an email unknown at plan time, at create".
