@@ -163,8 +163,11 @@ func testAccCheckLevelRefsCleared(addr, pathFormat string) resource.TestCheckFun
 			return fmt.Errorf("%s not in state", addr)
 		}
 		out, status, err := testAccAPIRaw(http.MethodGet, fmt.Sprintf(pathFormat, rs.Primary.ID), nil, os.Getenv("TFE_TOKEN"))
-		if err != nil || status != http.StatusOK {
-			return fmt.Errorf("reading %s: status %d: %v", rs.Primary.ID, status, err)
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", rs.Primary.ID, err)
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("reading %s: status %d", rs.Primary.ID, status)
 		}
 		for _, k := range []string{"run-image-id", "identity-binding-id"} {
 			if v := testAccAttribute(out, k); v != nil {
