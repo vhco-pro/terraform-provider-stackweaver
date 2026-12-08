@@ -196,3 +196,69 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | R-1 | spec | `3ba83d7` | claude-opus-5-5 | procedural | 2 blocking, 6 should-fix, 1 nit; revised |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1; Design D4; Owner summary
+EVIDENCE: D1 says "If the native PATCH fails after a create, the object is saved to state with the error, so the next apply retries only the native settings." Terraform core marks a resource tainted when its create returns an error together with a new state. This happens for SDKv2 (`resource_tfe_organization.go` and `resource_tfe_workspace.go` import `terraform-plugin-sdk/v2/helper/schema`) and for the framework `resource_tfe_project.go` alike. The next apply therefore destroys and recreates the object; it does not retry only the native settings. For an organization the recreate then fails for good: `core/repository/organization.go:16-18` (`ErrOrganizationNameReserved`, "organization name is reserved and cannot be reused") reserves every deleted name, and `organizations.go:651-655` turns that into a 422 on create. A plausible trigger is the case D4 and AC-05 name: a configuration that sets `cache_size_limit` above the ceiling with an owner token on a new organization. The operator loses the organization name permanently, and anything created in the org in the meantime is deleted with it.
+PROPOSAL: Specify a create failure path that does not taint. For example, return the native failure as a warning with state holding the values the server read back, so the next plan shows a native-only update. Alternatively, refuse the configuration before the go-tfe create where the rule can be checked. Add a Test Plan step proving that a failed native PATCH after a create leaves no tainted resource and that the next apply sends only the native PATCH.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope; Design D2; Context Background
+EVIDENCE: This is the api-parity lens. Scope names each attribute but not its provider type, nullability or ForceNew, and the API's refusal sentences are not quoted. Specific gaps: `ansible-adhoc-modules` is a comma-separated string on the wire (`organizations.go:72`, response `organizations.go:339`), while the existing `stackweaver_ansible_adhoc_modules` data source exposes the allowlist as a list (`internal/stackweaver/ansible_adhoc_modules.go:19-22`). An implementer could pick either shape. `cache-size-limit` is an int64 number of bytes (`organizations.go:84`). The workspace response omits `run-timeout` at 0 (`workspace_types.go:102`, `json:"run-timeout,omitempty"`), so the native read must map an absent value to 0. The refusal sentences AC-05 and D4 rely on are "cache-size-limit above the deployment's %d bytes is set by a platform administrator only" (`organizations.go:179-180`) and "You do not have permission to update this organization" (`organizations.go:789`).
+PROPOSAL: Add a per-attribute table to Scope or D2 giving the wire key, provider type (string, int, int64, bool), whether it is ForceNew (none should be), the null and absent read mapping, and the exact refusal sentences. Make the AC-05 proof match those sentences.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-01; Design D2
+EVIDENCE: AC-01 says "Each organization setting in Scope can be set, changed, returned to its inherit value". D2 defines inherit values only for `run_timeout`, `cache_size_limit`, the run image and identity binding ids and `tofu_version`, and D3 covers `default_terraform_version`. `ansible_job_retention_days` has no inherit value: 0 means keep forever and the create default is 90 (`organizations.go:132-141`). `ansible_adhoc_modules` uses "" for the built-in list (`core/models/organization.go:36-38`), which D2 does not list. `allow_stored_vcs_credentials_on_agent_pools` is a bool with no inherit state. AC-01 is therefore unobservable for three settings, and two implementers would test different values.
+PROPOSAL: State in D2 the "reset" value for each organization setting: "" for `ansible_adhoc_modules` (built-in list), and none for `ansible_job_retention_days` and the stored credential switch. Reword AC-01 so "returned to its inherit value" applies only to the settings that have one.
+
+FINDING: F-04
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-02, AC-03, AC-04; Test Plan rows AC-02, AC-03, AC-04
+EVIDENCE: Only AC-01 requires that "removing it from configuration leaves the API value unchanged and plans no change". AC-02 and AC-03 omit that clause, and AC-04 sets only "an organization whose native settings were set through the API". The AC-04 proof (`TestAccStackweaverTFEConfig_noNativeDrift`) does not say that project and workspace settings are set through the API. A workspace or project attribute built as Optional without Computed would make a `tfe_project` or `tfe_workspace` configuration clear a value set in the UI, and every listed proof could still pass.
+PROPOSAL: Add the removal and no-change clause to AC-02 and AC-03. Make AC-04 and its proof set project and workspace native settings through the API before the `tfe_*` apply and the empty-plan check.
+
+FINDING: F-05
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan row AC-04
+EVIDENCE: "go-tfe's create and update requests for the three resources are byte-identical with and without the seam (captured with `httptest`)". Once the seam is in the resource there is no "without the seam" build to compare against, so the check as written cannot be executed. Alternatively it compares go-tfe with itself and passes on any implementation.
+PROPOSAL: Name the baseline: golden request bodies captured from the resources at the pre-feature commit (or from a direct go-tfe call with the same options) and committed with the test. The test compares the seamed resource's go-tfe requests against those goldens.
+
+FINDING: F-06
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Design D1; Owner summary; Test Plan row AC-01
+EVIDENCE: D1 says "The seam is the same helper the runner resources feature adds for agent pools", and the summary says the pattern "the runner resources feature introduces". At 3ba83d7 no such helper exists: `internal/stackweaver/` holds no seam helper, and `plan/features/` holds only `level-settings.md`. The runner resources document is on another branch (`ae97d21:plan/features/runner-resources.md`, D2), and it describes the pattern without defining a shared helper. The AC-01 proof also needs "an Ansible and an OpenTofu run image and a binding created in the test" but does not say whether they come from provider resources that feature adds or from direct API calls. If this feature lands first, its implementer has nothing to reuse and cannot tell which way to create the fixtures.
+PROPOSAL: Either specify the seam helper here (its package, signature and create/read/update contract) or state an explicit ordering dependency on the runner resources feature. State that the AC-01 fixtures are created through the Stackweaver API in the test, not through resources from another unmerged feature.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary; Design D4
+EVIDENCE: The summary says "The provider can set the bottom of that chain", yet Background reports that `grep -c 'run_timeout\|identity_binding_id\|default_terraform_version'` over the three resources prints 0, which I confirmed at `2238b26`. The workspace level of the run timeout, run image and identity binding is not settable today; only `terraform_version` is (`resource_tfe_workspace.go:289`), and that gap is why the workspace is in Scope. The summary and D4 also say the stored credential switch "needs someone who may manage the organization", as if only that switch did. In fact every organization PATCH is gated on `CheckOrgManageMembership` before the body is read (`organizations.go:783-790`), so every organization setting in Scope needs it.
+PROPOSAL: Correct the summary so it says the provider sets only the workspace OpenTofu version today. State in the summary and D4 that every organization setting needs organization manage permission, and that `cache_size_limit` above the ceiling also needs a platform administrator token carrying the `platform:admin` scope (`platformadmin/service.go:106-133`).
+
+FINDING: F-08
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-07; Test Plan row AC-07
+EVIDENCE: AC-07 requires that "the README names the minimum Stackweaver version", but the document never says which version. The proof, "the README compatibility section names the Stackweaver version", passes with any number. The README already says "Provider v0.4.0 and later require Stackweaver 5.97.0 or later" (`README.md:48`), which this feature's attributes do not meet. `allow-stored-vcs-credentials-on-agent-pools` first appears in tag 5.130.0 (commit `4fc5e317e`), and the nullable `default-terraform-version` in 5.116.0 (commit `c474b7185`).
+PROPOSAL: State the minimum Stackweaver release in Scope or Design: the earliest tag holding every attribute and rule used, established by `git tag --contains` per attribute. Make the AC-07 check look for that exact version.
+
+FINDING: F-09
+KIND: judgement
+SEVERITY: nit
+WHERE: Design D1
+EVIDENCE: D1 sends the native PATCH to `/organizations/:name` after the go-tfe update, but `tfe_organization` renames in place, and the API applies a rename in the same PATCH (`organizations.go:820-829`). After a rename in the same apply, the native PATCH must target the new name or it gets "Organization not found".
+PROPOSAL: Say in D1 that the native PATCH and GET use the organization name the go-tfe update returned.
