@@ -224,6 +224,10 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewAnsibleNotificationAttachmentResource,
 		NewAnsibleScheduleResource,
 		NewAnsibleJobResource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewIdentityBindingResource,
+		NewPullSecretResource,
+		NewRunImageResource,
 	}
 }
 
