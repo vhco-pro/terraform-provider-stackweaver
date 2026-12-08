@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after spec review R-2 (owner chose to keep going); awaiting R-3."
+status_description: "Reviewed text at 216ecc6 (R-3: no blocking; four should-fix items deferred to implementation); awaiting the owner's acceptance."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
@@ -268,6 +268,13 @@ None yet; written once the document is planned.
 ## Open Questions
 
 None.
+
+## Deferred
+
+- D-01: On a refused native PATCH after a project create, save the planned value for each configured native setting and a known value (read back, or null) for each unconfigured one, and unit-test an unconfigured setting; implementation follow-up. From: R-3 F-01, deferred at acceptance. Verdict: pending.
+- D-02: The AC-07 organization update test counts only PATCH requests (one native PATCH, no go-tfe PATCH), not the reads after update; implementation follow-up. From: R-3 F-02, deferred at acceptance. Verdict: pending.
+- D-03: Add a workspace case to AC-07: a refused native PATCH after a workspace create gives a warning, no taint and an in-place update on the next apply; implementation follow-up. From: R-3 F-03, deferred at acceptance. Verdict: pending.
+- D-04: A reset to `""` plans as an in-place update known after apply; the update takes `""` from the raw configuration when it builds the changed set; implementation follow-up. From: R-3 F-04, deferred at acceptance. Verdict: pending.
 
 ## Review Log
 
