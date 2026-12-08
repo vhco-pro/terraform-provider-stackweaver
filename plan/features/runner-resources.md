@@ -398,6 +398,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `ae97d21` | claude-opus-5-5 | procedural | 3 blocking, 6 should-fix, 5 nits; revised |
 | 2026-12-08 | R-2 | spec | `b5bd930` | claude-opus-5-5 | procedural | 2 blocking, 5 should-fix, 2 nits; revised |
+| 2026-12-08 | R-3 | spec | `6dafa35` | claude-opus-5-5 | procedural | 1 blocking, 3 should-fix, 1 nit; revised |
 
 ### R-1
 
@@ -563,3 +564,40 @@ SEVERITY: nit
 WHERE: Context Owner summary; Design D2 (stated limit)
 EVIDENCE: D2 sets a user-visible default and a stated limit: "Removing the line keeps the server value. Not handled: removing a limit line does not clear the limit". A setting is cleared only by writing its reset value. The Owner summary describes the agent pool settings but leaves out this trade-off, which an owner would weigh before accepting.
 PROPOSAL: Add one sentence to the Owner summary: removing a native pool setting from the configuration keeps the server value, and clearing it means setting its reset value.
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1 (wire table, `stackweaver_run_image` `organization` row); Test Plan (AC-03 row, import step); Acceptance Criteria AC-03
+EVIDENCE: This revision added the D1 table, which maps the run image's `organization` (Required, ForceNew) "from the `organization` relationship". At d3c04fd82 that relationship carries the organization's UUID, not its name: `run_images.go:82` `Organization: jsonapi.ToOne(r.OrganizationID.String(), "organizations")`. The route the attribute feeds takes a name: `run_images.go:193` and `:226` call `h.orgRepo.GetByName(c.Param("name"))`. So after the first read, state holds a UUID while the configuration names the organization. Every plan then shows a ForceNew diff and replaces the image. The import step in the AC-03 row fails the same way. Replacing a run image is not harmless: `Delete` (`run_images.go:306-323`) clears `run_image_id` on every workspace, job template and inventory source and the run image selections on every project and organization that chose it, so each apply silently drops the customer's run image selections. The api-parity lens is blocking, and this also loses configuration users own.
+PROPOSAL: Keep `organization` from prior state on read, take it from the import ID (for example `<organization>/<run image id>`), and never overwrite it from the relationship id. State the import ID format in D1 and have the AC-03 import step use it with `ImportStateVerify`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1 (wire table "Read mapping" column for `annotations`, `digest`, `description`, `registry_credential_id` on both pull Secret and run image; the sentence "a read stores an unset value as null")
+EVIDENCE: This revision added the read mappings "an empty map reads as null", "`""` reads as null" and "null stays null" for Optional, non-Computed attributes. The server turns an explicit empty value into the unset one: `run_images.go` `applyRunImageAttributes` stores `""` for digest and description, and a `""` `registry-credential-id` becomes nil (same in `pull_secrets.go:199-201`). `identity_bindings.go` always renders `annotations` as `{}`. A configuration that writes `description = ""`, `digest = ""`, `registry_credential_id = ""` or `annotations = {}`, as a module with an empty-string default variable does, reads back null after apply. Terraform then fails the apply with "Provider produced inconsistent result after apply" for that attribute. Two careful implementers differ here: one adds a validator, another ships the error.
+PROPOSAL: Refuse the empty value at plan time for each of these attributes (string length at least 1, map size at least 1), so that removing the line is the only way to clear, and say so in the D1 table. Alternatively, keep the configured empty value in state when the server value is unset.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan (AC-09 row)
+EVIDENCE: This revision rewrote the row: a `terraform_data` resource with a `local-exec` provisioner "starts a launcher on the slot with it; the launcher registers, and a second registration with the same token is refused; `terraform show -json` ... the token value appears nowhere in it". A JIT token is meant for the `--single` launcher, which "runs one job, then deregisters and returns" (`backend/internal/launcher/launcher.go:34-36`, `main.go:91-92`). A provisioner that starts it in the foreground blocks the apply until a job arrives. The row does not say whether the launcher runs detached or how it is stopped. It also does not say how the test gets the token value to attempt the second registration and to search the state for it, since by design the value is in neither state nor test outputs. The criterion can still be proven, but the row as written leaves the procedure open to an implementation that hangs or checks nothing.
+PROPOSAL: Name the mechanics in the row. For example, the provisioner writes the token to a file in the test's temporary directory and starts the launcher detached with a bounded timeout. The test then reads the file, observes the launcher row through the API, attempts the second registration with the same token and expects the refusal, and greps the `terraform show -json` output for that value.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2 (data source paragraph); Acceptance Criteria AC-05; Test Plan (AC-05 row)
+EVIDENCE: This revision restated the data source sentence, which adds the queue depth from `GET /agent-pools/:id/queue-depth` to every read of the existing `stackweaver_agent_pool` / `tfe_agent_pool` data source. That route is classified `agnostic()` in the org wall (`org_wall_registry.go:331`) and authorizes differently from the pool read. A restricted API key is refused unless it grants `runner:register` on the organization, with no fallback to the owner's RBAC (`agent_pools.go:647-677`). `GET /agent-pools/:id` goes through the org wall as `resource("id", rAgentPool)` (`org_wall_registry.go:151`) and then the owner's manage-agent-pools check (`agent_pools.go:339`). A caller using an organization-scoped key that can read the pool today would find the whole data source failing with "API key does not have the launcher registration scope (runner:register) for this organization" after this feature. D2 states no behaviour for that refusal, and the AC-05 proof runs only with the owner's `TFE_TOKEN`, so it cannot catch the problem.
+PROPOSAL: State in D2 what a refused queue-depth read does, for example leave the queue-depth attributes null and return a warning naming the needed credential, so existing lookups keep working. Add a unit test with an `httptest` server that answers 403 on queue-depth.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: nit
+WHERE: Design D2 (data source paragraph, `agent_pools.go:631`); Design D5 (`agent_pools.go:775`)
+EVIDENCE: At d3c04fd82, `Type: "queue-depths"` is at `agent_pools.go:627` and `Type: "agent-jit-tokens"` at `:792` (`git show d3c04fd82:backend/internal/api/v2/handlers/agent_pools.go | grep -n`). The line numbers this revision added were copied from R-2 F-03's evidence, which cited them wrongly. The JSON:API type names are correct.
+PROPOSAL: Change the citations to `agent_pools.go:627` and `:792`.
