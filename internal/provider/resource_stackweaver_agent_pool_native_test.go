@@ -1,0 +1,632 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/go-cty/cty"
+	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// --- a fake Stackweaver agent pool API for the forked resource and data source ---
+
+// poolRequest is one request the fake API received; goTFE marks go-tfe's requests by their
+// User-Agent.
+type poolRequest struct {
+	method, path, body string
+	goTFE              bool
+}
+
+// agentPoolAPI serves one agent pool, apool-1 in organization acme, to go-tfe and the native
+// client. A native PATCH answers 422 with refuseNative when it is set; the queue depth answers
+// queueDepthStatus when it is set.
+type agentPoolAPI struct {
+	mu               sync.Mutex
+	requests         []poolRequest
+	name             string
+	orgScoped        bool
+	native           map[string]any
+	refuseNative     string
+	queueDepthStatus int
+}
+
+// newPoolNative returns the native settings of a new pool.
+func newPoolNative() map[string]any {
+	return map[string]any{
+		"keep-failed-jobs-for": 0, "cpu-limit": "", "memory-limit": "",
+		"limits-required": false, "local-readthrough": true,
+	}
+}
+
+func (a *agentPoolAPI) poolDoc() map[string]any {
+	attrs := map[string]any{"name": a.name, "organization-scoped": a.orgScoped, "agent-count": 0}
+	for k, v := range a.native {
+		attrs[k] = v
+	}
+	return map[string]any{
+		"id": "apool-1", "type": "agent-pools", "attributes": attrs,
+		"relationships": map[string]any{
+			"organization": map[string]any{"data": map[string]any{"id": "acme", "type": "organizations"}},
+		},
+	}
+}
+
+func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	goTFE := r.Header.Get("User-Agent") == "go-tfe"
+	if r.URL.Path != "/api/v2/ping" {
+		a.requests = append(a.requests, poolRequest{method: r.Method, path: r.URL.Path, body: string(b), goTFE: goTFE})
+	}
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	var in struct {
+		Data struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(b, &in)
+	write := func(status int, doc any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(doc)
+	}
+	switch {
+	case r.URL.Path == "/api/v2/ping":
+		w.Header().Set("TFP-API-Version", "2.5")
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/organizations/acme/agent-pools":
+		a.name, _ = in.Data.Attributes["name"].(string)
+		a.orgScoped, _ = in.Data.Attributes["organization-scoped"].(bool)
+		a.native = newPoolNative()
+		write(http.StatusCreated, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/organizations/acme/agent-pools":
+		write(http.StatusOK, map[string]any{
+			"data": []any{a.poolDoc()},
+			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 1}},
+		})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent-pools/apool-1":
+		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && goTFE:
+		if v, ok := in.Data.Attributes["name"].(string); ok {
+			a.name = v
+		}
+		if v, ok := in.Data.Attributes["organization-scoped"].(bool); ok {
+			a.orgScoped = v
+		}
+		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1":
+		if a.refuseNative != "" {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "title": "Unprocessable Entity", "detail": a.refuseNative,
+			}}})
+			return
+		}
+		for k, v := range in.Data.Attributes {
+			if f, ok := v.(float64); ok {
+				v = int(f)
+			}
+			a.native[k] = v
+		}
+		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent-pools/apool-1/queue-depth":
+		if a.queueDepthStatus != 0 {
+			write(a.queueDepthStatus, map[string]any{"errors": []any{map[string]any{
+				"status": fmt.Sprint(a.queueDepthStatus), "title": "Forbidden",
+				"detail": "This API key lacks the runner:register scope",
+			}}})
+			return
+		}
+		write(http.StatusOK, map[string]any{"data": map[string]any{
+			"id": "apool-1", "type": "queue-depths", "attributes": map[string]any{
+				"total-pending": 4, "pending-by-engine": map[string]any{"tofu": 1, "ansible": 2, "any": 1},
+				"capacity": 6, "in-flight": 2, "headroom": 4,
+			},
+		}})
+	default:
+		write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "not found"}}})
+	}
+}
+
+// startAgentPoolAPI starts the fake API and returns it with a provider meta pointing both clients
+// at it.
+func startAgentPoolAPI(t *testing.T, api *agentPoolAPI) ConfiguredClient {
+	t.Helper()
+	if api.native == nil {
+		api.native = newPoolNative()
+	}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ConfiguredClient{Client: tfeClient, Organization: "acme", Stackweaver: sw}
+}
+
+func (a *agentPoolAPI) take() []poolRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.requests
+	a.requests = nil
+	return out
+}
+
+// writes returns the POST and PATCH requests among reqs.
+func writes(reqs []poolRequest) []poolRequest {
+	var out []poolRequest
+	for _, r := range reqs {
+		if r.method == http.MethodPost || r.method == http.MethodPatch {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ctyConfigOf builds the raw configuration value of the resource or data source schema from
+// config, every attribute config does not name being null.
+func ctyConfigOf(t *testing.T, ty cty.Type, config map[string]any) cty.Value {
+	t.Helper()
+	vals := map[string]cty.Value{}
+	for name, at := range ty.AttributeTypes() {
+		v, ok := config[name]
+		if !ok {
+			vals[name] = cty.NullVal(at)
+			continue
+		}
+		switch at {
+		case cty.String:
+			vals[name] = cty.StringVal(v.(string))
+		case cty.Bool:
+			vals[name] = cty.BoolVal(v.(bool))
+		case cty.Number:
+			vals[name] = cty.NumberVal(new(big.Float).SetInt64(int64(v.(int))))
+		default:
+			t.Fatalf("attribute %s has a type the test does not build: %s", name, at.FriendlyName())
+		}
+	}
+	return cty.ObjectVal(vals)
+}
+
+// agentPoolApply plans config against prior (nil to create) and applies the plan with the forked
+// agent pool resource, the way Terraform's apply drives an SDKv2 resource.
+func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
+	t.Helper()
+	r := resourceTFEAgentPool()
+	raw := ctyConfigOf(t, r.CoreConfigSchema().ImpliedType(), config)
+	state := &sdkterraform.InstanceState{RawConfig: raw}
+	if prior != nil {
+		state.ID = prior["id"]
+		state.Attributes = prior
+	}
+	d, err := r.Diff(context.Background(), state, sdkterraform.NewResourceConfigRaw(config), meta)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if d == nil {
+		return state, nil
+	}
+	d.RawConfig = raw
+	return r.Apply(context.Background(), state, d, meta)
+}
+
+// agentPoolPrior is a state of apool-1 with the given native settings.
+func agentPoolPrior(native map[string]string) map[string]string {
+	s := map[string]string{"id": "apool-1", "name": "pool-a", "organization": "acme", "organization_scoped": "true"}
+	for k, v := range native {
+		s[k] = v
+	}
+	return s
+}
+
+func readGolden(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// --- unit tests ---
+
+func TestAgentPoolNativeSchema(t *testing.T) {
+	s := resourceTFEAgentPool().Schema
+	for _, k := range []string{"keep_failed_jobs_for", "cpu_limit", "memory_limit", "limits_required", "local_readthrough"} {
+		a, ok := s[k]
+		if !ok {
+			t.Errorf("attribute %s is missing", k)
+			continue
+		}
+		if !a.Optional || !a.Computed || a.Required || a.Default != nil || a.ForceNew {
+			t.Errorf("attribute %s must be Optional and Computed with no default: %+v", k, a)
+		}
+	}
+	if resourceTFEAgentPool().CreateContext == nil {
+		t.Error("the agent pool create must be a CreateContext, so it can return a warning")
+	}
+}
+
+// TestAgentPoolGoTFERequestsMatchGolden compares go-tfe's create and update requests with the
+// goldens captured from the resource at 2238b26, before the native seam: the native settings in
+// the configuration change none of go-tfe's bytes.
+func TestAgentPoolGoTFERequestsMatchGolden(t *testing.T) {
+	api := &agentPoolAPI{}
+	meta := startAgentPoolAPI(t, api)
+
+	_, diags := agentPoolApply(t, meta, nil, map[string]any{
+		"name": "pool-a", "organization": "acme", "organization_scoped": true,
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": 3600,
+		"limits_required": true, "local_readthrough": false,
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	var tfeWrites []poolRequest
+	for _, r := range writes(api.take()) {
+		if r.goTFE {
+			tfeWrites = append(tfeWrites, r)
+		}
+	}
+	if len(tfeWrites) != 1 || tfeWrites[0].method != http.MethodPost || tfeWrites[0].path != "/api/v2/organizations/acme/agent-pools" {
+		t.Fatalf("go-tfe create writes = %+v", tfeWrites)
+	}
+	if got, want := tfeWrites[0].body, readGolden(t, "agent_pool_gotfe_create.golden"); got != want {
+		t.Fatalf("go-tfe create body\n got: %s\nwant: %s", got, want)
+	}
+
+	_, diags = agentPoolApply(t, meta, agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": "3600",
+		"limits_required": "true", "local_readthrough": "false",
+	}), map[string]any{
+		"name": "pool-b", "organization": "acme", "organization_scoped": false,
+		"cpu_limit": "250m",
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	tfeWrites = nil
+	for _, r := range writes(api.take()) {
+		if r.goTFE {
+			tfeWrites = append(tfeWrites, r)
+		}
+	}
+	if len(tfeWrites) != 1 || tfeWrites[0].method != http.MethodPatch || tfeWrites[0].path != "/api/v2/agent-pools/apool-1" {
+		t.Fatalf("go-tfe update writes = %+v", tfeWrites)
+	}
+	if got, want := tfeWrites[0].body, readGolden(t, "agent_pool_gotfe_update.golden"); got != want {
+		t.Fatalf("go-tfe update body\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestAgentPoolNativePatchCarriesOnlyNative(t *testing.T) {
+	api := &agentPoolAPI{}
+	meta := startAgentPoolAPI(t, api)
+
+	// A create naming every setting sends one native PATCH with exactly the five wire keys.
+	state, diags := agentPoolApply(t, meta, nil, map[string]any{
+		"name": "pool-a", "organization": "acme",
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": 3600,
+		"limits_required": true, "local_readthrough": false,
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	w := writes(api.take())
+	if len(w) != 2 || w[1].goTFE || w[1].method != http.MethodPatch || w[1].path != "/api/v2/agent-pools/apool-1" {
+		t.Fatalf("create writes = %+v, want the go-tfe POST and one native PATCH", w)
+	}
+	want := `{"data":{"attributes":{"cpu-limit":"500m","keep-failed-jobs-for":3600,"limits-required":true,"local-readthrough":false,"memory-limit":"1Gi"},"type":"agent-pools"}}`
+	if w[1].body != want {
+		t.Fatalf("native PATCH body\n got: %s\nwant: %s", w[1].body, want)
+	}
+	for k, v := range map[string]string{
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": "3600",
+		"limits_required": "true", "local_readthrough": "false",
+	} {
+		if state.Attributes[k] != v {
+			t.Errorf("state %s = %q, want %q", k, state.Attributes[k], v)
+		}
+	}
+
+	// A configuration that names none of them sends no native PATCH and reads the pool's values.
+	api.native = nil
+	state, diags = agentPoolApply(t, meta, nil, map[string]any{"name": "pool-a", "organization": "acme"})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	w = writes(api.take())
+	if len(w) != 1 || !w[0].goTFE {
+		t.Fatalf("create without native settings writes = %+v, want only the go-tfe POST", w)
+	}
+	if state.Attributes["local_readthrough"] != "true" || state.Attributes["keep_failed_jobs_for"] != "0" {
+		t.Errorf("a new pool's settings read as %v", state.Attributes)
+	}
+
+	// An update that changes one native setting sends only the native PATCH, with only that key.
+	_, diags = agentPoolApply(t, meta, agentPoolPrior(map[string]string{
+		"cpu_limit": "", "memory_limit": "", "keep_failed_jobs_for": "0", "limits_required": "false", "local_readthrough": "true",
+	}), map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "500m"})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	w = writes(api.take())
+	if len(w) != 1 || w[0].goTFE || w[0].body != `{"data":{"attributes":{"cpu-limit":"500m"},"type":"agent-pools"}}` {
+		t.Fatalf("native-only update writes = %+v, want one native PATCH of cpu-limit", w)
+	}
+}
+
+func TestAgentPoolCreateNativeRefusedWarns(t *testing.T) {
+	api := &agentPoolAPI{refuseNative: `cpu-limit "1m" is below the minimum of 10m`}
+	meta := startAgentPoolAPI(t, api)
+
+	state, diags := agentPoolApply(t, meta, nil, map[string]any{
+		"name": "pool-a", "organization": "acme", "cpu_limit": "1m",
+	})
+	if diags.HasError() {
+		t.Fatalf("a refused native PATCH after create returned an error, which taints the pool: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary + " " + diags[0].Detail
+	for _, s := range []string{"cpu_limit", `cpu-limit "1m" is below the minimum of 10m`} {
+		if !strings.Contains(msg, s) {
+			t.Errorf("warning %q does not name %q", msg, s)
+		}
+	}
+	if state == nil || state.ID != "apool-1" {
+		t.Fatalf("state = %+v, want the created pool", state)
+	}
+	if state.Attributes["cpu_limit"] != "" {
+		t.Errorf("state cpu_limit = %q, want the read-back value \"\"", state.Attributes["cpu_limit"])
+	}
+
+	// On update a refused native PATCH is an error.
+	_, diags = agentPoolApply(t, meta, agentPoolPrior(map[string]string{"cpu_limit": ""}),
+		map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "2m"})
+	if !diags.HasError() {
+		t.Fatal("a refused native PATCH on update returned no error")
+	}
+}
+
+func TestAgentPoolResetValuesReadLikeANewPool(t *testing.T) {
+	api := &agentPoolAPI{native: map[string]any{
+		"keep-failed-jobs-for": 3600, "cpu-limit": "500m", "memory-limit": "1Gi",
+		"limits-required": true, "local-readthrough": false,
+	}}
+	meta := startAgentPoolAPI(t, api)
+
+	state, diags := agentPoolApply(t, meta, agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": "3600",
+		"limits_required": "true", "local_readthrough": "false",
+	}), map[string]any{
+		"name": "pool-a", "organization": "acme", "organization_scoped": true,
+		"cpu_limit": "", "memory_limit": "", "keep_failed_jobs_for": 0,
+		"limits_required": false, "local_readthrough": true,
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	w := writes(api.take())
+	want := `{"data":{"attributes":{"cpu-limit":"","keep-failed-jobs-for":0,"limits-required":false,"local-readthrough":true,"memory-limit":""},"type":"agent-pools"}}`
+	if len(w) != 1 || w[0].goTFE || w[0].body != want {
+		t.Fatalf("reset writes = %+v\nwant one native PATCH %s", w, want)
+	}
+	if fmt.Sprint(api.native) != fmt.Sprint(newPoolNative()) {
+		t.Errorf("the pool reads %v, want a new pool's %v", api.native, newPoolNative())
+	}
+	for k, v := range map[string]string{
+		"cpu_limit": "", "memory_limit": "", "keep_failed_jobs_for": "0",
+		"limits_required": "false", "local_readthrough": "true",
+	} {
+		if state.Attributes[k] != v {
+			t.Errorf("state %s = %q, want %q", k, state.Attributes[k], v)
+		}
+	}
+}
+
+func TestAgentPoolNativeRemovalKeepsTheServerValue(t *testing.T) {
+	api := &agentPoolAPI{}
+	meta := startAgentPoolAPI(t, api)
+	r := resourceTFEAgentPool()
+	config := map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true}
+	raw := ctyConfigOf(t, r.CoreConfigSchema().ImpliedType(), config)
+	state := &sdkterraform.InstanceState{ID: "apool-1", RawConfig: raw, Attributes: agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "1Gi", "keep_failed_jobs_for": "3600",
+		"limits_required": "true", "local_readthrough": "false",
+	})}
+	d, err := r.Diff(context.Background(), state, sdkterraform.NewResourceConfigRaw(config), meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d != nil && len(d.Attributes) > 0 {
+		t.Fatalf("removing the native settings from the configuration planned %v", d.Attributes)
+	}
+}
+
+// --- acceptance tests ---
+
+func testAccAgentPoolNativeConfig(resourceType, name, settings string) string {
+	provider := ""
+	if strings.HasPrefix(resourceType, "tfe_") {
+		provider = "provider = stackweaver"
+	}
+	return fmt.Sprintf(`
+resource %q "test" {
+  %s
+  name         = %q
+  organization = %q
+  %s
+}
+`, resourceType, provider, name, testAccOrganization(), settings)
+}
+
+// testAccCheckAgentPoolNative compares the pool's native settings, read through the API, with want.
+func testAccCheckAgentPoolNative(t *testing.T, resourceName string, want map[string]any) tfresource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		id, err := testAccStateID(s, resourceName)
+		if err != nil {
+			return err
+		}
+		doc := testAccAPI(t, http.MethodGet, "/agent-pools/"+id, nil)
+		for k, v := range want {
+			got := testAccAttribute(doc, k)
+			if f, ok := got.(float64); ok {
+				got = int(f)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(v) {
+				return fmt.Errorf("the API reads %s = %v, want %v", k, got, v)
+			}
+		}
+		return nil
+	}
+}
+
+func TestAccStackweaverAgentPool_nativeSettings(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	const name = "stackweaver_agent_pool.test"
+	poolName := testAccName("pool-native")
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 3600
+  cpu_limit            = "500m"
+  memory_limit         = "1Gi"
+  limits_required      = true
+  local_readthrough    = false
+`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(name, "keep_failed_jobs_for", "3600"),
+					tfresource.TestCheckResourceAttr(name, "cpu_limit", "500m"),
+					tfresource.TestCheckResourceAttr(name, "memory_limit", "1Gi"),
+					tfresource.TestCheckResourceAttr(name, "limits_required", "true"),
+					tfresource.TestCheckResourceAttr(name, "local_readthrough", "false"),
+					testAccCheckAgentPoolNative(t, name, map[string]any{
+						"keep-failed-jobs-for": 3600, "cpu-limit": "500m", "memory-limit": "1Gi",
+						"limits-required": true, "local-readthrough": false,
+					}),
+				),
+			},
+			{
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 7200
+  cpu_limit            = "250m"
+  memory_limit         = "512Mi"
+  limits_required      = false
+  local_readthrough    = true
+`),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: testAccCheckAgentPoolNative(t, name, map[string]any{
+					"keep-failed-jobs-for": 7200, "cpu-limit": "250m", "memory-limit": "512Mi",
+					"limits-required": false, "local-readthrough": true,
+				}),
+			},
+			{
+				ResourceName:      name,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 0
+  cpu_limit            = ""
+  memory_limit         = ""
+  limits_required      = false
+  local_readthrough    = true
+`),
+				Check: testAccCheckAgentPoolNative(t, name, map[string]any{
+					"keep-failed-jobs-for": 0, "cpu-limit": "", "memory-limit": "",
+					"limits-required": false, "local-readthrough": true,
+				}),
+			},
+		},
+	})
+
+	// A tfe_agent_pool configuration that names none of the settings plans no change after apply.
+	const tfeName = "tfe_agent_pool.test"
+	tfeConfig := testAccAgentPoolNativeConfig("tfe_agent_pool", testAccName("pool-tfe"), "")
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: tfeConfig,
+				Check:  tfresource.TestCheckResourceAttr(tfeName, "local_readthrough", "true"),
+			},
+			{
+				Config: tfeConfig,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+func TestAccStackweaverAgentPool_createNativeRefused(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	const name = "stackweaver_agent_pool.test"
+	poolName := testAccName("pool-refused")
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				// The API refuses a 1m CPU limit; the create warns and keeps the pool untainted,
+				// so the step's post-apply plan shows the in-place update of cpu_limit.
+				Config:             testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `cpu_limit = "1m"`),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(s *terraform.State) error {
+					rs, ok := s.RootModule().Resources[name]
+					if !ok {
+						return fmt.Errorf("%s is not in state", name)
+					}
+					if rs.Primary.Tainted {
+						return fmt.Errorf("%s is tainted", name)
+					}
+					return nil
+				},
+			},
+			{
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `cpu_limit = "500m"`),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: testAccCheckAgentPoolNative(t, name, map[string]any{"cpu-limit": "500m"}),
+			},
+		},
+	})
+}

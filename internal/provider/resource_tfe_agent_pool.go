@@ -14,22 +14,28 @@ import (
 	"log"
 	"strings"
 
+	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-provider-tfe/internal/provider/helpers"
 )
 
 func resourceTFEAgentPool() *schema.Resource {
 	return &schema.Resource{
-		Create: resourceTFEAgentPoolCreate,
-		Read:   resourceTFEAgentPoolRead,
-		Update: resourceTFEAgentPoolUpdate,
-		Delete: resourceTFEAgentPoolDelete,
+		// Stackweaver delta: create is a CreateContext so a refused native PATCH can be a
+		// warning (see the native settings block below).
+		CreateContext: resourceTFEAgentPoolCreate,
+		Read:          resourceTFEAgentPoolRead,
+		Update:        resourceTFEAgentPoolUpdate,
+		Delete:        resourceTFEAgentPoolDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: resourceTFEAgentPoolImporter,
 		},
 
-		CustomizeDiff: customizeDiffIfProviderDefaultOrganizationChanged,
+		// Stackweaver delta: agentPoolNativeCustomizeDiff plans a configured reset value.
+		CustomizeDiff: customdiff.All(customizeDiffIfProviderDefaultOrganizationChanged, agentPoolNativeCustomizeDiff),
 
 		Identity: &schema.ResourceIdentity{
 			SchemaFunc: func() map[string]*schema.Schema {
@@ -64,18 +70,45 @@ func resourceTFEAgentPool() *schema.Resource {
 				Optional: true,
 				Default:  true,
 			},
+
+			// Stackweaver delta: the native pool settings (see the native settings block below).
+			"keep_failed_jobs_for": {
+				Type:     schema.TypeInt,
+				Optional: true,
+				Computed: true,
+			},
+			"cpu_limit": {
+				Type:     schema.TypeString,
+				Optional: true,
+				Computed: true,
+			},
+			"memory_limit": {
+				Type:     schema.TypeString,
+				Optional: true,
+				Computed: true,
+			},
+			"limits_required": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Computed: true,
+			},
+			"local_readthrough": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Computed: true,
+			},
 		},
 	}
 }
 
-func resourceTFEAgentPoolCreate(d *schema.ResourceData, meta interface{}) error {
+func resourceTFEAgentPoolCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	config := meta.(ConfiguredClient)
 
 	// Get the name and organization.
 	name := d.Get("name").(string)
 	organization, err := config.schemaOrDefaultOrganization(d)
 	if err != nil {
-		return err
+		return diag.FromErr(err)
 	}
 
 	// Create a new options struct.
@@ -87,18 +120,22 @@ func resourceTFEAgentPoolCreate(d *schema.ResourceData, meta interface{}) error 
 	log.Printf("[DEBUG] Create new agent pool for organization: %s", organization)
 	agentPool, err := config.Client.AgentPools.Create(ctx, organization, options)
 	if err != nil {
-		return fmt.Errorf(
-			"Error creating agent pool %s for organization %s: %w", name, organization, err)
+		return diag.Errorf(
+			"Error creating agent pool %s for organization %s: %s", name, organization, err)
 	}
 
 	d.SetId(agentPool.ID)
 
 	err = helpers.WriteTFEIdentity(d, agentPool.ID, config.Client.BaseURL().Host)
 	if err != nil {
-		return err
+		return diag.FromErr(err)
 	}
 
-	return resourceTFEAgentPoolRead(d, meta)
+	// Stackweaver delta: apply the configured native settings; a refusal is a warning, so the
+	// new pool is saved untainted with the values read back.
+	diags := agentPoolNativeCreate(ctx, d, config)
+
+	return append(diags, diag.FromErr(resourceTFEAgentPoolRead(d, meta))...)
 }
 
 func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
@@ -125,7 +162,8 @@ func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
 		return err
 	}
 
-	return nil
+	// Stackweaver delta: read the native pool settings.
+	return agentPoolNativeRead(ctx, d, config)
 }
 
 func resourceTFEAgentPoolUpdate(d *schema.ResourceData, meta interface{}) error {
@@ -137,10 +175,24 @@ func resourceTFEAgentPoolUpdate(d *schema.ResourceData, meta interface{}) error 
 		OrganizationScoped: tfe.Bool(d.Get("organization_scoped").(bool)),
 	}
 
-	log.Printf("[DEBUG] Update agent pool: %s", d.Id())
-	_, err := config.Client.AgentPools.Update(ctx, d.Id(), options)
-	if err != nil {
-		return fmt.Errorf("Error updating agent pool %s: %w", d.Id(), err)
+	// Stackweaver delta: go-tfe is called only when a TFE attribute changed, so an update of the
+	// native settings alone sends only the native PATCH. When it is called its request is
+	// unchanged.
+	if d.HasChanges("name", "organization_scoped") {
+		log.Printf("[DEBUG] Update agent pool: %s", d.Id())
+		_, err := config.Client.AgentPools.Update(ctx, d.Id(), options)
+		if err != nil {
+			return fmt.Errorf("Error updating agent pool %s: %w", d.Id(), err)
+		}
+	}
+
+	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
+	// returned after the pool is read back so state holds what the server has.
+	if err := agentPoolNativeUpdate(ctx, d, config); err != nil {
+		if readErr := resourceTFEAgentPoolRead(d, meta); readErr != nil {
+			return fmt.Errorf("%w; reading the agent pool back: %w", err, readErr)
+		}
+		return err
 	}
 
 	return resourceTFEAgentPoolRead(d, meta)
@@ -201,3 +253,159 @@ func resourceTFEAgentPoolImporterLegacy(d *schema.ResourceData, cfg ConfiguredCl
 
 	return []*schema.ResourceData{d}, nil
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native agent pool settings
+// ---------------------------------------------------------------------------
+//
+// The five settings below are not part of the TFE API. They travel in one native
+// PATCH /agent-pools/:id after the go-tfe create or update (nativePatch, native_seam.go) and are
+// read with a native GET after every read (nativeRead). They are Optional and Computed with no
+// default, so a configuration that does not name them, a TFE configuration included, plans no
+// change; removing one from the configuration keeps the server value, and a configuration clears
+// one by setting its reset value ("" for the limits, 0 for keep_failed_jobs_for, false for
+// limits_required, true for local_readthrough).
+
+// agentPoolNativeSettings maps each native setting to its wire key.
+var agentPoolNativeSettings = []struct{ key, wire string }{
+	{"keep_failed_jobs_for", "keep-failed-jobs-for"},
+	{"cpu_limit", "cpu-limit"},
+	{"memory_limit", "memory-limit"},
+	{"limits_required", "limits-required"},
+	{"local_readthrough", "local-readthrough"},
+}
+
+// agentPoolNativeConfigValue returns the configured value of a native setting, or false when the
+// configuration does not set it.
+func agentPoolNativeConfigValue(raw cty.Value, key string) (any, bool) {
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute(key) {
+		return nil, false
+	}
+	v := raw.GetAttr(key)
+	if v.IsNull() || !v.IsKnown() {
+		return nil, false
+	}
+	switch v.Type() {
+	case cty.String:
+		return v.AsString(), true
+	case cty.Bool:
+		return v.True(), true
+	case cty.Number:
+		n, _ := v.AsBigFloat().Int64()
+		return int(n), true
+	default:
+		return nil, false
+	}
+}
+
+// agentPoolNativeChanges returns the native attributes to PATCH, by wire key, and the setting
+// names they come from: on create every setting the configuration sets, on update those whose
+// configured value differs from state.
+func agentPoolNativeChanges(d *schema.ResourceData, create bool) (map[string]any, []string) {
+	raw := d.GetRawConfig()
+	changed := map[string]any{}
+	var keys []string
+	for _, s := range agentPoolNativeSettings {
+		v, ok := agentPoolNativeConfigValue(raw, s.key)
+		if !ok {
+			continue
+		}
+		if !create {
+			old, _ := d.GetChange(s.key)
+			if fmt.Sprint(old) == fmt.Sprint(v) {
+				continue
+			}
+		}
+		changed[s.wire] = v
+		keys = append(keys, s.key)
+	}
+	return changed, keys
+}
+
+// agentPoolNativeCreate applies the configured native settings of a new pool. A refusal is
+// returned as a warning naming the settings, so the create succeeds and the next plan shows
+// them as an in-place update.
+func agentPoolNativeCreate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) diag.Diagnostics {
+	changed, keys := agentPoolNativeChanges(d, true)
+	if err := config.nativePatch(ctx, "/agent-pools/"+d.Id(), "agent-pools", changed); err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool created without its native settings",
+			Detail: fmt.Sprintf("Stackweaver created agent pool %s but did not apply %s: %s. "+
+				"The pool is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
+				d.Id(), strings.Join(keys, ", "), err),
+		}}
+	}
+	return nil
+}
+
+// agentPoolNativeUpdate applies the native settings whose configured value changed.
+func agentPoolNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	changed, keys := agentPoolNativeChanges(d, false)
+	if err := config.nativePatch(ctx, "/agent-pools/"+d.Id(), "agent-pools", changed); err != nil {
+		return fmt.Errorf("updating the native settings %s of agent pool %s: %w", strings.Join(keys, ", "), d.Id(), err)
+	}
+	return nil
+}
+
+// agentPoolNativeRead reads the native settings of the pool into state.
+func agentPoolNativeRead(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	attrs, err := config.nativeRead(ctx, "/agent-pools/"+d.Id())
+	if err != nil {
+		return fmt.Errorf("reading the native settings of agent pool %s: %w", d.Id(), err)
+	}
+	return setAgentPoolNative(d, attrs)
+}
+
+// setAgentPoolNative sets each native setting attrs carries.
+func setAgentPoolNative(d *schema.ResourceData, attrs map[string]any) error {
+	for _, s := range agentPoolNativeSettings {
+		var v any
+		var ok bool
+		switch s.key {
+		case "keep_failed_jobs_for":
+			var n int64
+			n, ok = nativeInt(attrs, s.wire)
+			v = int(n)
+		case "cpu_limit", "memory_limit":
+			v, ok = nativeString(attrs, s.wire)
+		default:
+			v, ok = nativeBool(attrs, s.wire)
+		}
+		if !ok {
+			continue
+		}
+		if err := d.Set(s.key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// agentPoolNativeCustomizeDiff plans every native setting whose configured value differs from
+// state. The legacy SDK otherwise reads a configured "" over a set Computed string as unset and
+// plans nothing, so a configured reset value would never reach the API.
+func agentPoolNativeCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	if diff.Id() == "" {
+		return nil
+	}
+	raw := diff.GetRawConfig()
+	for _, s := range agentPoolNativeSettings {
+		v, ok := agentPoolNativeConfigValue(raw, s.key)
+		if !ok {
+			continue
+		}
+		old, _ := diff.GetChange(s.key)
+		if fmt.Sprint(old) == fmt.Sprint(v) {
+			continue
+		}
+		if err := diff.SetNew(s.key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------
