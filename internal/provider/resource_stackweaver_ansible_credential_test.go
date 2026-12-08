@@ -1,0 +1,99 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+)
+
+// testAccImportOrgID returns the <organization>/<id> import ID of addr.
+func testAccImportOrgID(addr string) resource.ImportStateIdFunc {
+	return func(s *terraform.State) (string, error) {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return "", fmt.Errorf("%s not in state", addr)
+		}
+		return testAccOrganization() + "/" + rs.Primary.ID, nil
+	}
+}
+
+// stackweaverCredentialTypes are the types the credential API accepts
+// (backend/internal/api/v2/handlers/ansible/credentials.go at d3c04fd82).
+var stackweaverCredentialTypes = []string{"ssh", "vault", "machine-ssh", "aws", "azure", "gcp", "vmware", "registry"}
+
+// TestCredentialTypeDescriptionMatchesAPI pins D4: the documented types are exactly the API's.
+func TestCredentialTypeDescriptionMatchesAPI(t *testing.T) {
+	var resp fwresource.SchemaResponse
+	NewAnsibleCredentialResource().Schema(context.Background(), fwresource.SchemaRequest{}, &resp)
+	attr, ok := resp.Schema.Attributes["credential_type"].(schema.StringAttribute)
+	if !ok {
+		t.Fatal("credential_type is missing")
+	}
+	m := regexp.MustCompile(`one of ([a-z, -]+)\.`).FindStringSubmatch(attr.Description)
+	if m == nil {
+		t.Fatalf("description %q does not list the types as \"one of a, b, c.\"", attr.Description)
+	}
+	var got []string
+	for _, v := range strings.Split(m[1], ",") {
+		got = append(got, strings.TrimSpace(v))
+	}
+	want := slices.Clone(stackweaverCredentialTypes)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("documented types = %v, want %v", got, want)
+	}
+}
+
+// TestAccStackweaverAnsibleCredential_registry proves AC-04: a registry credential with a username
+// and password applies, refreshes and imports.
+func TestAccStackweaverAnsibleCredential_registry(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	addr := "stackweaver_ansible_credential.reg"
+	config := fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "reg" {
+  organization    = %q
+  name            = %q
+  credential_type = "registry"
+  username        = "robot"
+  password        = "tf-acc-registry-token"
+}
+`, testAccOrganization(), testAccName("registry"))
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("credential_type"), knownvalue.StringExact("registry")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_password"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateIdFunc:       testAccImportOrgID(addr),
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"password", "project_id"},
+			},
+		},
+	})
+}

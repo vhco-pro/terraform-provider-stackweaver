@@ -144,7 +144,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Computed:    true,
 			},
 			"credential_type": schema.StringAttribute{
-				Description: "Credential type: one of ssh, scm, vault, machine-ssh, aws, azure, gcp, vmware. Immutable - changing it forces a new credential.",
+				Description: "Credential type: one of ssh, vault, machine-ssh, aws, azure, gcp, vmware, registry. A registry credential holds a container registry username and a password or token in `password`; launchers pull run images with it and it never reaches a job. Immutable: changing it forces a new credential.",
 				Required:    true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
