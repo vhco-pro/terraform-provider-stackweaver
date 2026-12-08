@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Spec review R-4 clean at c374b09; awaiting the owner's acceptance."
+status: planned
+status_description: "Accepted by the owner at c374b09 on 2026-12-09; tasks next."
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
 covers:
