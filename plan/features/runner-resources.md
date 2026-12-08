@@ -1,8 +1,8 @@
 ---
 status: draft
-status_description: "Revised after spec review R-1; one owner question open."
+status_description: "Revised after spec review R-1 and the hosted capacity decision; awaiting R-2."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
-goal: "An organization's agent pools, identity bindings, pull Secrets, run images, launcher registration tokens and hosted capacity can be managed and read with the provider, matching the Stackweaver API."
+goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
 covers:
   - internal/stackweaver/
   - internal/provider/resource_tfe_agent_pool.go
@@ -64,11 +64,11 @@ relationships and workspace pool assignment reach the API. go-tfe already sends 
 so the provider's requests do not change; tests guard the bytes. This PR merges after #1261's API
 merges and publishes.
 
-Hosted capacity is the one open point. The owner chose a dedicated resource for its limit and
-placement group, but the API serves hosted capacity only to members of the organization, and a
-platform administrator of the hosted offering is usually not a member of a tenant's organization.
-The open question is whether that resource waits in this feature for a Stackweaver administrator
-route, or moves to a follow-up feature so the pilot surface is not held up.
+Hosted capacity is read-only here. The owner chose a dedicated resource for its limit and placement
+group, but the API serves hosted capacity only to members of the organization, and a platform
+administrator of the hosted offering is usually not a member of a tenant's organization. So the
+resource moves to a follow-up feature that waits for a Stackweaver administrator route (owner,
+2026-12-08), and this feature keeps the members' data source.
 
 Planned proof: unit tests on every request document, and acceptance tests that create, change,
 import and destroy each resource against a Stackweaver worktree slot, with fixtures created through
@@ -165,7 +165,6 @@ In scope:
   same plus the queue depth.
 - Regression tests that the agent pool relationship resources and the workspace pool assignment
   send what #1261 requires, proven against the #1261 API.
-- The hosted capacity resource of D6, as Q1 decides.
 - Registry docs and these `spec/` files: new `spec/resources/stackweaver_identity_binding.md`,
   `stackweaver_pull_secret.md`, `stackweaver_run_image.md`; new
   `spec/data-sources/stackweaver_identity_binding.md`, `stackweaver_pull_secret.md`,
@@ -179,7 +178,8 @@ In scope:
 - The Stackweaver repository's provider plan table
   (`docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md`, runner
   architecture): the hosted `max_concurrent_jobs` and `placement_group` leave the `stackweaver_agent_pool`
-  row, and the `stackweaver_hosted_capacity` row records what Q1 decides.
+  row, and the `stackweaver_hosted_capacity` row keeps the data source and names the follow-up
+  resource and the Stackweaver administrator route it waits for.
 
 Out of scope:
 
@@ -190,6 +190,9 @@ Out of scope:
 - Work items, run placement and the launcher (runner) list: the platform and discovery feature.
 - Draining a launcher, an operational action, and the launcher's own deployment settings, which
   are chart configuration.
+- Not handled: the `stackweaver_hosted_capacity` resource. It needs a Stackweaver route a platform
+  administrator can use without organization membership, and moves to a follow-up feature (owner,
+  2026-12-08, R-1 F-03).
 - The agent pool's `kind`: these routes load customer pools only and always read `customer`
   (`agent_pools.go:152-154`, `:324`), so it is not exposed.
 
@@ -273,12 +276,10 @@ ephemeral agent token.
 The data source reads `GET /organizations/:name/hosted-capacity` as a member of the organization and
 surfaces the API's 403 and 404 sentences unchanged.
 
-The resource is pending Q1. Its shape under either option: `organization` (Required, ForceNew),
-`max_concurrent_jobs` (0 or more) and `placement_group`, Optional and Computed, at least one required
-at plan time; create and update set them on the organization's hosted pool; delete removes it from
-state and changes nothing on the server; import by organization name. It needs a user token carrying
-the `platform:admin` scope and works whether or not that user is a member of the organization, which
-needs a Stackweaver administrator route for hosted capacity that does not exist today.
+The resource that sets the limit and placement group is not part of this feature: it must work for a
+platform administrator who is not a member of the organization, which needs a Stackweaver
+administrator route that does not exist today, so it moves to a follow-up feature (owner,
+2026-12-08).
 
 ### D7. Effective settings
 
@@ -320,8 +321,7 @@ unknown resource types in state, so the release notes say to remove them from st
 - [ ] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
       and nothing about it is stored in state.
 - [ ] AC-10: The hosted capacity data source reads the organization's capacity for a member and
-      surfaces the 403 for a non-member; the hosted capacity resource behaves as D6 states, as Q1
-      decides.
+      surfaces the 403 for a non-member.
 - [ ] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
 - [ ] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
@@ -349,9 +349,9 @@ recorded.
 | AC-07 | Unit tests with an `httptest` server: two pools with the same binding name (error lists both pools), a customer binding named like the hosted one resolved by `hosted = true` and by `agent_pool_id`, and a collision split across pages 1 and 2 of 100 (both pages requested, error raised). Acceptance `TestAccStackweaverIdentityBindingDataSource_lookup`: a binding found by name on a slot. |
 | AC-08 | Acceptance `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic`: lookup by id and by name equals the resource's attributes. |
 | AC-09 | Acceptance `TestAccStackweaverAgentPoolJITToken_basic`: an `echo` resource receives the token through an ephemeral reference; a launcher started on the slot with it registers, and a second registration with the same token is refused; `terraform show -json` has no token. |
-| AC-10 | Acceptance `TestAccStackweaverHostedCapacityDataSource_basic` with `TFE_TOKEN`: the data source reads `max_concurrent_jobs` and `launchers_online`; with `STACKWEAVER_ACC_OTHER_ORG_TOKEN` (an owner of another organization) it expects "You are not a member of this organization". The resource's rows follow Q1: under either option, `TestAccStackweaverHostedCapacity_admin` with `STACKWEAVER_ACC_ADMIN_TOKEN` (a platform administrator who is not a member of the organization) records the original cap and placement group, sets and changes both, and restores the originals in `CheckDestroy`. |
+| AC-10 | Acceptance `TestAccStackweaverHostedCapacityDataSource_basic` with `TFE_TOKEN`: the data source reads `max_concurrent_jobs` and `launchers_online`; with `STACKWEAVER_ACC_OTHER_ORG_TOKEN` (an owner of another organization) it expects "You are not a member of this organization". |
 | AC-11 | Acceptance `TestAccStackweaverEffectiveSettingsDataSource_kinds`: a `PreConfig` step sets an organization run timeout and an organization identity binding through the API; for a workspace, a job template and an inventory source the run timeout reads back with level `organization`, and for an inventory the identity binding does. The organization values are reset to inherit afterwards. |
-| AC-12 | Written check: each spec file Scope names exists at the feature head and names its surface's attributes and, for the #1261 files, the `data` array and `[]` clearing rule (`grep` per file); each resource and data source has a `website/docs/` page; `spec/README.md` lists the new names; the README compatibility section names the Stackweaver release carrying #1261; the Stackweaver plan table's agent pool row no longer lists hosted settings and its hosted capacity row matches D6. |
+| AC-12 | Written check: each spec file Scope names exists at the feature head and names its surface's attributes and, for the #1261 files, the `data` array and `[]` clearing rule (`grep` per file); each resource and data source has a `website/docs/` page; `spec/README.md` lists the new names; the README compatibility section names the Stackweaver release carrying #1261; the Stackweaver plan table's agent pool row no longer lists hosted settings and its hosted capacity row lists the data source and names the follow-up resource. |
 
 ## Tasks
 
@@ -359,19 +359,11 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: Should the hosted capacity resource wait in this feature for a Stackweaver administrator route, or move to a follow-up?
+None.
 
-**Recommendation:** B. Move the resource to its own follow-up feature, so the pilot's runner surface is
-not held up by an API change the pilot does not need.
+## Deferred
 
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Keep it here, after an administrator route ships** | One feature with the whole runner surface | Stackweaver needs a new platform administrator route for hosted capacity first; this whole feature, pilot surface included, merges only after it publishes |
-| **B. Move it to a follow-up feature** | The pilot surface ships with #1261; the hosted capacity resource follows once the administrator route exists, through its own Stackweaver issue and provider feature | Two features instead of one; until then hosted limits stay a UI and API setting |
-
-**Why this is yours:** you chose the dedicated resource before it was known that the API serves
-hosted capacity only to organization members; a resource that requires membership would not serve
-the operator of the hosted offering, so it is not offered. The question is only the delivery order.
+- D-01: The `stackweaver_hosted_capacity` resource, waiting for a Stackweaver route a platform administrator can use without organization membership. From: owner cut on 2026-12-08. Verdict: pending.
 
 ## Review Log
 
