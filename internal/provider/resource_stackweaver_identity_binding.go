@@ -100,9 +100,9 @@ func identityBindingCreateOptions(ctx context.Context, plan modelStackweaverIden
 // removal counting as a change and sending the empty value.
 func identityBindingUpdateOptions(ctx context.Context, plan, state modelStackweaverIdentityBinding) (stackweaver.IdentityBindingOptions, diag.Diagnostics) {
 	o := stackweaver.IdentityBindingOptions{
-		Name:           changedString(plan.Name, state.Name),
-		Mechanism:      changedString(plan.Mechanism, state.Mechanism),
-		ServiceAccount: changedString(plan.ServiceAccount, state.ServiceAccount),
+		Name:           diffString(plan.Name, state.Name),
+		Mechanism:      diffString(plan.Mechanism, state.Mechanism),
+		ServiceAccount: diffString(plan.ServiceAccount, state.ServiceAccount),
 		PerJobSA:       changedBool(plan.PerJobSA, state.PerJobSA),
 		Reference:      changedBool(plan.Reference, state.Reference),
 	}
@@ -337,7 +337,7 @@ func knownString(v types.String) *string {
 
 // changedString is the value to send for a string that may have changed: nil when it did not,
 // "" when it was removed, the new value otherwise.
-func changedString(plan, state types.String) *string {
+func diffString(plan, state types.String) *string {
 	if plan.Equal(state) || plan.IsUnknown() {
 		return nil
 	}

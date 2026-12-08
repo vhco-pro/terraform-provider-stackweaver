@@ -80,12 +80,12 @@ func runImageCreateOptions(plan modelStackweaverRunImage) stackweaver.RunImageOp
 // value sending "".
 func runImageUpdateOptions(plan, state modelStackweaverRunImage) stackweaver.RunImageOptions {
 	return stackweaver.RunImageOptions{
-		Name:                 changedString(plan.Name, state.Name),
-		Kind:                 changedString(plan.Kind, state.Kind),
-		Image:                changedString(plan.Image, state.Image),
-		Digest:               changedString(plan.Digest, state.Digest),
-		RegistryCredentialID: changedString(plan.RegistryCredentialID, state.RegistryCredentialID),
-		Description:          changedString(plan.Description, state.Description),
+		Name:                 diffString(plan.Name, state.Name),
+		Kind:                 diffString(plan.Kind, state.Kind),
+		Image:                diffString(plan.Image, state.Image),
+		Digest:               diffString(plan.Digest, state.Digest),
+		RegistryCredentialID: diffString(plan.RegistryCredentialID, state.RegistryCredentialID),
+		Description:          diffString(plan.Description, state.Description),
 	}
 }
 

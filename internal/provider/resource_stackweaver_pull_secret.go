@@ -83,10 +83,10 @@ func pullSecretCreateOptions(plan modelStackweaverPullSecret) stackweaver.PullSe
 // credential sending "".
 func pullSecretUpdateOptions(plan, state modelStackweaverPullSecret) stackweaver.PullSecretOptions {
 	return stackweaver.PullSecretOptions{
-		Name:                 changedString(plan.Name, state.Name),
-		SecretName:           changedString(plan.SecretName, state.SecretName),
-		Registry:             changedString(plan.Registry, state.Registry),
-		RegistryCredentialID: changedString(plan.RegistryCredentialID, state.RegistryCredentialID),
+		Name:                 diffString(plan.Name, state.Name),
+		SecretName:           diffString(plan.SecretName, state.SecretName),
+		Registry:             diffString(plan.Registry, state.Registry),
+		RegistryCredentialID: diffString(plan.RegistryCredentialID, state.RegistryCredentialID),
 		Reference:            changedBool(plan.Reference, state.Reference),
 	}
 }
