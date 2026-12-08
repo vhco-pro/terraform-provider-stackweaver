@@ -830,6 +830,7 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 		meta := startLevelAPI(t, api)
 		state, diags := levelProjectApply(t, meta, nil, map[string]any{
 			"name": "core", "organization": "acme", "description": "first",
+			"run_timeout": 3600, "tofu_run_image_id": "ri-1", "tofu_version": "1.9.0",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
@@ -838,6 +839,7 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 
 		_, diags = levelProjectApply(t, meta, state, map[string]any{
 			"name": "core", "organization": "acme", "description": "second",
+			"run_timeout": 7200, "tofu_run_image_id": "", "tofu_version": "",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
