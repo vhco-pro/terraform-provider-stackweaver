@@ -1,12 +1,23 @@
 ---
 status: draft
-status_description: "Drafted; awaiting the first spec review."
+status_description: "Revised after spec review R-1; awaiting R-2."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
 covers:
   - internal/stackweaver/
   - internal/provider/data_source_current_user.go
   - internal/provider/resource_stackweaver_ansible_job.go
+  - internal/provider/resource_stackweaver_platform_admin.go
+  - internal/provider/resource_stackweaver_platform_admin_test.go
+  - internal/provider/data_source_stackweaver_platform_admins.go
+  - internal/provider/data_source_stackweaver_platform_settings.go
+  - internal/provider/data_source_stackweaver_vcs_connection.go
+  - internal/provider/data_source_stackweaver_work_item.go
+  - internal/provider/data_source_stackweaver_work_items.go
+  - internal/provider/data_source_stackweaver_run_placement.go
+  - internal/provider/data_source_stackweaver_*_test.go
+  - internal/provider/data_source_current_user_test.go
+  - internal/provider/provider_test.go
   - internal/provider/provider.go
   - internal/provider/provider_next.go
   - website/docs/
@@ -40,8 +51,10 @@ installation id (provider #31). Work item data sources and a run placement data 
 where, and the Ansible job resource gains its placement record.
 
 A platform administrator declared by the deployment cannot be revoked; the resource refuses to manage
-one at plan time, as the API refuses the revoke. Managing administrators needs a token minted with the
-platform administrator checkbox; the provider passes the API's refusal through otherwise.
+one at plan time, as the API refuses the revoke. Managing administrators needs a user token minted
+with the platform administrator checkbox. Without one the API answers a bare "Not Found", which the
+provider turns into an error saying which token is needed. The work item list is bounded by a
+`limit`, so an organization's growing history of syncs is not read on every plan.
 
 Planned proof: unit tests on every request and lookup, and acceptance tests against a Stackweaver
 worktree slot, including a platform administrator token. Nothing is executed yet. No owner question
@@ -62,9 +75,10 @@ Current API (Stackweaver `d3c04fd82`):
   (`backend/internal/api/v2/routes/routes.go:383-385`). Attributes include `email`, `username`,
   `is-admin` and `platform-admin-declared` (`backend/internal/api/v2/handlers/admin_users.go:44-52`).
   Granting an administrator answers 400 "User is already an administrator.", revoking a
-  non-administrator 400 "User is not an administrator.", revoking a declared one 422, and a caller
-  without the role 404 "User not found, or client is not an administrator."
-  (`admin_users.go:154-169`).
+  non-administrator 400 "User is not an administrator.", revoking a declared one 422, and an unknown
+  user id 404 "User not found, or client is not an administrator." (`admin_users.go:154-169`). A caller
+  without the role gets a bare 404 "Not Found" with no detail on every admin route
+  (`backend/internal/services/platformadmin/service.go:91-121`).
 - Account: `GET /account/details` carries `is-site-admin`, `platform-admin-declared` and
   `permissions.can-create-organizations` (`backend/internal/api/v2/handlers/account.go:197-200`).
 - Platform settings: `GET /platform/settings` (`routes.go:390`) returns `organization-creation` and a
@@ -78,12 +92,13 @@ Current API (Stackweaver `d3c04fd82`):
   `installation_id` (`organization_membership_types.go:222-232`).
 - Work items: `GET /organizations/:name/work-items` (paged, `work_items.go:98-108`) and
   `GET /work-items/:id` (`routes.go:308-309`): `kind`, `status`, `triggered-by`, `image`,
-  `image-level`, `timeout-seconds`, `error-message`, timestamps, `placement`, and relationships to the
-  pool, playbook, inventory, inventory source or run (`work_items.go:25-48`).
+  `image-level`, `timeout-seconds`, `commit`, `error-message`, `output` (single read only),
+  timestamps, `placement`, and relationships to the organization, pool, playbook, inventory,
+  inventory source or run (`work_items.go:25-48`, `:106`, `:130`).
 - Placement: `GET /runs/:id/placement` (`routes.go:651`); the placement record is `attempt`,
   `driver`, `placement-id`, `image`, `image-digest`, `image-level`, `identity-binding-id`, `node`,
-  plus `queue-reason`, `queue-cap`, `queue-in-flight`
-  (`backend/internal/api/v2/placement/placement.go:19-32`). Ansible jobs carry the same `placement`
+  plus `queue-reason`, `queue-cap`, `queue-in-flight`, `queue-position`, the pointers nullable
+  (`backend/internal/api/v2/placement/placement.go:19-35`). Ansible jobs carry the same `placement`
   (`backend/internal/api/v2/handlers/ansible/job_types.go:65`).
 
 Current provider (`2238b26`): the current user data source has `id`, `username`, `email` and
@@ -99,9 +114,10 @@ In scope:
   `stackweaver_work_items`, `stackweaver_run_placement`.
 - `stackweaver_current_user` (alias `tfe_current_user`): `is_site_admin`, `platform_admin_declared`,
   `can_create_organizations`.
-- `stackweaver_ansible_job`: computed `placement` and `queue_reason`.
-- A provider guide note that `tfe_terraform_version` and the admin listing of `stackweaver_organizations`
-  need a token minted with the platform administrator checkbox.
+- `stackweaver_ansible_job`: a computed `placement` object.
+- A note in `website/docs/index.html.markdown` that `tfe_terraform_version`, the admin listing of
+  `stackweaver_organizations` and `stackweaver_platform_admin` need a user token minted with the
+  platform administrator checkbox.
 - Registry docs, `spec/` files and the README compatibility section.
 
 Out of scope:
@@ -113,64 +129,117 @@ Out of scope:
 
 ### D1. Platform administrator resource
 
-`stackweaver_platform_admin` takes `email` (Required, ForceNew) and exposes `user_id` and `declared`.
-Create looks the user up with `q=<email>`; no user is an error naming the email. A user whose
-`platform-admin-declared` is true is a plan-time error (a `ModifyPlan` check on create) saying the
-deployment declares them and the resource cannot manage them. Otherwise create grants, and treats
-the API's "User is already an administrator." as success, so adopting an existing administrator
-works. Read looks the user up by email; a user who is no longer an administrator, or no longer
-exists, is removed from state. Delete revokes and treats "User is not an administrator." as success.
-Import by email. A token without the role gets the API's 404 sentence, which the error explains as a
-missing platform administrator token.
+`stackweaver_platform_admin` takes `email` (Required, ForceNew, validated as one full address at plan
+time because the lookup refuses anything else) and exposes `user_id` and `declared`.
+
+- **Lookup.** `GET /admin/users?q=<email>` matches case-insensitively. Read keeps the configured
+  `email` in state and never writes the API's spelling back, so letter case never plans a
+  replacement.
+- **Plan.** On create, when `email` is known at plan time, `ModifyPlan` looks the user up. A
+  declared user is a plan error saying the deployment declares them and the resource cannot manage
+  them. An unknown user is a plan error naming the email. When `email` is unknown at plan time, the
+  check is skipped and create performs the same checks.
+- **Create.** Looks the user up, refuses a declared user as above, then grants. "User is already an
+  administrator." counts as success, so adopting an existing administrator works.
+- **Read.** A user who no longer exists or is no longer an administrator is removed from state. A
+  managed user who has since become declared stays in state with `declared = true` and a warning that
+  the deployment now manages them.
+- **Delete.** Revokes. "User is not an administrator." counts as success. A 422 for a declared
+  administrator removes the resource from state with a warning that the role stays because the
+  deployment declares it.
+- **Missing role.** Every admin route answers a caller without the role, an organization-bound token
+  or a user token without the `platform:admin` scope with a bare 404 "Not Found" and no detail
+  (`backend/internal/services/platformadmin/service.go:91-121`). The client maps a detail-less 404
+  from `/admin/users` to an error saying the token must be a user token minted with the platform
+  administrator checkbox. With a known email this error appears at plan, from the lookup; otherwise
+  at apply. The 404 sentence "User not found, or client is not an administrator." is the
+  administrator's answer for an unknown user id and is reported as such.
+
+Import by email.
 
 ### D2. Read-only data sources
 
+Null on the wire stays null in state for every attribute this section marks nullable; nothing maps
+null to 0 or `""`.
+
 - `stackweaver_platform_admins`: every page of `filter[admin]=true`, as a list of `email`,
   `username`, `declared`.
-- `stackweaver_platform_settings`: `organization_creation` and a `deployment` block mirroring the API
-  object in snake case, with mirror secrets only as the booleans the API returns.
+- `stackweaver_platform_settings` (JSON:API type `platform-settings`): `organization_creation` and a
+  `deployment` block mirroring the API object in snake case. `deployment.mirror` is null when no
+  mirror is configured (`platform_settings_deployment.go:28-29`, `:87-99`); when present it carries
+  URLs without user information and secrets only as `has_token` per Galaxy server and
+  `has_ca_certificates`, as the API returns them.
 - `stackweaver_vcs_connection`: arguments `organization`, then `provider` with `account_name`
   (compared case-insensitively), or `installation_id`; returns `id`, `provider`, `account_name`,
   `account_type`, `installation_id`. No match and more than one match are errors, the second listing
   the matches.
-- `stackweaver_work_item` (by `id`) and `stackweaver_work_items` (by `organization`, every page),
-  with the attributes and relationship ids above and the placement as a nested object.
-- `stackweaver_run_placement`: argument `run_id`; the placement record and queue fields.
+- `stackweaver_work_item` (by `id`, JSON:API type `work-items`): `kind`, `status`, `triggered_by`,
+  `image`, `image_level`, `timeout_seconds`, `commit`, `error_message`, `output` (sent only by the
+  single read, `work_items.go:130`), `queued_at`, `started_at`, `finished_at` (nullable until set,
+  `work_items.go:34-36`), `created_at`, `placement`, and the relationship ids `organization_id`
+  (always present), `agent_pool_id`, `playbook_id`, `inventory_id`, `inventory_source_id`, `run_id`
+  (from the `organization`, `agent-pool`, `playbook`, `inventory`, `inventory-source` and `run`
+  relationships, `work_items.go:43-48`; empty when absent).
+- `stackweaver_work_items`: argument `organization`, optional `kind` and `limit` (default 100, at most
+  1000). It reads pages of 100, newest first as the API orders them (`core/repository/work_item.go:77`),
+  until it has `limit` items after the `kind` filter or the list ends. Each item has the single read's
+  attributes except `output`, which the list does not send (`work_items.go:106`). The bound keeps an
+  organization with years of syncs from fetching every item on each plan.
+- `stackweaver_run_placement` (argument `run_id`; JSON:API type `placements`): the placement record.
+
+The placement record, wherever it appears, is an object of `attempt`, `driver`, `placement_id`,
+`image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`,
+`queue_cap`, `queue_in_flight` and `queue_position` (nullable; null off a hosted pool or when not
+queued, `backend/internal/api/v2/placement/placement.go:19-35`). A null `queue_cap` stays null and
+never reads as 0, which the API uses for "unlimited".
 
 ### D3. Current user and Ansible job
 
-The current user data source keeps its go-tfe read and adds a native read of `/account/details` for
-the three attributes, in a marked seam. The Ansible job resource maps `placement` and `queue-reason`
-from its existing native read into computed attributes.
+The current user data source takes `is_site_admin` and `can_create_organizations` from the go-tfe
+user it already reads, which decodes `is-site-admin` and `permissions.can-create-organizations`, and
+reads only `platform-admin-declared` natively from `/account/details`, in a marked seam.
+
+The Ansible job resource's native client gains the `placement` object in its response struct
+(`internal/stackweaver/ansible_job.go:90-103`), mapped to a computed `placement` attribute with the
+record above. `queue_reason` exists only inside `placement`; there is no top-level copy.
 
 ## Acceptance Criteria
 
 - [ ] AC-01: With a platform administrator token, the resource grants a user the role, adopts an
-      existing administrator, imports by email and revokes on destroy; a declared administrator fails
-      at plan; without the role the apply fails with an explanation.
+      existing administrator, imports by email and revokes on destroy, and a configured email in
+      another letter case plans no change; a declared administrator fails at plan; a token without
+      the role fails at plan with the missing-token explanation; a managed user who becomes declared
+      is kept with `declared = true` and destroy removes it from state with a warning.
 - [ ] AC-02: The platform admins data source lists every administrator with `declared`.
 - [ ] AC-03: The current user data source reports `is_site_admin`, `platform_admin_declared` and
       `can_create_organizations` for an administrator and for an ordinary user.
 - [ ] AC-04: The platform settings data source returns the organization creation policy and the
-      deployment block, with no secret value in state.
+      deployment block, `mirror` null without a mirror, and with a mirror holding a Galaxy token,
+      CA certificates and a proxy with credentials, no secret value in state.
 - [ ] AC-05: The VCS connection data source finds a connection by provider and account name in any
       letter case and by installation id, and errors on no match and on several.
 - [ ] AC-06: The work item data sources and the run placement data source return a finished sync's
-      and a finished run's status and placement, and an Ansible job resource exposes its placement.
-- [ ] AC-07: Registry docs and `spec/` files describe every surface above, and the provider guide
-      states which surfaces need a platform administrator token.
+      and a finished run's status and placement with nulls kept as null; the list honours `limit` and
+      `kind`; an Ansible job resource exposes its placement.
+- [ ] AC-07: Registry docs and `spec/` files describe every surface above, and
+      `website/docs/index.html.markdown` states which surfaces need a platform administrator token.
 
 ## Test Plan
 
+Acceptance tests use the muxed provider factory with the `stackweaver` provider name, read
+`TFE_HOSTNAME` and `TFE_TOKEN` (an organization owner on the slot), and read the fixtures below. A
+test whose fixture variable is unset skips with a message naming it; every test runs when evidence
+is recorded.
+
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit tests with `httptest`: create on an already-administrator user succeeds; delete on a non-administrator succeeds; a declared user fails at plan. Acceptance `TestAccStackweaverPlatformAdmin_basic` with a platform administrator token on a slot: grant a second user, import, destroy and read through the API that the role is gone; `TestAccStackweaverPlatformAdmin_declared` for the slot's declared administrator expects the plan error; `TestAccStackweaverPlatformAdmin_forbidden` with an ordinary token expects the error. |
-| AC-02 | Acceptance `TestAccStackweaverPlatformAdminsDataSource_basic`: the list contains the granted user with `declared = false` and the declared one with `true`. |
-| AC-03 | Acceptance `TestAccStackweaverCurrentUser_platformRole` with an administrator token and with an ordinary token. |
-| AC-04 | Acceptance `TestAccStackweaverPlatformSettingsDataSource_basic`: `organization_creation` and `deployment.run_timeout_default` match the slot's configuration; `terraform show -json` contains no token or certificate text. |
-| AC-05 | Unit tests: case-insensitive match, two connections with the same account name on different providers resolved by `provider`, and an ambiguous match listing both. Acceptance `TestAccStackweaverVCSConnectionDataSource_basic` on a slot with the fixture VCS connection (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, skipped with a message when unset, run when recording evidence). |
-| AC-06 | Acceptance `TestAccStackweaverWorkItemDataSources_basic` and `TestAccStackweaverRunPlacementDataSource_basic` on a slot with a launcher: after an inventory sync and an OpenTofu run finish, both read `status` and a placement with a `driver`; `TestAccStackweaverAnsibleJob_placement` reads the job's placement. |
-| AC-07 | Written check: each surface named in D1 to D3 appears in its `website/docs/` page and `spec/` file (`grep` per name), and the guide names `tfe_terraform_version`, the `stackweaver_organizations` admin listing and `stackweaver_platform_admin` as needing a platform administrator token. |
+| AC-01 | Unit tests with `httptest`: create on an already-administrator user succeeds; delete on a non-administrator succeeds; a declared user fails at plan and, with an unknown email, at create; a detail-less 404 maps to the missing-token error; a 422 on delete removes the resource with a warning; a read of a now-declared user keeps it with `declared = true`; an email in another case plans no change. Acceptance on a slot with `STACKWEAVER_ACC_ADMIN_TOKEN` (a user token minted with the platform administrator checkbox), `STACKWEAVER_ACC_SECOND_USER_EMAIL` (a user who has signed in to the slot once) and `STACKWEAVER_ACC_DECLARED_ADMIN_EMAIL` (the slot's declared administrator, `ZITADEL_ADMIN_USERNAME` unless `STACKWEAVER_PLATFORM_ADMINS` is set): `TestAccStackweaverPlatformAdmin_basic` grants the second user, plans nothing with the email upper-cased, imports, destroys and reads through the API that the role is gone; `TestAccStackweaverPlatformAdmin_declared` expects the plan error; `TestAccStackweaverPlatformAdmin_forbidden` with `TFE_TOKEN` expects the missing-token error at plan. |
+| AC-02 | Acceptance `TestAccStackweaverPlatformAdminsDataSource_basic` with the admin token: the list contains the declared administrator with `declared = true` and a granted user with `false`. |
+| AC-03 | Acceptance `TestAccStackweaverCurrentUser_platformRole` with `STACKWEAVER_ACC_ADMIN_TOKEN` and with `TFE_TOKEN`. |
+| AC-04 | Acceptance `TestAccStackweaverPlatformSettingsDataSource_basic` on a slot without mirror variables: `mirror` is null and `deployment.run_timeout_default` matches the slot. `TestAccStackweaverPlatformSettingsDataSource_mirror`, run against a slot API started with `STACKWEAVER_GALAXY_SERVERS` naming a server with a token, `STACKWEAVER_JOB_CA_FILE` pointing at a PEM file and `STACKWEAVER_JOB_HTTPS_PROXY=http://user:secret@proxy.example:3128` (`core/settings/mirror.go:15-27`): `has_token` and `has_ca_certificates` are true, and `terraform show -json` contains neither the Galaxy token, the PEM text nor `secret`. |
+| AC-05 | Unit tests: case-insensitive match, two connections with the same account name on different providers resolved by `provider`, and an ambiguous match listing both. Acceptance `TestAccStackweaverVCSConnectionDataSource_basic` with `STACKWEAVER_ACC_VCS_CONNECTION_ID`. |
+| AC-06 | Unit tests: the list stops after `limit` items, filters by `kind` before counting, and omits `output`; null `queue_cap` and timestamps stay null. Acceptance `TestAccStackweaverWorkItemDataSources_basic` and `TestAccStackweaverRunPlacementDataSource_basic` on a slot with a launcher: after an inventory sync and an OpenTofu run finish, both read `status` and a placement with a `driver`, and `stackweaver_work_items` with `limit = 1` returns the newest item; `TestAccStackweaverAnsibleJob_placement` reads the job's placement. |
+| AC-07 | Written check: each surface named in D1 to D3 appears in its `website/docs/` page and `spec/` file (`grep` per name), and `website/docs/index.html.markdown` names `tfe_terraform_version`, the `stackweaver_organizations` admin listing and `stackweaver_platform_admin` as needing a platform administrator token. |
 
 ## Tasks
 
