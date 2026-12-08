@@ -275,6 +275,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `3ba83d7` | claude-opus-5-5 | procedural | 2 blocking, 6 should-fix, 1 nit; revised |
 | 2026-12-08 | R-2 | spec | `e64ac1a` | claude-opus-5-5 | procedural | 2 blocking, 1 should-fix, 1 nit; convergence trigger, proportionality question to the owner |
+| 2026-12-08 | R-3 | spec | `216ecc6` | claude-opus-5-5 | procedural | 0 blocking, 3 should-fix, 1 nit; last agreed round, findings sent to the owner |
 
 ### R-1
 
@@ -370,3 +371,33 @@ SEVERITY: nit
 WHERE: Design D1
 EVIDENCE: D1 returns "the API's error as a warning diagnostic" from create. The organization and workspace wire the legacy `Create: resourceTFEOrganizationCreate` and `Create: resourceTFEWorkspaceCreate` (`resource_tfe_workspace.go:33`). Those signatures return a plain `error` and cannot carry a warning diagnostic.
 PROPOSAL: Say in D1 that the two SDKv2 resources switch their create to `CreateContext` returning `diag.Diagnostics`, inside the marked seam.
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1 (framework project bullet: "The framework project saves the planned native values"); Test Plan row AC-07 ("the project's create in the same situation returns a warning and saves the planned native values")
+EVIDENCE: This traces to the R-2 F-03 change. On a create, every Optional and Computed native attribute the configuration leaves out is unknown in the plan. The AC-07 project acceptance step is an example: it sets only `tofu_run_image_id`, so `tofu_version`, `run_timeout`, `ansible_run_image_id` and `identity_binding_id` are planned unknown. terraform-plugin-framework v1.19.0 does not turn unknowns into nulls after Create: `internal/fwserver/server_createresource.go` passes `createResp.State` through with only semantic-equality and write-only transforms. Terraform core rejects an apply result that still holds unknown values ("Provider returned invalid result object after apply") as an error, and an error on create taints the object. That is the outcome D1 is written to avoid. An implementer who follows "saves the planned native values" literally builds that taint. The project acceptance step would catch it, so the criterion can still be proven.
+PROPOSAL: Say that on a failed native PATCH the project saves the planned value for each configured native attribute, and a known value (read back from the server, or null) for each attribute that is unknown in the plan. Have the project unit test include an unconfigured native attribute.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-07 ("sends only the native PATCH"); Test Plan row AC-07 ("an organization update whose plan changes only `run_timeout` sends one request, the native PATCH, and no go-tfe PATCH")
+EVIDENCE: Added by the R-2 F-02 revision. `resourceTFEOrganizationUpdate` ends with `return resourceTFEOrganizationRead(d, meta)` (`internal/provider/resource_tfe_organization.go:286-289`). That makes a go-tfe GET, and under D1 also a native GET of `/organizations/<name>`. A correct implementation that keeps the read after update therefore sends three requests to the `httptest` server. Read literally, "sends one request" fails that implementation. An implementer who wants the test to pass that way would drop the post-update read. Read more loosely, the test counts only PATCHes. Two implementers would write different tests, and one of them would change the read behavior.
+PROPOSAL: Say "sends one PATCH, the native PATCH, and no go-tfe PATCH; reads are not counted", and word AC-07 the same way ("sends no go-tfe PATCH").
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-07; Test Plan row AC-07; Design D1 (SDKv2 bullet "The SDKv2 organization and workspace read the native attributes back")
+EVIDENCE: The revision narrowed AC-07 to "an untainted organization or project". D1 still promises the same no-taint create path for the workspace, which is rewired to `CreateContext` (`resource_tfe_workspace.go:33` uses the legacy `Create` today). No criterion or proof covers the workspace path. A workspace created with a `run_image_id` of the wrong kind or an identity binding `levelrefs.go:43-85` refuses is as plausible a trigger as the project case. A workspace create that returns an error, or saves state that fails core's checks, would pass every listed proof and be tainted and replaced on the next apply.
+PROPOSAL: Extend AC-07 to the workspace and add a unit test, or an acceptance step, that shows a refused native PATCH after a workspace create gives a warning, no taint, and an in-place update on the next apply.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Design D2 (CustomizeDiff paragraph: "calls `SetNew(\"\")`, so the plan shows the reset as an in-place update"); Design D1 ("planned value differs from state"); Test Plan row AC-01 (CustomizeDiff unit test)
+EVIDENCE: In terraform-plugin-sdk v2.40.1, `(*Schema).finalizeDiff` sets `d.NewComputed = true` when "s.Computed && !d.NewRemoved && d.New == \"\"" (`helper/schema/schema.go:561-564`) before its `customized` check. A `SetNew("")` on these Computed strings therefore keeps the diff, but the planned value is unknown ("known after apply"), not `""`. The reset still plans an in-place update and applies. However, a unit test that asserts a planned `New == ""`, or an update that builds `changed` by comparing a known planned value with state, would not see what D2 implies.
+PROPOSAL: Say that the reset plans as an in-place update with the value known after apply. Say that the update takes the `""` from the raw configuration when it builds `changed`.
