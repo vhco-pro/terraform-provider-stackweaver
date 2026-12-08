@@ -1,23 +1,15 @@
 ---
 status: draft
-status_description: "Revised after spec review R-2; awaiting R-3."
+status_description: "Revised after spec review R-3; awaiting R-4."
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
 covers:
-  - internal/stackweaver/client.go
   - internal/stackweaver/*.go
   - internal/provider/acceptance_helpers_test.go
   - internal/provider/resource_stackweaver_ansible_*_test.go
   - internal/provider/provider_test.go
   - website/docs/r/ansible_host.html.markdown
   - website/docs/r/ansible_group.html.markdown
-  - internal/stackweaver/ansible_job_template.go
-  - internal/stackweaver/ansible_inventory_source.go
-  - internal/stackweaver/ansible_inventory.go
-  - internal/stackweaver/ansible_credential.go
-  - internal/stackweaver/ansible_schedule.go
-  - internal/stackweaver/ansible_host.go
-  - internal/stackweaver/ansible_group.go
   - internal/provider/resource_stackweaver_ansible_job_template.go
   - internal/provider/resource_stackweaver_ansible_inventory_source.go
   - internal/provider/resource_stackweaver_ansible_inventory.go
@@ -314,7 +306,8 @@ schedules; the release notes say to keep the newer provider once applied.
 Acceptance tests use the muxed provider factory under the provider name `stackweaver` (the framework
 provider's type name), read `TFE_HOSTNAME`, `TFE_TOKEN` (an organization owner on the slot) and
 `STACKWEAVER_ACC_ORGANIZATION`, and create every fixture they need through the Stackweaver API with
-the `internal/stackweaver` client, deleting only what they created. The provider speaks HTTPS only,
+the `internal/stackweaver` client, deleting only what they created. The shared factory, environment
+reading and fixture helpers live in `internal/provider/acceptance_helpers_test.go`. The provider speaks HTTPS only,
 so `TFE_HOSTNAME` points at a TLS terminator in front of the slot's API port, with its certificate
 trusted through `SSL_CERT_DIR`, as the Stackweaver repository's
 `docs/internal/setup/worktree-parallel-dev.md` describes. A test whose fixture variable is
@@ -330,7 +323,7 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | AC-06 | Unit test of the state upgrader: a 0.4.1 state with `config = "{\"limit\":\"web\",\"extra_vars\":{\"a\":\"1\"}}"` becomes `limit = "web"`, `extra_vars = {a = "1"}`; a string with an unknown key fails naming the schedule. Acceptance `TestAccStackweaverAnsibleSchedule_upgradeFromConfig`: step 1 applies with `ExternalProviders` `stackweaver = { source = "vhco-pro/stackweaver", version_constraint = "0.4.1" }`; step 2 uses the in-process factory under the same local name `stackweaver` with the typed configuration and expects an empty plan; the test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, so both steps use the source address `registry.terraform.io/vhco-pro/stackweaver` |
 | AC-07 | Unit test: the create document carries `inventory-id` and no other target key; update carries neither type nor target. Acceptance `TestAccStackweaverAnsibleSchedule_inventorySync` against a slot running the #1112 API with a launcher, a VCS connection and the fixture repository (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, `STACKWEAVER_ACC_VCS_REPOSITORY`, skipped with a message when unset, run when recording evidence): a VCS inventory on `ansible-examples/inventory/test.ini` syncs once, the schedule applies and reads `inventory_id`, a run-now through the API sets `last_work_item_id`, a changed `inventory_id` plans a replacement, a static inventory fails with "only a VCS inventory with a repository and path can be synced on a schedule". |
 | AC-08 | Unit tests with `httptest`: a server answering the busy 409 twice then 200 sees three identical requests and the call succeeds; a 409 with the duplicate-name detail is returned after one request; a server answering busy every time sees six requests with waits of 1, 2, 4, 8 and 16 seconds (clock injected) and the error carries the detail; a cancelled context stops retries. No acceptance step: the API answers busy only after a 10-second lock wait during a sync's apply, which a test cannot make deterministic |
-| AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and the next plan shows it as drift |
+| AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`, with a configuration that leaves `hostname` out: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and a `ConfigPlanChecks.PostApplyPostRefresh` check finds that hostname change in the plan's `resource_drift` while the plan stays empty |
 | AC-10 | Written check: each attribute named in D1 to D7 appears in its `website/docs/r/` page and its `spec/resources/` file (`grep` per attribute); `spec/resources/stackweaver_ansible_host.md`, `stackweaver_ansible_group.md`, `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` contain the busy sentence and state that updates send only changed attributes; the README compatibility section names the Stackweaver version that carries #1112 and #1165 |
 
 ## Tasks
