@@ -78,6 +78,15 @@ The following arguments are supported:
 * `hostname_var` - (Optional) Which variable becomes the Ansible hostname. Defaults to `public_ip`.
 * `instance_filters` - (Optional) JSON array of provider-specific instance filters.
 * `sync_schedule` - (Optional) Cron expression for scheduled sync (for example `0 */6 * * *`).
+* `sync_timeout` - (Optional) Sync timeout in seconds, from `0` to `86400`. Defaults to `0`, which
+  inherits the timeout of the project, organization or deployment; removing it returns to `0`. A value
+  outside the range fails at plan.
+* `run_image_id` - (Optional) ID of an Ansible run image of the organization that this source's syncs run
+  in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
+  returns the source to inheriting.
+* `identity_binding_id` - (Optional) ID of the identity binding this source's syncs run as. Leave it unset
+  to inherit the binding of the project, organization or deployment; removing it returns the source to
+  inheriting.
 * `enabled` - (Optional) Whether the source is enabled. Disabled sources reject sync. Defaults to
   `true`.
 

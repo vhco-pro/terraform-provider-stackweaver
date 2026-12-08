@@ -73,6 +73,13 @@ The following arguments are supported:
 * `project_id` - (Optional) ID of the owning project. Defaults to the organization's first project when omitted. Changing this forces a new job template.
 * `credential_id` - (Optional) ID of the legacy single machine credential. Multi-credential attachment is managed by [`stackweaver_ansible_job_template_credential`](stackweaver_ansible_job_template_credential.html).
 * `agent_pool_id` - (Optional) ID of the agent pool to run on. Must belong to the same organization.
+* `run_image_id` - (Optional) ID of an Ansible run image of the organization that this template's jobs
+  run in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
+  returns the template to inheriting. Another organization's image or an OpenTofu image is refused by the
+  API.
+* `identity_binding_id` - (Optional) ID of the identity binding this template's jobs run as. The agent
+  pool the template runs on must offer it, or the API refuses it. Leave it unset to inherit the binding of
+  the project, organization or deployment; removing it returns the template to inheriting.
 * `description` - (Optional) Human-readable description of the job template.
 * `extra_vars` - (Optional) A map of extra variables passed to the playbook run. Defaults to an empty map.
 * `limit` - (Optional) Host pattern limit (`--limit`).
@@ -91,6 +98,9 @@ The following arguments are supported:
 * `schedule_cron` - (Optional) Cron expression for the template's schedule.
 * `allow_callbacks` - (Optional) Enable provisioning callbacks. This argument is update-only: it is not accepted on create and is applied by a follow-up update.
 * `launch_on_webhook` - (Optional) Launch on webhook. This argument is update-only: it is not accepted on create and is applied by a follow-up update.
+
+`run_image_id` and `identity_binding_id` read back as the template's own setting, not the inherited one.
+A value set outside Terraform shows as a change in the next plan.
 
 ## Attributes Reference
 

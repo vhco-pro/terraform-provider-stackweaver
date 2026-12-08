@@ -54,8 +54,20 @@ time.
   `inventory_id` comes from the `:id` path segment.
 - **Read:** `GET /ansible/hosts/:id`.
 - **Update:** `PATCH /ansible/hosts/:id` - same envelope with **pointer** attributes
-  (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional.
+  (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional. The provider sends
+  an attribute only when its planned value is known and differs from the state (a removed string is
+  sent as `""`). The state written after the update keeps every planned value that was known at plan
+  time and takes the response only for computed fields (`updated_at`) and planned-unknown attributes,
+  so another writer's change to an unsent attribute does not fail the apply and shows as drift on the
+  next refresh. A host a sync removed while the write waited answers 404; update reports it and the
+  next read removes it from state.
 - **Delete:** `DELETE /ansible/hosts/:id`.
+- **Busy inventory retry:** a write (create, update or delete) answered with HTTP 409 whose error
+  detail is exactly "this inventory is busy with a sync or another change; nothing was saved, try
+  again" is sent again with the same body by `Client.do`, after waits of 1, 2, 4, 8 and 16 seconds:
+  six attempts in all, stopping early when the context ends. The API guarantees the refused write saved
+  nothing, so a retried create cannot create twice. Any other 409 is returned at once. After the last
+  attempt the error is returned with its detail.
 - **Envelope:** JSON:API-style wrapper, snake_case attribute keys, no relationships. Native client
   owns marshalling.
 

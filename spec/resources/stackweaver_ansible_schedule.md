@@ -37,34 +37,50 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `organization_id` | string (uuid) | Required | yes | - | no | owning org (URL is `/organizations/:name/...`; provider resolves name→scope) |
 | `name` | string | Required | no | - | no | display name |
 | `description` | string | Optional | no | `""` | no | |
-| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` (wire key `schedule-type`); determines which target id is required |
+| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` \| `inventory_sync` (wire key `schedule-type`); determines which target id is required |
 | `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type` |
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |
 | `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow` |
+| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a repository and path that has synced successfully once, else the API's 400 sentence reaches the diagnostic |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
 | `timezone` | string | Required | no | `UTC` | no | IANA tz (e.g. `America/New_York`); server default `UTC` |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
 | `end_date_time` | string (RFC3339) | Optional | yes | - | no | schedule stops after this instant; the update document carries no window |
-| `config` | map/json (jsonb) | Optional | no | `{}` | no | extra config (e.g. `extra_vars` override for job-template schedules) |
+| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only (plan-time check); key `extra_vars` of the wire `config` object; a non-string value stored by another client reads back as its JSON text |
+| `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
+| `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
+| `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
 | `status` | string | Optional+Computed | no | `enabled` | no | `enabled` \| `disabled`; manage via `type`-appropriate value or the enable/disable actions |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
+| `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship (the work item an `inventory_sync` run requested); empty when absent |
+| `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last run requested no work; empty when absent |
+
+The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
+state upgrader from version 0 parses the stored `config` string and moves its `extra_vars`, `limit`, `tags`
+and `skip_tags` keys into the typed attributes. An unparseable string or any other key fails the
+upgrade with an error naming the schedule, rather than dropping a value.
 
 ## Wire contract
 
 - **Create:** `POST /organizations/:org/ansible/schedules` - JSON:API body under `data.attributes`:
-  `name`, `description?`, `schedule-type`, one of `job-template-id`/`inventory-source-id`/`playbook-id`/`workflow-id`,
-  `cron-expression`, `timezone`, `start-date-time?`, `end-date-time?`, `config?`.
+  `name`, `description?`, `schedule-type`, one of `job-template-id`/`inventory-source-id`/`playbook-id`/`workflow-id`/`inventory-id`
+  (no other target key is sent), `cron-expression`, `timezone`, `start-date-time?`, `end-date-time?`,
+  `config?`. `config` is built from the typed launch values (`extra_vars`, `limit`, `tags`, `skip_tags`)
+  and omitted when none is set.
 - **Read:** `GET /ansible/schedules/:schedule_id` - answers a `schedules` resource: the attributes
-  `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`, the
-  timestamps and the run tracking, and the relationships `organization`, `job-template`,
-  `inventory-source`, `playbook`, `last-job` and `created-by` when set (there is no `workflow`
-  relationship).
+  `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`,
+  `inventory-id`, `last-run-error`, the timestamps and the run tracking, and the relationships
+  `organization`, `job-template`, `inventory-source`, `playbook`, `last-job`, `last-work-item` and
+  `created-by` when set (there is no `workflow` relationship). The four launch values are read from
+  `config`, `inventory_id` from `inventory-id`, `last_work_item_id` from the `last-work-item`
+  relationship and `last_run_error` from `last-run-error`.
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document
   `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config"}}}`,
-  each attribute optional and an omitted one left as it is. The date window, `type` and the target id
-  cannot change in place, so changing them forces recreate (ForceNew). Answers the `schedules`
-  resource.
+  each attribute optional and an omitted one left as it is. The provider always sends `config`, built
+  from the typed launch values and `{}` when none is set, so removing a launch value removes it on the
+  server. The date window, `type` and the target id are never sent and cannot change in place, so
+  changing them forces recreate (ForceNew). Answers the `schedules` resource.
 - **Delete:** `DELETE /ansible/schedules/:schedule_id`.
 - **Actions (ephemeral - NOT part of CRUD state):**
   `POST /ansible/schedules/:schedule_id/actions/enable`,
@@ -83,7 +99,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 2. Re-`plan` after apply shows **no drift** - computed `next_run_at`/`last_*`/`run_count` fields must
    not produce a perpetual diff.
 3. `timezone` defaults to `UTC` and `status` to `enabled` when omitted.
-4. Updating `cron_expression`/`description`/`config` applies in place; changing `type` or the matching
+4. Updating `cron_expression`/`description`/`extra_vars`/`limit`/`tags`/`skip_tags` applies in place; changing `type` or the matching
    target id (e.g. `job_template_id`) forces recreate.
 5. Exactly one target id may be set and it must correspond to `type`; a mismatch (e.g. `type =
    inventory_source` with `job_template_id`) is rejected by the API and surfaced as a plan/apply error.
@@ -99,7 +115,7 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 
 ## Docs + example
 
-- Provider docs page: `docs/resources/ansible_schedule.md` - the four `type` values and their matching
+- Provider docs page: `docs/resources/ansible_schedule.md` - the five `type` values and their matching
   target id, cron/timezone semantics, the optional date window, and the enable/disable/run-now actions
   (ephemeral, not lifecycle).
 - Example: `examples/resources/stackweaver_ansible_schedule/resource.tf` - a job-template schedule

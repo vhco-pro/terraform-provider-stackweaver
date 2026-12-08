@@ -9,8 +9,9 @@ description: |-
 # stackweaver_ansible_credential
 
 Manages an Ansible credential: a named, typed secret bundle scoped to an organization (and optionally
-narrowed to a project) that job templates, jobs, and inventory sources attach for host access, SCM
-access, vault decryption, or cloud-inventory authentication.
+narrowed to a project) that job templates, jobs, and inventory sources attach for host access, vault
+decryption, or cloud-inventory authentication. A `registry` credential lets launchers pull run images
+from a private container registry.
 
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent. It is the intended
 home for an eventual `stackweaver_ssh_key`-style face over the `ssh` credential type.
@@ -27,16 +28,17 @@ For four of the secrets the API surfaces a computed presence boolean - `has_ssh_
 stored without reading it back. The AWS, Azure, and GCP secrets have no presence readback; their
 presence can only be tracked from state.
 
-Which secret attributes apply depends on `credential_type`:
+The API accepts eight credential types. Which secret attributes apply depends on `credential_type`:
 
 * `ssh` and `machine-ssh` - `ssh_private_key`, `ssh_passphrase`, `password`, `become_password`, plus
   `username`, `ssh_port`, and `ssh_become_user`.
-* `scm` - `username` and `password` (or `ssh_private_key`) for source-control access.
 * `vault` - `vault_password`.
 * `aws` - `aws_access_key_id` and `aws_secret_access_key`.
 * `azure` - `azure_tenant_id`, `azure_client_id`, and `azure_client_secret`.
 * `gcp` - `gcp_service_account`.
 * `vmware` - `username` and `password`.
+* `registry` - `username` and `password` for a container registry, where `password` holds the registry
+  password or access token. Launchers use it to pull run images; it never reaches a job.
 
 ## Example Usage
 
@@ -80,26 +82,45 @@ resource "stackweaver_ansible_credential" "aws" {
 }
 ```
 
+A registry credential for pulling run images from a private registry:
+
+```hcl
+variable "registry_token" {
+  type      = string
+  sensitive = true
+}
+
+resource "stackweaver_ansible_credential" "registry" {
+  organization    = "my-org-name"
+  name            = "ghcr-pull"
+  credential_type = "registry"
+  username        = "ci-bot"
+  password        = var.registry_token
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
 
 * `organization` - (Required) Name of the owning organization. Changing this forces a new credential.
 * `name` - (Required) Name of the credential, unique within the organization.
-* `credential_type` - (Required) Credential type: one of `ssh`, `scm`, `vault`, `machine-ssh`, `aws`,
-  `azure`, `gcp`, `vmware`. Immutable - changing it forces a new credential.
+* `credential_type` - (Required) Credential type: one of `ssh`, `vault`, `machine-ssh`, `aws`, `azure`,
+  `gcp`, `vmware`, `registry`. Immutable - changing it forces a new credential. Any other value fails
+  at apply with the API's error.
 * `project_id` - (Optional) ID of the project to narrow the credential to. Omit for an org-scoped
   credential (resolves to the organization's default project). Not returned by the API, so it is
   tracked from configuration only.
 * `description` - (Optional) Human-readable description of the credential.
-* `username` - (Optional) Username for host or SCM access.
+* `username` - (Optional) Username for host, VMware or container registry access.
 * `azure_tenant_id` - (Optional) Azure tenant ID (not a secret).
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Write-only - never read back.
 * `ssh_passphrase` - (Optional, Sensitive) Passphrase for the SSH private key. Write-only.
-* `password` - (Optional, Sensitive) Password for host or SCM access. Write-only.
+* `password` - (Optional, Sensitive) Password for host or VMware access, or the password or access token
+  of a `registry` credential. Write-only.
 * `vault_password` - (Optional, Sensitive) Ansible Vault password. Write-only.
 * `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Write-only.
 * `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Write-only, with no presence readback.

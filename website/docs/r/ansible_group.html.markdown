@@ -67,6 +67,18 @@ In addition to all arguments above, the following attributes are exported:
 * `created_at` - Timestamp the group was created.
 * `updated_at` - Timestamp the group was last updated.
 
+## Updates and inventory syncs
+
+An update sends only the attributes whose value changed in the plan. A value another writer, such as an
+inventory sync, stored in an attribute you did not change is left as it is, and the next plan shows it
+as a difference from your configuration.
+
+A group write can meet a running sync of its inventory. The API then answers "this inventory is busy
+with a sync or another change; nothing was saved, try again", and the provider retries the write
+automatically, waiting 1, 2, 4, 8 and 16 seconds between attempts. The write succeeds without any action
+from you once the sync finishes. If the inventory is still busy after six attempts, the apply fails with
+that message and nothing is saved.
+
 ## Import
 
 Ansible groups can be imported using their ID. For example:

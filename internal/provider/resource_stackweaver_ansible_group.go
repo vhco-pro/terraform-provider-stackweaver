@@ -281,7 +281,8 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 }
 
 // groupUpdateOptions sends only the attributes whose known planned value differs from the state
-// (D9); a removed parent is sent as "", which detaches the group.
+// (D9). A removed parent is passed as "", which the client does not send: the API has no way to
+// detach a group, so the next refresh shows the parent as drift.
 func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
 	var opts stackweaver.AnsibleGroupUpdateOptions
 	var diags diag.Diagnostics

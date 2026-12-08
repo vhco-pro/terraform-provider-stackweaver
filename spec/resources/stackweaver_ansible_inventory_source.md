@@ -36,7 +36,7 @@ envelope (confirm exact keys against the handler at implement time).
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
 | `inventory_id` | string (uuid) | Required | yes | - | no | owning inventory; set only via the create path `/ansible/inventories/:id/sources`, never updatable |
-| `name` | string | Required | no | - | no | 1–255 chars |
+| `name` | string | Required | no | - | no | 1 to 255 chars |
 | `description` | string | Optional | no | `""` | no | |
 | `source_type` | string | Required | yes | - | no | `aws` \| `azure` \| `gcp` \| `vmware` \| `custom`; not mapped by the Update handler → effectively immutable |
 | `credential_id` | string (uuid) | Optional | no | - | no | cloud credential; **written as the `credential-id` attribute, read back as `relationships.credential.data.id`** (asymmetric). Empty string on update clears the credential (switch to OIDC) |
@@ -45,7 +45,7 @@ envelope (confirm exact keys against the handler at implement time).
 | `update_cache_timeout` | int | Optional+Computed | no | `0` | no | seconds a prior sync stays fresh for update-on-launch (0 = always sync) |
 | `overwrite` | bool | Optional+Computed | no | `false` | no | remove source-owned hosts/groups the provider no longer reports (AWX parity) |
 | `overwrite_vars` | bool | Optional+Computed | no | `false` | no | replace host vars wholesale on sync (false = merge) |
-| `verbosity` | int | Optional+Computed | no | `0` | no | 0–4, adds `-v..-vvvv` to `ansible-inventory` |
+| `verbosity` | int | Optional+Computed | no | `0` | no | 0 to 4, adds `-v..-vvvv` to `ansible-inventory` |
 | `group_by_instance_id` | bool | Optional+Computed | no | `false` | no | |
 | `group_by_region` | bool | Optional+Computed | no | `true` | no | |
 | `group_by_availability_zone` | bool | Optional+Computed | no | `false` | no | |
@@ -54,6 +54,9 @@ envelope (confirm exact keys against the handler at implement time).
 | `instance_filters` | string | Optional | no | `""` | no | JSON array of filters |
 | `sync_schedule` | string | Optional | no | `""` | no | cron expression for scheduled sync (e.g. `0 */6 * * *`) |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled sources reject sync |
+| `sync_timeout` | int | Optional+Computed | no | `0` | no | `sync-timeout`; seconds, plan-time validator 0 to 86400 (the API's range); 0 inherits from the project, organization or deployment; removing it from configuration sends 0 |
+| `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the source's own Ansible run image. Not Computed: null inherits, a value set outside Terraform shows as drift; the API's 422 (another organization's image, a `tofu` image) reaches the diagnostic |
+| `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the source's own identity binding. Not Computed: null inherits |
 | `status` | string | Computed | - | - | no | `never_synced` \| `syncing` \| `successful` \| `failed` |
 | `last_sync_at` / `last_sync_error` / `last_sync_log` / `hosts_count` | (various) | Computed | - | - | no | sync-status readback |
 
@@ -63,11 +66,15 @@ envelope (confirm exact keys against the handler at implement time).
   body**. Body attributes: `name`, `description?`, `source-type`, `credential-id?`, `config?`,
   `sync-schedule?`, `update-on-launch?`, `update-cache-timeout?`, `overwrite?`, `overwrite-vars?`,
   `verbosity?`, `group-by-instance-id?`, `group-by-region?`, `group-by-availability-zone?`,
-  `group-by-tag?`, `hostname-var?`, `instance-filters?`, `enabled?`. (Handler creates the source then
+  `group-by-tag?`, `hostname-var?`, `instance-filters?`, `enabled?`, `sync-timeout?`, `run-image-id?`,
+  `identity-binding-id?` (the two ids sent only when set). (Handler creates the source then
   applies the sync-behavior attributes in a second internal update.) → `201`, `type: inventory-sources`.
 - **Read:** `GET /ansible/inventory-sources/:source_id`.
 - **Update:** `PATCH /ansible/inventory-sources/:source_id` - name/description/config/enabled/grouping/
   hostname/filters/schedule/sync-behavior in place. `credential-id: ""` clears the credential.
+  `sync-timeout` carries the planned value (0 once removed from configuration). `run-image-id` and
+  `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state
+  holds a value (clears the level so it inherits), and are omitted when both are null.
   `source-type` is **not** applied by the update handler → treat as ForceNew. `inventory_id` cannot
   be changed → ForceNew.
 - **Delete:** `DELETE /ansible/inventory-sources/:source_id` → `204`.
@@ -78,6 +85,8 @@ envelope (confirm exact keys against the handler at implement time).
 - **JSON:API type:** `inventory-sources`. Note the **asymmetry**: `credential_id` is a request
   *attribute* but a response *relationship* (`relationships.credential.data.id`). `config` is JSONB -
   the server defaults it to `{}` and may reorder keys; normalize to avoid perpetual diff.
+  `sync-timeout`, `run-image-id` and `identity-binding-id` are response attributes; read stores the
+  ids or null.
 
 ## Acceptance criteria (these ARE the test)
 

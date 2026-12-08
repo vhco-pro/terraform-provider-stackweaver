@@ -52,6 +52,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `vcs_repository` | string | Optional | no | `""` | no | `"owner/repo"` (type `vcs`) |
 | `vcs_branch` | string | Optional+Computed | no | `main` | no | |
 | `inventory_path` | string | Optional | no | `""` | no | path to inventory file within the repo |
+| `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the binding the inventory's file syncs run as. Only `type = vcs` accepts it: setting it with another type is a plan-time error stating the API's rule ("identity_binding_id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization"). Null inherits from the project or organization |
 | `source_vars` | string | Optional | no | `""` | no | constructed: YAML compose/groups/keyed_groups rules |
 | `constructed_limit` | string | Optional | no | `""` | no | constructed: host limit expression |
 | `constructed_cache_timeout` | int | Optional+Computed | no | `0` | no | constructed: rebuild cache TTL seconds (0 = always) |
@@ -69,10 +70,15 @@ marshalling; confirm exact keys against the handler at implement time.
   `{"data":{"attributes":{"name","description","inventory-type","source","variables","vcs_repository",
   "vcs_branch","inventory_path","source-vars","constructed-limit","constructed-cache-timeout",
   "input-inventory-ids"},"relationships":{"project":{"data":{"id"}},"vcs_connection":{"data":{"id"}}}}}`.
-  `name` is `binding:"required"`. Org taken from the `:name` path segment.
+  `name` is `binding:"required"`. Org taken from the `:name` path segment. `identity-binding-id` is
+  added only when the inventory's type is `vcs` and a binding is set; the API refuses the key on any
+  other type, even as null.
 - **Read:** `GET /ansible/inventories/:id`.
 - **Update:** `PATCH /ansible/inventories/:id` - same envelope with **pointer** attributes (all optional);
   `inventory-type` is **absent** from the update body, so `type` cannot change in place (ForceNew).
+  On a `vcs` inventory, `identity-binding-id` carries the planned value when set and JSON `null` when
+  the plan is null and the state holds a value (clears it so it inherits); it is omitted otherwise and
+  never sent for another type. Read stores the `identity-binding-id` attribute or null.
 - **Delete:** `DELETE /ansible/inventories/:id`.
 - **Action (not CRUD):** `POST /ansible/inventories/:id/actions/sync` - refreshes dynamic/VCS/constructed
   inventory. Optional resource action, not a lifecycle requirement.

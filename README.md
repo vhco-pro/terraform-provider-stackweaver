@@ -57,6 +57,16 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+### Upgrading from 0.4.x: schedule launch values
+
+`stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
+`skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
+`config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
+first plan and moves the stored values into the new attributes, so the plan shows no change once your
+configuration matches. A stored `config` that is not a JSON object, or that holds any other key, fails
+the upgrade with an error naming the schedule. A 0.4.x provider cannot read the upgraded state, so keep
+the newer provider once you have applied with it.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

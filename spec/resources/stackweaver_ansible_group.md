@@ -51,8 +51,20 @@ marshalling; confirm exact keys against the handler at implement time.
   is optional (omit for a top-level group).
 - **Read:** `GET /ansible/groups/:id`.
 - **Update:** `PATCH /ansible/groups/:id` - same envelope with **pointer** attributes
-  (`name`, `description`, `variables`) plus the optional `parent` relationship; all optional.
+  (`name`, `description`, `variables`) plus the optional `parent` relationship; all optional. The
+  provider sends an attribute, or the `parent` relationship, only when its planned value is known and
+  differs from the state. The state written after the update keeps every planned value that was known
+  at plan time and takes the response only for computed fields (`updated_at`) and planned-unknown
+  attributes, so another writer's change to an unsent attribute does not fail the apply and shows as
+  drift on the next refresh. A group a sync removed while the write waited answers 404; update reports
+  it and the next read removes it from state.
 - **Delete:** `DELETE /ansible/groups/:id`.
+- **Busy inventory retry:** a write (create, update or delete) answered with HTTP 409 whose error
+  detail is exactly "this inventory is busy with a sync or another change; nothing was saved, try
+  again" is sent again with the same body by `Client.do`, after waits of 1, 2, 4, 8 and 16 seconds:
+  six attempts in all, stopping early when the context ends. The API guarantees the refused write saved
+  nothing, so a retried create cannot create twice. Any other 409 is returned at once. After the last
+  attempt the error is returned with its detail.
 - **Envelope:** JSON:API-style wrapper, snake_case attribute keys, `parent` as a relationship. Native
   client owns marshalling.
 

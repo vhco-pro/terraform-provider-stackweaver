@@ -16,8 +16,9 @@ compat_doc: n/a (native surface; source of record is this spec + core/models/ans
 
 **Native resource - no TFE equivalent.** Manages an Ansible credential: a named, typed secret bundle
 scoped to an organization (optionally narrowed to a project) that job templates, jobs, and inventory
-sources attach for host access, SCM access, vault decryption, or cloud-inventory auth. Supported
-types: `ssh`, `scm`, `vault`, `machine-ssh`, `aws`, `azure`, `gcp`, `vmware`. All secret material is
+sources attach for host access, vault decryption, or cloud-inventory auth, and that launchers use to
+pull run images (`registry`). Supported types: `ssh`, `vault`, `machine-ssh`, `aws`, `azure`, `gcp`,
+`vmware`, `registry`. All secret material is
 AES-256-GCM encrypted at rest and **never returned by the API** - see the write-only pattern below.
 Model: `core/models/ansible_credential.go` (`AnsibleCredential`).
 
@@ -58,7 +59,7 @@ Provider consequences:
 | `project_id` | string (uuid) | Optional | no | server default | no | null → org-scoped; omitted on create resolves to the org's `default` project; updatable in place |
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional | no | `""` | no | |
-| `credential_type` | string | Required | yes | - | no | `ssh`\|`scm`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`; not in the update request → immutable |
+| `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the write-only `password`; launchers pull run images with it and it never reaches a job |
 | `username` | string | Optional | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
@@ -81,7 +82,7 @@ Provider consequences:
 ## Wire contract
 
 - **Create:** `POST /organizations/:name/ansible/credentials` - attributes: `name`, `description?`,
-  `credential-type`, `username?`, the nine write-only secret attributes (`ssh-private-key`,
+  `credential-type` (one of the eight types in the schema), `username?`, the nine write-only secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
   `azure-client-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →

@@ -51,10 +51,12 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `limit` | string | Optional | no | `""` | no | host pattern limit |
 | `tags` | string | Optional | no | `""` | no | `--tags` |
 | `skip_tags` | string | Optional | no | `""` | no | `skip-tags` → `--skip-tags` |
-| `verbosity` | int | Optional | no | `0` | no | 0–4 |
+| `verbosity` | int | Optional | no | `0` | no | 0 to 4 |
 | `forks` | int | Optional+Computed | no | `5` | no | 0 is coerced to 5 on create |
 | `credential_id` | string (uuid) | Optional | no | - | no | `relationships.credential`; the legacy single machine credential (multi-cred is `stackweaver_ansible_job_template_credential`) |
 | `agent_pool_id` | string (uuid) | Optional | no | - | no | `relationships.agent-pool`; validated in-org |
+| `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the template's own Ansible run image. Not Computed: null inherits from the project, organization or deployment, and a value set outside Terraform shows as drift. The API refuses another organization's image or a `tofu` image (422) |
+| `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the template's own identity binding. Not Computed: null inherits. The template's agent pool must offer it, else the API's 422 reaches the diagnostic |
 | `become_enabled` | bool | Optional | no | `false` | no | `become-enabled`; sudo escalation |
 | `diff_mode` | bool | Optional | no | `false` | no | `diff-mode` |
 | `enabled` | bool | Optional+Computed | no | `true` | no | inverse of model `Disabled`; omit → stays enabled |
@@ -77,19 +79,24 @@ request struct - it is **not** a manageable attribute today (flag below).
 - **Create:** `POST /organizations/:name/ansible/job-templates` - JSON:API body; `attributes`:
   `name`, `description`, `extra-vars`, `limit`, `tags`, `skip-tags`, `verbosity`, `forks`,
   `become-enabled`, `diff-mode`, `schedule-enabled`, `schedule-cron`, `enabled` (ptr),
-  `timeout-seconds`, `allow-simultaneous`, `retention-days`, `job-slice-count`; `relationships`:
+  `timeout-seconds`, `allow-simultaneous`, `retention-days`, `job-slice-count`, `run-image-id?`,
+  `identity-binding-id?` (each sent only when set); `relationships`:
   `project?`, `playbook` (required), `inventory` (required), `credential?`, `agent-pool?`. Returns
   `201` with the full resource. (Create does **not** accept `allow-callbacks`, `launch-on-webhook`,
   `host-config-key`, or `galaxy-requirements`.)
 - **Read:** `GET /ansible/job-templates/:id`.
 - **Update:** `PATCH /ansible/job-templates/:id` - pointer/optional JSON:API attributes; adds
-  `allow-callbacks` and `launch-on-webhook` over the create set. Relationships (playbook,
+  `allow-callbacks` and `launch-on-webhook` over the create set. `run-image-id` and
+  `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state holds
+  a value (clears the level so it inherits), and are omitted when both are null. Relationships (playbook,
   inventory, credential, agent-pool) are re-settable. `project_id` is not updatable → ForceNew.
 - **Delete:** `DELETE /ansible/job-templates/:id` → `204`.
 - **List (read/import helpers):** `GET /organizations/:name/ansible/job-templates`,
   `GET /projects/:id/ansible/job-templates`.
 - **JSON:API type:** `ansible-job-templates`. `enabled` is the API projection of the inverted model
   field `Disabled`. `forks:0` is normalized to 5 server-side. `retention-days` is a nullable int.
+  `run-image-id` and `identity-binding-id` read back as the id or null; read stores null for an unset
+  level.
 
 ## Acceptance criteria (these ARE the test)
 

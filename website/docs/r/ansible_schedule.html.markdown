@@ -9,8 +9,8 @@ description: |-
 # stackweaver_ansible_schedule
 
 Provides an Ansible schedule - a declarative cron schedule that periodically triggers an Ansible target: a
-job template, an inventory-source sync, a playbook sync, or a workflow. The `type` selects which target id
-is required.
+job template, an inventory-source sync, a playbook sync, a workflow, or the file sync of a VCS inventory.
+The `type` selects which target id is required.
 
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent. The organization is
 taken from the provider configuration; it is not an argument on this resource.
@@ -34,11 +34,23 @@ resource "stackweaver_ansible_schedule" "nightly" {
   cron_expression = "0 2 * * *"
   timezone        = "America/New_York"
 
-  config = jsonencode({
-    extra_vars = {
-      environment = "staging"
-    }
-  })
+  extra_vars = {
+    environment = "staging"
+  }
+  limit     = "webservers"
+  skip_tags = "slow"
+}
+```
+
+A nightly file sync of a VCS inventory:
+
+```hcl
+resource "stackweaver_ansible_schedule" "inventory_refresh" {
+  name         = "nightly-inventory-sync"
+  type         = "inventory_sync"
+  inventory_id = stackweaver_ansible_inventory.fleet.id
+
+  cron_expression = "30 1 * * *"
 }
 ```
 
@@ -47,8 +59,9 @@ resource "stackweaver_ansible_schedule" "nightly" {
 The following arguments are supported:
 
 * `name` - (Required) Display name of the schedule.
-* `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`, or
-  `workflow`. Determines which target id is required. Changing this forces a new schedule.
+* `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`,
+  `workflow`, or `inventory_sync`. Determines which target id is required. Changing this forces a new
+  schedule.
 * `cron_expression` - (Required) Standard 5-field cron expression (`minute hour day month weekday`).
 * `job_template_id` - (Optional) Target job template (set iff `type = job_template`). Changing this forces
   a new schedule.
@@ -58,6 +71,9 @@ The following arguments are supported:
   schedule.
 * `workflow_id` - (Optional) Target workflow (set iff `type = workflow`). Changing this forces a new
   schedule.
+* `inventory_id` - (Optional) Target inventory (set iff `type = inventory_sync`). The inventory must be a
+  VCS inventory of the organization with a repository and path, and must have synced successfully at
+  least once; otherwise the apply fails with the API's reason. Changing this forces a new schedule.
 * `description` - (Optional) A human-readable description of the schedule.
 * `timezone` - (Optional) IANA timezone for the cron expression (e.g. `America/New_York`). Defaults to
   `UTC`.
@@ -65,11 +81,20 @@ The following arguments are supported:
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
   schedule (not updatable in place).
-* `config` - (Optional) Extra configuration as a JSON object string (use `jsonencode`), e.g. an
-  `extra_vars` override for job-template schedules.
+* `extra_vars` - (Optional) Map of extra variables the launched job gets in place of the job template's.
+  Values are strings; a non-string value stored by another client reads back as its JSON text.
+* `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
+  with an empty limit.
+* `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
+* `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 
-Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, or `workflow_id` must be set, and
-it must match `type`.
+Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
+must be set, and it must match `type`.
+
+`extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
+schedule; setting one on a schedule of another type fails at plan. An unset launch value leaves the job
+template's value in place. Removing a launch value from configuration removes it from the schedule, so
+the job uses the template's value again.
 
 ## Attributes Reference
 
@@ -82,7 +107,33 @@ In addition to all arguments above, the following attributes are exported:
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.
 * `last_job_id` - ID of the most recent job the schedule created.
+* `last_work_item_id` - ID of the work item the last run requested, for an `inventory_sync` schedule.
+  Empty otherwise.
+* `last_run_error` - Why the last run requested no work. Empty when it did.
 * `run_count` - Total number of executions.
+
+## Upgrading from 0.4.x
+
+The `config` argument is replaced by `extra_vars`, `limit`, `tags` and `skip_tags`. Replace `config` in
+your configuration with those arguments before you plan:
+
+```hcl
+# Before
+config = jsonencode({
+  extra_vars = { environment = "staging" }
+  limit      = "webservers"
+})
+
+# After
+extra_vars = { environment = "staging" }
+limit      = "webservers"
+```
+
+The provider upgrades existing state on the first plan and moves the stored values into the new
+attributes, so the plan shows no change once the configuration matches. A stored `config` that is not a
+JSON object, or that holds keys other than `extra_vars`, `limit`, `tags` and `skip_tags`, fails the
+upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.4.x provider,
+so keep the newer provider once you have applied with it.
 
 ## Import
 
@@ -93,5 +144,5 @@ terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e
 ```
 
 Match the existing target and date window in configuration and review the plan.
-Current schedule responses expose job template, inventory source and playbook
-targets. A workflow target omitted by the API cannot be recovered on import.
+Current schedule responses expose job template, inventory source, playbook and
+inventory targets. A workflow target omitted by the API cannot be recovered on import.
