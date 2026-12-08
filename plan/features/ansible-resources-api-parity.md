@@ -341,6 +341,7 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `b89267c` | claude-opus-5-5 | procedural | 1 blocking, 4 should-fix, 3 nits; revised |
+| 2026-12-08 | R-2 | spec | `e585883` | claude-opus-5-5 | procedural | 0 blocking, 3 should-fix, 2 nits; revised |
 
 ### R-1
 
@@ -399,3 +400,40 @@ SEVERITY: nit
 WHERE: frontmatter `covers`
 EVIDENCE: `covers` must list every path whose change can affect the feature. It omits the test files the Test Plan adds or changes (for example `internal/stackweaver/client_test.go`, `internal/stackweaver/ansible_schedule_test.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go` and the new `resource_stackweaver_ansible_*_test.go` acceptance files), so `feature_tree_clean` will not see changes to them.
 PROPOSAL: Add the test files, or a glob such as `internal/provider/resource_stackweaver_ansible_*_test.go` and `internal/stackweaver/*_test.go`, to `covers`.
+
+### R-2
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan, AC-09 row (acceptance `TestAccStackweaverAnsibleHost_changedOnly`)
+EVIDENCE: This traces to the R-1 F-02 revision. The row says "a `PreConfig` step changes the hostname through the API, the next step changes only the description, the apply succeeds and the API still reads the API-set hostname". In terraform-plugin-testing v1.16.0 (go.mod:20), `PreConfig` runs before the step starts (helper/resource/testing_new.go:169-171). The step then runs `CreatePlan`, which refreshes, and applies that saved plan (testing_new_config.go:113-128, :197-206). So the plan's refresh picks up the API-set hostname before planning. `hostname` is Optional+Computed with `UseStateForUnknown` (internal/provider/resource_stackweaver_ansible_host.go:129-136), so the plan already holds the API value. The current implementation sends every planned attribute and replaces state with the response (:296-319), and it also passes this step. No write lands between plan and apply, so the step never tests AC-09's "another writer changed an unsent attribute after the plan". Only the unit tests in the same row cover that case.
+PROPOSAL: Make the API write land between plan and apply. A custom check in the step's `ConfigPlanChecks.PreApply` runs after the saved plan and before apply (testing_new_config.go:133-149), and it can PATCH the hostname there. Otherwise, call the acceptance step a regression check and let AC-09 rest on the unit tests.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan, harness paragraph; Test Plan, AC-06 row
+EVIDENCE: This traces to the R-1 F-05 revision. The AC-06 row runs step 1 with `ExternalProviders` source `vhco-pro/stackweaver` and step 2 with "the in-process factory under the same local name `stackweaver`". terraform-plugin-testing serves a factory at `registry.terraform.io/hashicorp/<name>` unless `TF_ACC_PROVIDER_NAMESPACE` is set (helper/resource/plugin.go:526-537, `getProviderAddr`). Step 2 therefore runs a different provider source address from the one step 1 recorded in state. A shared local name does not make the addresses equal. The proof then depends on Terraform moving the resource's state from `vhco-pro/stackweaver` to `hashicorp/stackweaver`, which nothing in the document states or establishes. If that move does not happen, the "empty plan" check exercises something other than the 0.4.1-to-this-build upgrade.
+PROPOSAL: State that the upgrade test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, or something equivalent, so both steps use `registry.terraform.io/vhco-pro/stackweaver`. Put this in the harness paragraph or the AC-06 row.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan, harness paragraph ("read `TFE_HOSTNAME`, `TFE_TOKEN` (an organization owner on the slot)")
+EVIDENCE: The native client always uses HTTPS: `newNativeClient` builds `BaseURL: "https://" + host` (internal/provider/provider.go:207-215), and the go-tfe client also expects HTTPS. A worktree slot's API serves plain HTTP on localhost. Stackweaver's docs/internal/setup/worktree-parallel-dev.md:82 says a TLS terminator in front of the slot's API port is needed ("socat OPENSSL-LISTEN ... set `TFE_HOSTNAME=localhost:<port>`, and trust the certificate through `SSL_CERT_DIR`"). The harness tells the tests to read `TFE_HOSTNAME` "on the slot" but never says how they reach it over HTTPS. Pointed straight at the slot, every acceptance test fails at its first request.
+PROPOSAL: Add to the harness paragraph that `TFE_HOSTNAME` points at a TLS terminator in front of the slot's API, using the recipe in worktree-parallel-dev.md, with the certificate trusted through `SSL_CERT_DIR`.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: frontmatter `covers`; Test Plan, harness paragraph; Test Plan, AC-01 row
+EVIDENCE: The harness says fixtures are created "through the Stackweaver API with the `internal/stackweaver` client". AC-01 needs a run image, an agent pool and an identity binding (API routes `POST /organizations/:name/run-images` and `POST /agent-pools/:id/identity-bindings`, routes.go:968 at d3c04fd82). `internal/stackweaver/` at e585883 has no run image or identity binding service: its files are the ansible_* files plus client.go, codec.go, runner.go, vcs.go and webhook_events.go. The new exported client code will live in non-test files under `internal/stackweaver/`, and `covers` lists only specific ansible_* files and client.go there. The same applies to any shared acceptance helper under `internal/provider/` that does not match `resource_stackweaver_ansible_*_test.go`.
+PROPOSAL: Widen `covers` to `internal/stackweaver/*.go`, or list the fixture client files and any shared acceptance helper file the harness adds.
+
+FINDING: F-05
+KIND: judgement
+SEVERITY: nit
+WHERE: Test Plan, AC-01 row
+EVIDENCE: The row's `PreConfig` "creates an Ansible run image, an agent pool and an identity binding on that pool", then says "apply with both ids, change, remove from configuration". Changing each id needs a second Ansible run image and a second binding offered by the same pool. `checkTemplateIdentityOffered` (playbooks.go:1192-1214 at d3c04fd82) refuses a binding the template's pool does not offer. The row's fixture list does not include them.
+PROPOSAL: Say the `PreConfig` creates two Ansible run images and two identity bindings on the pool, so the change step has a valid second value.
