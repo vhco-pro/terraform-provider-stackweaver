@@ -270,6 +270,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `2c7a311` | claude-opus-5-5 | procedural | 3 blocking, 8 should-fix, 2 nits; revised |
 | 2026-12-08 | R-2 | spec | `9327fa6` | claude-opus-5-5 | procedural | 0 blocking, 9 should-fix, 1 nit; revised |
+| 2026-12-08 | R-3 | spec | `d5c07e5` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
 
 ### R-1
 
@@ -435,3 +436,19 @@ SEVERITY: nit
 WHERE: Test Plan AC-01 (unit tests, "a declared user fails at plan and, with an unknown email, at create")
 EVIDENCE: D1 uses "unknown user" for an email with no account, which fails at plan, and "`email` is unknown at plan time" for a value Terraform does not know yet, which moves the checks to create. The row's "with an unknown email" can be read as the first meaning, which would contradict D1.
 PROPOSAL: Write "with an email unknown at plan time, at create".
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-03 (`STACKWEAVER_ACC_ADMIN_TOKEN` "a granted, non-declared administrator"); Test Plan AC-01 (the same variable defined only as "a user token minted with the platform administrator checkbox"); Test Plan AC-02 ("with the admin token")
+EVIDENCE: The R-2 revision of the AC-03 row asserts `platform_admin_declared = false` for the owner of `STACKWEAVER_ACC_ADMIN_TOKEN`. The AC-01 row, which first defines that variable, only says the token is minted with the platform administrator checkbox. On a fresh slot the only platform administrator is the declared bootstrap user from `ZITADEL_ADMIN_USERNAME` (backend/internal/services/platformadmin/declared.go:34-40), so an operator who follows the AC-01 definition mints the token as that user. `platformadmin.Status` then returns declared true for that user (backend/internal/services/platformadmin/service.go:77-81; account.go:199). The AC-03 test fails against a correct implementation, and AC-01 and AC-03 define one fixture in two different ways. A non-declared administrator token needs a third user who has signed in and has been granted the role. The AC-01 basic test grants and then revokes the second user, and AC-03 uses the second user, before the grant, as the ordinary token. This traces to the R-2 revision of the AC-03 row.
+PROPOSAL: Define `STACKWEAVER_ACC_ADMIN_TOKEN` once, in the Test Plan preamble or the AC-01 row, as a token of a granted, non-declared administrator who is neither the second user nor the declared administrator, and say how that user gets the role. The alternative is to have the AC-03 test assert `platform_admin_declared` against the value `GET /account/details` returns for that token in the same step.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Design D2 (stackweaver_work_items: "never more than `ceil(limit / 100)` pages" and "the window counts items after de-duplication"); Test Plan AC-06 (unit "the window counts after de-duplication"); Acceptance Criteria AC-06
+EVIDENCE: The R-2 revision added two rules that conflict when `limit` is a multiple of 100 and a duplicate occurs. With `limit = 200`, page 2 repeats the last item of page 1, so two pages give 199 unique items. "The window counts items after de-duplication" then needs a third page, which "never more than `ceil(limit / 100)` pages" forbids. One implementer returns 199 items and another reads a third page, and the AC-06 unit row does not settle which. The window stays bounded either way, and a user would rarely notice the one missing item.
+PROPOSAL: Say which rule wins, for example "at most `ceil(limit / 100)` pages; after de-duplication the window holds at most `limit` items and may hold fewer when an item arrived during the read", and word the unit row to match.
