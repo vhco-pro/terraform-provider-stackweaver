@@ -1,0 +1,4 @@
+PATCH /api/v2/projects/prj-1
+{"data":{"type":"projects","relationships":{"tag-bindings":{"data":[]}}}}
+PATCH /api/v2/projects/prj-1
+{"data":{"type":"projects","attributes":{"description":"second","name":"core"}}}

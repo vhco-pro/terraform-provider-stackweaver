@@ -1,0 +1,2 @@
+PATCH /api/v2/organizations/acme
+{"data":{"type":"organizations","attributes":{"allow-force-delete-workspaces":false,"assessments-enforced":false,"collaborator-auth-policy":"password","cost-estimation-enabled":false,"email":"ops@example.com","enforce-hyok":false,"max-ttl-enabled":false,"name":"acme","session-timeout":30,"speculative-plan-management-enabled":true,"stacks-enabled":false,"user-tokens-enabled":true}}}
