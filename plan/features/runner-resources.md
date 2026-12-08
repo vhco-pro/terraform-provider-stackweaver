@@ -370,6 +370,7 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `ae97d21` | claude-opus-5-5 | procedural | 3 blocking, 6 should-fix, 5 nits; revised |
+| 2026-12-08 | R-2 | spec | `b5bd930` | claude-opus-5-5 | procedural | 2 blocking, 5 should-fix, 2 nits; revised |
 
 ### R-1
 
@@ -470,3 +471,68 @@ SEVERITY: nit
 WHERE: Scope (Stackweaver provider plan table); Acceptance Criteria AC-12
 EVIDENCE: The Stackweaver plan's runner architecture table at d3c04fd82 (`docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251`) still says the `stackweaver_agent_pool` resource sets hosted `max_concurrent_jobs` and `placement_group`. Its `stackweaver_hosted_capacity` row (`:253`) lists only a data source. Scope and AC-12 only add a resource row, which leaves the plan contradicting D6.
 PROPOSAL: Have the plan update also move the hosted settings off the agent pool row and change the hosted capacity row to resource and data source.
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan (AC-09 row); Acceptance Criteria AC-09
+EVIDENCE: This is outside the scoped diff: the AC-09 row and criterion are unchanged since R-1. It is reported because the proof fails a correct implementation. The row says "an `echo` resource receives the token through an ephemeral reference ... `terraform show -json` has no token", and AC-09 says "nothing about it is stored in state". The echo provider in terraform-plugin-testing v1.16.0 (go.mod:20) writes what it receives into state. `echoprovider/server.go:46` says it "stores that data into state during ApplyResourceChange", and `:124-138` copies the provider's `data` verbatim into the resource's new state. Once the token goes through `echo`, it is in state and appears in `terraform show -json`. A correct ephemeral resource therefore fails the row's last check, and AC-09 as worded cannot be observed this way.
+PROPOSAL: Hand the token to the launcher through a channel that keeps nothing in state. For example, use a `local-exec` provisioner on a `terraform_data` resource, since provisioner blocks accept ephemeral values, or restate the check as "no `stackweaver_agent_pool_jit_token` entry and no token value anywhere in state" and drop `echo`. Name which in the row.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2 (reset values); Acceptance Criteria AC-04 ("reset every native setting"); Test Plan (AC-04 row, "set the reset values")
+EVIDENCE: This revision added the line in D2: "To clear one, a configuration sets its reset value: ... false for the two booleans." For `local_readthrough` the server default is on. `core/models/agent_pool.go:47` stores `LocalReadthroughDisabled bool ... default:false`, and `agent_pools.go:150` renders `LocalReadthrough: !p.LocalReadthroughDisabled`, so a new pool reads true. Sending false (`applyPoolSettings`, `agent_pools.go:902-903`) turns read-through off; it does not reset it. A user who follows D2 to "clear" the setting ends up with the cache disabled on every launcher of the pool. The AC-04 acceptance step "set the reset values" would prove that wrong state. The sibling level-settings D2 table gives a per-attribute reset value and marks a boolean whose default is false as "none (false is the default)".
+PROPOSAL: Give each setting its own reset value: `""`, `""`, 0, false for `limits_required` and true for `local_readthrough`. Have the AC-04 reset step assert a pool that reads like a new one.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1 (all three resources); Design D5; Design D7
+EVIDENCE: api-parity lens. D1 names attribute keys but not the JSON:API type of any resource: `identity-bindings` (`identity_bindings.go:212`), `pull-secrets`, `run-images`, `agent-jit-tokens` (`agent_pools.go:775`), `queue-depths` (`:631`). It also says nothing of nullability. On the wire, `registry-credential-id` is a nullable string on both pull Secrets and run images (`pull_secrets.go:30`, `run_images.go:29`). `object-present` is a nullable bool (`identity_bindings.go:35`). `digest` and `description` are always present as `""` when unset (`run_images.go:28-30`). D1 defines only what removal sends (`""` or `{}`), a rule this revision added for R-1 F-05, and never says how a null or `""` read maps to state. For an Optional, non-Computed framework attribute, a read that stores `""` while the configuration omits the line plans `"" -> null` on every run, and the removal PATCH then writes `""` again. Two careful implementers would differ here, and one ships a perpetual diff.
+PROPOSAL: Add a wire table to D1 and D5, as level-settings D2 has, giving each attribute's wire key, JSON:API type, nullability and read mapping. For example: `registry_credential_id` null reads as null in state, `digest` and `description` `""` read as null when unset, `object_present` null stays null.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1 (attribute lists for all three resources)
+EVIDENCE: D1 marks only some attributes Required. It gives no marker for identity binding `name`, `mechanism`, `service_account` and `per_job_sa`, pull Secret `name`, `secret_name` and `registry`, or run image `name`. The run image line reads "`image`, `digest`, `registry_credential_id` and `description` (Optional; removal sends `""`)", which makes `image` Optional with removal sending `""`. The API rejects an empty value for each of these. `validateBinding` refuses an empty name or service account (`identity_bindings.go:324-329`). The pull Secret validate refuses an empty name, secret name or registry (`pull_secrets.go:150-155`). The run image validate refuses an empty name or an invalid image (`run_images.go:136-142`). Combined with D1's rule that "an Optional attribute removed from configuration is sent as its empty value", one implementer gets a plan-time "required" error and another gets an API 422 after apply.
+PROPOSAL: Mark each attribute Required, Optional or Computed. Make `name`, `mechanism`, `service_account`, `secret_name`, `registry` and `image` Required, and state `per_job_sa`'s default.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-01 ("removing its annotations clears them"); Test Plan (AC-01 row)
+EVIDENCE: This revision added the removal clause. The row proves it only with a unit test of the request document (`"annotations": {}`). Its acceptance test creates a create-mode `azure-workload-identity` binding, and the API refuses that binding without its client id annotation: `identity_bindings.go:343-346` returns "a azure-workload-identity binding whose ServiceAccount Stackweaver creates needs the annotation azure.workload.identity/client-id". So the cleared end state AC-01 promises cannot hold for the binding the row creates, and nothing observes it against the API. An implementation whose removal PATCH the server ignores would still pass.
+PROPOSAL: Add an acceptance step that removes annotations from a binding whose mechanism allows none, for example `gcp-workload-identity` or a `reference = true` binding, and reads them empty through the API. Alternatively, narrow AC-01 to those bindings.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-12; Test Plan (AC-12 row); Scope (Registry docs)
+EVIDENCE: The AC-12 row's docs check is "each resource and data source has a `website/docs/` page". `website/docs/r/agent_pool.html.markdown` and `website/docs/d/agent_pool.html.markdown` already exist at X, so the check passes without documenting the five native settings or the queue depth. `stackweaver_agent_pool_jit_token` is an ephemeral resource, which neither "resource" nor "data source" names; the existing ones have pages under `website/docs/ephemeral-resources/`. The check passes with it undocumented.
+PROPOSAL: Have the row grep each new or changed attribute name in its `website/docs/` page, including the agent pool resource and data source pages, and require a `website/docs/ephemeral-resources/` page for the JIT token.
+
+FINDING: F-07
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan (AC-11 row); Test Plan preamble (fixtures "deleted after the test")
+EVIDENCE: This revision added the line "The organization values are reset to inherit afterwards." The test changes the run timeout and identity binding of the slot's organization, an object it did not create. If the organization had its own value before the test, resetting to inherit loses it. AGENTS.md at X says: "A test cleans up only the objects it created." This is the same pattern R-1 F-08 raised for hosted capacity.
+PROPOSAL: Record the organization's run timeout and identity binding before the `PreConfig` change and restore those exact values afterwards, or run the test in an organization it creates and deletes.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: nit
+WHERE: Context Background (Identity bindings and Pull Secrets bullets)
+EVIDENCE: The previous revision's fix for R-1 F-11 wrote "a create-mode binding whose ServiceAccount another manager declares refuses Kubernetes field changes ... with 409". The Update check at `identity_bindings.go:493` does not test `Reference`. It refuses any declared-externally binding, reference ones included, whenever the request carries `mechanism`, `service-account`, `annotations`, `per-job-sa` or `reference`, whether or not the value changed. Pull Secrets behave the same way (`pull_secrets.go:298`). Only the delete refusal is limited to create mode (`:522`, `:330`).
+PROPOSAL: Say that a declared-externally binding or Secret refuses any request carrying those fields, and that only deletion depends on create mode.
+
+FINDING: F-09
+KIND: judgement
+SEVERITY: nit
+WHERE: Context Owner summary; Design D2 (stated limit)
+EVIDENCE: D2 sets a user-visible default and a stated limit: "Removing the line keeps the server value. Not handled: removing a limit line does not clear the limit". A setting is cleared only by writing its reset value. The Owner summary describes the agent pool settings but leaves out this trade-off, which an owner would weigh before accepting.
+PROPOSAL: Add one sentence to the Owner summary: removing a native pool setting from the configuration keeps the server value, and clearing it means setting its reset value.
