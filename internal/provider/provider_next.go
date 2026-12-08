@@ -172,6 +172,10 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewAnsibleCollectionsDataSource,
 		NewAnsibleAdHocModulesDataSource,
 		NewWebhookEventsDataSource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewIdentityBindingDataSource,
+		NewPullSecretDataSource,
+		NewRunImageDataSource,
 	}
 }
 
