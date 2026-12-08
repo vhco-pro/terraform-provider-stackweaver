@@ -1,6 +1,6 @@
 ---
 status: planned
-status_description: "Accepted by the owner at 216ecc6 on 2026-12-09; tasks next."
+status_description: "Planned; tasks written; implementation starts after the Ansible parity feature lands."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
@@ -263,7 +263,17 @@ Rolling the provider back leaves the values on the server; the older provider ig
 
 ## Tasks
 
-None yet; written once the document is planned.
+- [ ] T1 `internal/provider/native_seam_test.go` - failing tests for the seam helper: `nativePatch` sends one PATCH with only the changed attributes and nothing when there are none, `nativeRead` decodes the native attributes; they fail because the helper does not exist. Uses the acceptance harness the Ansible parity feature adds (`internal/provider/acceptance_helpers_test.go`), so this feature's implementation starts after that one lands (AC-01, AC-02, AC-03)
+- [ ] T2 `internal/provider/native_seam.go` - `nativeRead` and `nativePatch` (D1), unless the runner resources feature landed them first, in which case this task records that and changes nothing; T1 passes (AC-01, AC-02, AC-03)
+- [ ] T3 `internal/provider/testdata/` - golden request bodies of the go-tfe create and update of the organization, project and workspace, captured from the resources at `2238b26`; a test comparing the current resources' go-tfe requests with them passes before any resource change (AC-04)
+- [ ] T4 `internal/provider/resource_tfe_organization_test.go` - failing unit tests: the native PATCH carries only configured, changed attributes and uses the name go-tfe returned after a rename; a configured `""` over a set string plans an in-place update (CustomizeDiff) and the update takes `""` from the raw configuration (D-04); `default_terraform_version = ""` sends JSON null; an update changing only `run_timeout` sends one PATCH, the native one, and no go-tfe PATCH, reads not counted (D-02); a create whose native PATCH answers 403 returns a warning with read-back state; plus `TestAccStackweaverOrganization_nativeSettings`, `_storedVCSCredentials`, `_cacheLimitCeiling`, `_defaultTofuVersion`, `_createNativeRefused`; they fail because the attributes do not exist (AC-01, AC-05, AC-06, AC-07)
+- [ ] T5 `internal/provider/resource_tfe_organization.go` - the nine native settings in a marked seam: `CreateContext`, the CustomizeDiff reset, the go-tfe update skipped when no TFE attribute changed, the D1 warning path; T4's unit tests pass and the T3 goldens still match (AC-01, AC-04, AC-05, AC-06, AC-07)
+- [ ] T6 `internal/provider/resource_tfe_project_test.go` - failing unit tests for the five project settings and the create path that saves planned values for configured settings and known values for unconfigured ones (D-01), plus `TestAccStackweaverProject_nativeSettings` and `TestAccStackweaverProject_createNativeRefused`; they fail because the attributes do not exist (AC-02, AC-07)
+- [ ] T7 `internal/provider/resource_tfe_project.go` - the project settings in a marked seam with the framework create path; T6's unit tests pass and the T3 goldens still match (AC-02, AC-04, AC-07)
+- [ ] T8 `internal/provider/resource_tfe_workspace_test.go` - failing unit tests for the three workspace settings, the CustomizeDiff reset of `run_image_id`, `run_timeout` 0 when the API omits it, and a refused native PATCH after a workspace create giving a warning, no error and read-back state (D-03), plus `TestAccStackweaverWorkspace_nativeSettings` and `TestAccStackweaverTFEConfig_noNativeDrift`; they fail because the attributes do not exist (AC-03, AC-04, AC-07)
+- [ ] T9 `internal/provider/resource_tfe_workspace.go` - the workspace settings in a marked seam, extending its CustomizeDiff and moving create to `CreateContext`; T8's unit tests pass and the T3 goldens still match (AC-03, AC-04, AC-07)
+- [ ] T10 `website/docs/r/organization.html.markdown`, `website/docs/r/project.html.markdown`, `website/docs/r/workspace.html.markdown`, `spec/resources/tfe_organization.md`, `spec/resources/tfe_project.md`, `spec/resources/tfe_workspace.md`, `README.md` - every attribute of D2 with its reset value and the minimum Stackweaver 5.130.0; the AC-08 `grep` checks pass (AC-08)
+- [ ] T11 acceptance run - every acceptance test above on a slot behind a TLS terminator, with `STACKWEAVER_ACC_MEMBER_TOKEN` set; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-07)
 
 ## Open Questions
 
