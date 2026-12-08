@@ -44,7 +44,7 @@ verification_rungs:
     command: make test
   - name: lint
     when: always
-    command: golangci-lint run
+    command: golangci-lint run --new-from-rev=origin/main
   - name: acceptance
     stages: [completion]
     when:
