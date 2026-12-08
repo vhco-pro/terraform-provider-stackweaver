@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Reviewed text at 216ecc6 (R-3: no blocking; four should-fix items deferred to implementation); awaiting the owner's acceptance."
+status: planned
+status_description: "Accepted by the owner at 216ecc6 on 2026-12-09; tasks next."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
