@@ -347,6 +347,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-08 | R-1 | spec | `b89267c` | claude-opus-5-5 | procedural | 1 blocking, 4 should-fix, 3 nits; revised |
 | 2026-12-08 | R-2 | spec | `e585883` | claude-opus-5-5 | procedural | 0 blocking, 3 should-fix, 2 nits; revised |
+| 2026-12-08 | R-3 | spec | `5f72429` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
 
 ### R-1
 
@@ -442,3 +443,19 @@ SEVERITY: nit
 WHERE: Test Plan, AC-01 row
 EVIDENCE: The row's `PreConfig` "creates an Ansible run image, an agent pool and an identity binding on that pool", then says "apply with both ids, change, remove from configuration". Changing each id needs a second Ansible run image and a second binding offered by the same pool. `checkTemplateIdentityOffered` (playbooks.go:1192-1214 at d3c04fd82) refuses a binding the template's pool does not offer. The row's fixture list does not include them.
 PROPOSAL: Say the `PreConfig` creates two Ansible run images and two identity bindings on the pool, so the change step has a valid second value.
+
+### R-3
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan, AC-09 row (acceptance `TestAccStackweaverAnsibleHost_changedOnly`)
+EVIDENCE: This comes from the R-2 F-01 revision, which dropped the R-2 row's "with a configuration that leaves `hostname` out" and added "the next plan shows it as drift". In terraform-plugin-testing v1.16.0 (go.mod:20), every non-destroy step runs a non-refresh plan and then a refresh plan after the apply. The step fails if either plan is non-empty and `ExpectNonEmptyPlan` is unset, and it fails if the refresh plan is empty and `ExpectNonEmptyPlan` is set (helper/resource/testing_new_config.go:258-337, :339-400). `hostname` is Optional+Computed with `UseStateForUnknown` (internal/provider/resource_stackweaver_ansible_host.go:129-136). The row does not say whether the configuration sets `hostname`, and the two cases give opposite results. If the configuration leaves it out, the refresh plan takes the API value, so the plan is empty and the drift appears only in the plan JSON's `resource_drift`. Then a test that reads "the next plan shows it as drift" as `ExpectNonEmptyPlan` fails a correct implementation. If the configuration sets it, the refresh plan reverts the hostname and the step fails unless `ExpectNonEmptyPlan` is set. The PreApply timing itself is right: `ConfigPlanChecks.PreApply` runs on the saved plan before `wd.Apply` (:135-149, :197-206).
+PROPOSAL: Restore "with a configuration that leaves `hostname` out" and replace "the next plan shows it as drift" with a check that can be observed, for example a `PostApplyPostRefresh` plan check that finds the hostname change in the plan's resource drift while the plan stays empty. Or set `hostname` in the configuration and say the step sets `ExpectNonEmptyPlan`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: frontmatter `covers`
+EVIDENCE: This comes from the R-2 F-04 revision. `covers` now lists `internal/stackweaver/*.go`, which already matches the separate `internal/stackweaver/client.go` and `internal/stackweaver/ansible_*.go` entries, so those entries are redundant. It also adds `internal/provider/acceptance_helpers_test.go`, but no Design or Test Plan text names that file: `grep -n acceptance_helpers` on the document finds only frontmatter line 9. If the harness helper ends up under another name, `covers` misses it.
+PROPOSAL: Drop the entries the glob covers, and either name `acceptance_helpers_test.go` in the Test Plan harness paragraph as the file holding the shared fixtures and factory, or replace it with a glob that matches the helper file the harness adds.
