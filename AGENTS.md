@@ -51,7 +51,7 @@ here; the Stackweaver repository records each one in its provider plan
 | --- | --- |
 | Build and vet | `go build ./... && go vet ./...` |
 | Unit tests (what CI runs) | `make test` |
-| Lint | `golangci-lint run` |
+| Lint | `golangci-lint run --new-from-rev=origin/main` (main carries existing findings; new code adds none) |
 | Acceptance tests | `make testacc` against a live Stackweaver stack, with `TFE_HOSTNAME`, `TFE_TOKEN` and a `~/.terraformrc` `dev_overrides` block pointing at the built binary |
 
 For acceptance runs from the Stackweaver monorepo, provision an isolated worktree slot with
