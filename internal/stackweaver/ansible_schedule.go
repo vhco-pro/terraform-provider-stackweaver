@@ -70,6 +70,10 @@ type AnsibleSchedule struct {
 	LastRunStatus     string
 	LastJobID         string
 	RunCount          int
+	// LastWorkItemID is the work item the last run requested (inventory and inventory source
+	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
+	LastWorkItemID string
+	LastRunError   string
 }
 
 // AnsibleScheduleCreateOptions are the fields accepted on create. Organization is
@@ -126,15 +130,30 @@ type scheduleCreateAttributes struct {
 }
 
 // scheduleUpdateAttributes are the attributes of the update document
-// (UpdateScheduleRequest), field for field AnsibleScheduleUpdateOptions so one
-// converts to the other. A nil pointer or nil Config is omitted, which the
-// server reads as "leave this attribute as it is".
+// (UpdateScheduleRequest), built by newScheduleUpdateAttributes. A nil pointer
+// is omitted, which the server reads as "leave this attribute as it is".
 type scheduleUpdateAttributes struct {
-	Name           *string                `json:"name,omitempty"`
-	Description    *string                `json:"description,omitempty"`
-	CronExpression *string                `json:"cron-expression,omitempty"`
-	Timezone       *string                `json:"timezone,omitempty"`
-	Config         map[string]interface{} `json:"config,omitempty"`
+	Name           *string                 `json:"name,omitempty"`
+	Description    *string                 `json:"description,omitempty"`
+	CronExpression *string                 `json:"cron-expression,omitempty"`
+	Timezone       *string                 `json:"timezone,omitempty"`
+	Config         *map[string]interface{} `json:"config,omitempty"`
+}
+
+// newScheduleUpdateAttributes builds the update attributes. A non-nil Config is always sent, an
+// empty one as {}, which replaces the stored config whole; a nil Config is omitted.
+func newScheduleUpdateAttributes(o AnsibleScheduleUpdateOptions) scheduleUpdateAttributes {
+	a := scheduleUpdateAttributes{
+		Name:           o.Name,
+		Description:    o.Description,
+		CronExpression: o.CronExpression,
+		Timezone:       o.Timezone,
+	}
+	if o.Config != nil {
+		cfg := o.Config
+		a.Config = &cfg
+	}
+	return a
 }
 
 // scheduleJSONAPIResource mirrors the "schedules" resource object every verb
@@ -157,6 +176,7 @@ type scheduleJSONAPIResource struct {
 		LastRunAt      string                 `json:"last-run-at"`
 		LastRunStatus  string                 `json:"last-run-status"`
 		RunCount       int                    `json:"run-count"`
+		LastRunError   string                 `json:"last-run-error"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -164,6 +184,7 @@ type scheduleJSONAPIResource struct {
 		InventorySource jsonAPIRelationship `json:"inventory-source"`
 		Playbook        jsonAPIRelationship `json:"playbook"`
 		LastJob         jsonAPIRelationship `json:"last-job"`
+		LastWorkItem    jsonAPIRelationship `json:"last-work-item"`
 	} `json:"relationships"`
 }
 
@@ -183,6 +204,10 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		LastRunAt:      r.Attributes.LastRunAt,
 		LastRunStatus:  r.Attributes.LastRunStatus,
 		RunCount:       r.Attributes.RunCount,
+		LastRunError:   r.Attributes.LastRunError,
+	}
+	if r.Relationships.LastWorkItem.Data != nil {
+		s.LastWorkItemID = r.Relationships.LastWorkItem.Data.ID
 	}
 	if r.Relationships.Organization.Data != nil {
 		s.OrganizationID = r.Relationships.Organization.Data.ID
@@ -260,7 +285,7 @@ func (s *AnsibleSchedulesService) Update(ctx context.Context, id string, options
 		return nil, fmt.Errorf("stackweaver: Update requires an id")
 	}
 
-	reqBody, err := s.client.jsonapi.Marshal(scheduleResourceType, scheduleUpdateAttributes(options))
+	reqBody, err := s.client.jsonapi.Marshal(scheduleResourceType, newScheduleUpdateAttributes(options))
 	if err != nil {
 		return nil, err
 	}

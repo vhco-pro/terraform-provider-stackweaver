@@ -5,10 +5,14 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -28,6 +32,8 @@ var (
 	_ resource.ResourceWithConfigure        = &resourceStackweaverAnsibleSchedule{}
 	_ resource.ResourceWithConfigValidators = &resourceStackweaverAnsibleSchedule{}
 	_ resource.ResourceWithImportState      = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithValidateConfig   = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithUpgradeState     = &resourceStackweaverAnsibleSchedule{}
 )
 
 // NewAnsibleScheduleResource is the factory registered in frameworkResources.
@@ -52,6 +58,35 @@ type modelStackweaverAnsibleSchedule struct {
 	Timezone          types.String `tfsdk:"timezone"`
 	StartDateTime     types.String `tfsdk:"start_date_time"`
 	EndDateTime       types.String `tfsdk:"end_date_time"`
+	ExtraVars         types.Map    `tfsdk:"extra_vars"`
+	Limit             types.String `tfsdk:"limit"`
+	Tags              types.String `tfsdk:"tags"`
+	SkipTags          types.String `tfsdk:"skip_tags"`
+	Status            types.String `tfsdk:"status"`
+	NextRunAt         types.String `tfsdk:"next_run_at"`
+	LastRunAt         types.String `tfsdk:"last_run_at"`
+	LastRunStatus     types.String `tfsdk:"last_run_status"`
+	LastJobID         types.String `tfsdk:"last_job_id"`
+	LastWorkItemID    types.String `tfsdk:"last_work_item_id"`
+	LastRunError      types.String `tfsdk:"last_run_error"`
+	RunCount          types.Int64  `tfsdk:"run_count"`
+}
+
+// modelStackweaverAnsibleScheduleV0 is the schema version 0 state (provider 0.4.x and earlier),
+// with the launch values in a raw config JSON string.
+type modelStackweaverAnsibleScheduleV0 struct {
+	ID                types.String `tfsdk:"id"`
+	Name              types.String `tfsdk:"name"`
+	Description       types.String `tfsdk:"description"`
+	Type              types.String `tfsdk:"type"`
+	JobTemplateID     types.String `tfsdk:"job_template_id"`
+	InventorySourceID types.String `tfsdk:"inventory_source_id"`
+	PlaybookID        types.String `tfsdk:"playbook_id"`
+	WorkflowID        types.String `tfsdk:"workflow_id"`
+	CronExpression    types.String `tfsdk:"cron_expression"`
+	Timezone          types.String `tfsdk:"timezone"`
+	StartDateTime     types.String `tfsdk:"start_date_time"`
+	EndDateTime       types.String `tfsdk:"end_date_time"`
 	Config            types.String `tfsdk:"config"`
 	Status            types.String `tfsdk:"status"`
 	NextRunAt         types.String `tfsdk:"next_run_at"`
@@ -59,6 +94,127 @@ type modelStackweaverAnsibleSchedule struct {
 	LastRunStatus     types.String `tfsdk:"last_run_status"`
 	LastJobID         types.String `tfsdk:"last_job_id"`
 	RunCount          types.Int64  `tfsdk:"run_count"`
+}
+
+// scheduleLaunchValues are the values a job_template schedule applies to the job it launches,
+// sent in the schedule's config object (D5).
+type scheduleLaunchValues struct {
+	ExtraVars types.Map
+	Limit     types.String
+	Tags      types.String
+	SkipTags  types.String
+}
+
+// scheduleLaunchKeys are the config keys the API accepts, in a stable order for messages.
+var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
+
+// any reports whether a launch value is set.
+func (lv scheduleLaunchValues) any() bool {
+	return !lv.ExtraVars.IsNull() || !lv.Limit.IsNull() || !lv.Tags.IsNull() || !lv.SkipTags.IsNull()
+}
+
+// config builds the config object: an empty, non-nil map when no value is set, so an update
+// always replaces the stored config.
+func (lv scheduleLaunchValues) config(ctx context.Context) (map[string]any, error) {
+	out := map[string]any{}
+	if !lv.ExtraVars.IsNull() && !lv.ExtraVars.IsUnknown() {
+		vars, err := mapToExtraVars(ctx, lv.ExtraVars)
+		if err != nil {
+			return nil, err
+		}
+		out["extra_vars"] = vars
+	}
+	for key, v := range map[string]types.String{"limit": lv.Limit, "tags": lv.Tags, "skip_tags": lv.SkipTags} {
+		if !v.IsNull() && !v.IsUnknown() {
+			out[key] = v.ValueString()
+		}
+	}
+	return out, nil
+}
+
+// scheduleLaunchValuesFromConfig reads launch values from a stored config. An absent key is null;
+// a non-string extra_vars value is kept as its JSON text, so it reads back without loss.
+func scheduleLaunchValuesFromConfig(_ context.Context, cfg map[string]any) (scheduleLaunchValues, error) {
+	lv := scheduleLaunchValues{
+		ExtraVars: types.MapNull(types.StringType),
+		Limit:     types.StringNull(),
+		Tags:      types.StringNull(),
+		SkipTags:  types.StringNull(),
+	}
+	if raw, ok := cfg["extra_vars"]; ok {
+		vars, ok := raw.(map[string]any)
+		if !ok {
+			return lv, fmt.Errorf("config.extra_vars is not an object")
+		}
+		elems := make(map[string]attr.Value, len(vars))
+		for k, v := range vars {
+			if str, ok := v.(string); ok {
+				elems[k] = types.StringValue(str)
+				continue
+			}
+			b, err := json.Marshal(v)
+			if err != nil {
+				return lv, fmt.Errorf("config.extra_vars.%s: %w", k, err)
+			}
+			elems[k] = types.StringValue(string(b))
+		}
+		m, diags := types.MapValue(types.StringType, elems)
+		if diags.HasError() {
+			return lv, fmt.Errorf("config.extra_vars: %v", diags)
+		}
+		lv.ExtraVars = m
+	}
+	for key, dst := range map[string]*types.String{"limit": &lv.Limit, "tags": &lv.Tags, "skip_tags": &lv.SkipTags} {
+		if raw, ok := cfg[key]; ok {
+			str, ok := raw.(string)
+			if !ok {
+				return lv, fmt.Errorf("config.%s is not a string", key)
+			}
+			*dst = types.StringValue(str)
+		}
+	}
+	return lv, nil
+}
+
+// scheduleLaunchValuesConfigError returns the rule a configuration breaks when it sets launch
+// values on a schedule whose type is not job_template, or "". An unknown type is not judged.
+func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
+	if !hasValues || typ.IsUnknown() || typ.IsNull() || typ.ValueString() == "job_template" {
+		return ""
+	}
+	return fmt.Sprintf("extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a %s schedule takes none", typ.ValueString())
+}
+
+// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
+// unparseable string or a key with no attribute fails, naming the schedule, rather than dropping
+// a value silently.
+func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunchValues, error) {
+	if strings.TrimSpace(raw) == "" {
+		return scheduleLaunchValuesFromConfig(ctx, map[string]any{})
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w); replace config with extra_vars, limit, tags and skip_tags", id, err)
+	}
+	var unknown []string
+	for k := range cfg {
+		known := false
+		for _, want := range scheduleLaunchKeys {
+			known = known || k == want
+		}
+		if !known {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags", id, strings.Join(unknown, ", "))
+	}
+	lv, err := scheduleLaunchValuesFromConfig(ctx, cfg)
+	if err != nil {
+		return lv, fmt.Errorf("schedule %s: %w", id, err)
+	}
+	return lv, nil
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -81,8 +237,15 @@ func (r *resourceStackweaverAnsibleSchedule) Metadata(_ context.Context, req res
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = scheduleSchema(1)
+}
+
+// scheduleSchema returns the schedule schema at the given version: 1 has the typed launch values
+// and tracking attributes, 0 (provider 0.4.x) the raw config string.
+func scheduleSchema(version int64) schema.Schema {
 	forceNewString := []planmodifier.String{stringplanmodifier.RequiresReplace()}
-	resp.Schema = schema.Schema{
+	sch := schema.Schema{
+		Version:     version,
 		Description: "A declarative cron schedule that periodically triggers an Ansible target (job template, inventory-source sync, playbook sync, or workflow). The organization is taken from the provider configuration.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -144,11 +307,6 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 				Optional:      true,
 				PlanModifiers: forceNewString,
 			},
-			"config": schema.StringAttribute{
-				Description: "Extra configuration as a JSON object string (e.g. extra_vars override for job-template schedules).",
-				Optional:    true,
-				Computed:    true,
-			},
 			"status": schema.StringAttribute{
 				Description: "Whether the schedule is enabled or disabled. Managed server-side (via the enable/disable actions); read-only here.",
 				Computed:    true,
@@ -175,6 +333,97 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 			},
 		},
 	}
+	if version == 0 {
+		sch.Attributes["config"] = schema.StringAttribute{
+			Description: "Extra configuration as a JSON object string (e.g. extra_vars override for job-template schedules).",
+			Optional:    true,
+			Computed:    true,
+		}
+		return sch
+	}
+	sch.Attributes["extra_vars"] = schema.MapAttribute{
+		Description: "Extra variables the launched job gets in place of the job template's. Only a job_template schedule takes launch values. " +
+			"Values are strings; a non-string value stored by another client reads back as its JSON text.",
+		ElementType: types.StringType,
+		Optional:    true,
+	}
+	sch.Attributes["limit"] = schema.StringAttribute{
+		Description: "Host pattern the launched job is limited to, in place of the template's. \"\" runs with an empty limit. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["tags"] = schema.StringAttribute{
+		Description: "Tags the launched job runs, in place of the template's. \"\" runs with no tags. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["skip_tags"] = schema.StringAttribute{
+		Description: "Tags the launched job skips, in place of the template's. \"\" skips none. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
+		Description: "The work item the last run requested, for inventory sync schedules; empty otherwise.",
+		Computed:    true,
+	}
+	sch.Attributes["last_run_error"] = schema.StringAttribute{
+		Description: "Why the last run requested no work; empty when it did.",
+		Computed:    true,
+	}
+	return sch
+}
+
+// ValidateConfig refuses launch values on a schedule whose type is not job_template.
+func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var typ types.String
+	var lv scheduleLaunchValues
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &typ)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("extra_vars"), &lv.ExtraVars)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("limit"), &lv.Limit)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("tags"), &lv.Tags)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("skip_tags"), &lv.SkipTags)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleLaunchValuesConfigError(typ, lv.any()); msg != "" {
+		resp.Diagnostics.AddError("Invalid launch values", msg)
+	}
+}
+
+// UpgradeState moves schema version 0 state, with its config string, to the typed launch values.
+func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
+	prior := scheduleSchema(0)
+	return map[int64]resource.StateUpgrader{
+		0: {
+			PriorSchema: &prior,
+			StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+				var old modelStackweaverAnsibleScheduleV0
+				resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				lv, err := upgradeScheduleConfigV0(ctx, old.ID.ValueString(), old.Config.ValueString())
+				if err != nil {
+					resp.Diagnostics.AddError("Cannot upgrade the schedule's config", err.Error())
+					return
+				}
+				resp.Diagnostics.Append(resp.State.Set(ctx, modelStackweaverAnsibleSchedule{
+					ID: old.ID, Name: old.Name, Description: old.Description, Type: old.Type,
+					JobTemplateID: old.JobTemplateID, InventorySourceID: old.InventorySourceID,
+					PlaybookID: old.PlaybookID, WorkflowID: old.WorkflowID,
+					CronExpression: old.CronExpression, Timezone: old.Timezone,
+					StartDateTime: old.StartDateTime, EndDateTime: old.EndDateTime,
+					ExtraVars: lv.ExtraVars, Limit: lv.Limit, Tags: lv.Tags, SkipTags: lv.SkipTags,
+					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
+					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
+					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
+					RunCount: old.RunCount,
+				})...)
+			},
+		},
+	}
+}
+
+// launchValues returns the model's launch values.
+func (m modelStackweaverAnsibleSchedule) launchValues() scheduleLaunchValues {
+	return scheduleLaunchValues{ExtraVars: m.ExtraVars, Limit: m.Limit, Tags: m.Tags, SkipTags: m.SkipTags}
 }
 
 // ConfigValidators enforces that exactly one target id is set.
@@ -213,9 +462,9 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
+	config, err := plan.launchValues().config(ctx)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return
 	}
 
@@ -294,9 +543,11 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
+	// The full config is always sent, {} when no launch value is set, so removing a value
+	// removes it on the server.
+	config, err := plan.launchValues().config(ctx)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return
 	}
 
@@ -369,6 +620,8 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		LastRunAt:      stringOrNull(s.LastRunAt),
 		LastRunStatus:  stringOrNull(s.LastRunStatus),
 		LastJobID:      stringOrNull(s.LastJobID),
+		LastWorkItemID: stringOrNull(s.LastWorkItemID),
+		LastRunError:   stringOrNull(s.LastRunError),
 		RunCount:       types.Int64Value(int64(s.RunCount)),
 		// Target ids and the date window are ForceNew and not always echoed by the
 		// read (no workflow relationship, RFC 3339 reformatting of the window);
@@ -381,9 +634,13 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		EndDateTime:       prior.EndDateTime,
 	}
 	if echoPlan {
-		m.Config = planJSONState(prior.Config, s.Config)
+		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
 	} else {
-		m.Config = refreshJSONState(prior.Config, s.Config)
+		if lv, err := scheduleLaunchValuesFromConfig(context.Background(), s.Config); err == nil {
+			m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
+		} else {
+			m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
+		}
 		// Import begins with only an ID. Read the target and window from the
 		// service so a matching configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
