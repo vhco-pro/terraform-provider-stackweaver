@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Reviewed text at 8e6bdae (R-4: no blocking; two items deferred to implementation); awaiting the owner's acceptance."
+status: planned
+status_description: "Accepted by the owner at 8e6bdae on 2026-12-09; tasks next."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
 covers:
