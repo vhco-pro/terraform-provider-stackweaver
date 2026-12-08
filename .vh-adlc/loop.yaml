@@ -1,0 +1,120 @@
+# Loop settings for the shared vh-adlc development loop. The plugin's
+# references/loop-settings.md documents every field; the local rules live in AGENTS.md.
+schema_version: 1
+
+# Authoring and implementation run on the host on Opus; both independent reviews run on the
+# Codex CLI with the Sol model, the same routes as the Stackweaver repository.
+roles:
+  author:
+    route: host
+    model: opus
+  implementer:
+    route: host
+    model: opus
+  spec_reviewer:
+    route: command
+    model: gpt-6.2-sol
+    model_attestation: codex-session
+    argv:
+      - sh
+      - -c
+      - 'f=$1; shift; exec "$@" - < "$f"'
+      - sh
+      - "{prompt_file}"
+      - unshare
+      - --user
+      - --map-current-user
+      - --pid
+      - --fork
+      - --kill-child
+      - --mount-proc
+      - '--'
+      - npm
+      - exec
+      - --yes
+      - --ignore-scripts
+      - --package=@openai/codex@0.170.0
+      - '--'
+      - codex
+      - exec
+      - --json
+      - -c
+      - 'model_reasoning_effort="medium"'
+      - -c
+      - 'service_tier="default"'
+      - --skip-git-repo-check
+      - -s
+      - read-only
+      - -m
+      - "{model}"
+  implementation_reviewer:
+    route: command
+    model: gpt-6.2-sol
+    model_attestation: codex-session
+    argv:
+      - sh
+      - -c
+      - 'f=$1; shift; exec "$@" - < "$f"'
+      - sh
+      - "{prompt_file}"
+      - unshare
+      - --user
+      - --map-current-user
+      - --pid
+      - --fork
+      - --kill-child
+      - --mount-proc
+      - '--'
+      - npm
+      - exec
+      - --yes
+      - --ignore-scripts
+      - --package=@openai/codex@0.170.0
+      - '--'
+      - codex
+      - exec
+      - --json
+      - -c
+      - 'model_reasoning_effort="medium"'
+      - -c
+      - 'service_tier="default"'
+      - -s
+      - workspace-write
+      - -m
+      - "{model}"
+
+
+instruction_files:
+  - AGENTS.md
+
+lenses:
+  - name: tfe-wire-contract
+    check: Forked tfe_* resources and data sources keep the request and response bytes stock go-tfe sends and reads; Stackweaver additions are native attributes, resources or data sources, and native endpoints go through internal/stackweaver/ without forking go-tfe.
+    severity: blocking
+  - name: api-parity
+    check: Every attribute, resource and data source matches the Stackweaver API contract it names (route, JSON:API type, attribute keys, nullability, ForceNew and the API's refusal sentences), cited from the Stackweaver repository at a named commit or its generated docs/api-reference/openapi.json.
+    severity: blocking
+  - name: per-resource-spec
+    check: Each resource or data source the feature changes has its spec/resources/<name>.md or spec/data-sources/<name>.md updated by a task in the same feature, and spec/README.md lists any new surface.
+    severity: should-fix
+
+verification_rungs:
+  - name: build
+    when: always
+    command: go build ./... && go vet ./...
+  - name: unit
+    when: always
+    command: make test
+  - name: lint
+    when: always
+    command: golangci-lint run
+  - name: acceptance
+    stages: [completion]
+    when:
+      paths: ["internal/**", "go.mod", "go.sum"]
+    procedure: Run the acceptance tests every criterion's Test Plan row names (TF_ACC=1 go test ./internal/provider/ -run <names>) against an isolated Stackweaver worktree slot that runs the API version the feature targets, with a dev_overrides build of this head, and record the command, the Stackweaver commit and the result.
+
+ci_trigger: automatic
+implement_worktree: isolated
+findings_document: on_request
+analysis_dir: plan/analysis
