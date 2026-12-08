@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after spec review R-3; awaiting R-4."
+status_description: "Spec review R-4 clean at 4344b8b; awaiting the owner's acceptance."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
 covers:
@@ -275,6 +275,7 @@ None.
 | 2026-12-08 | R-1 | spec | `2c7a311` | claude-opus-5-5 | procedural | 3 blocking, 8 should-fix, 2 nits; revised |
 | 2026-12-08 | R-2 | spec | `9327fa6` | claude-opus-5-5 | procedural | 0 blocking, 9 should-fix, 1 nit; revised |
 | 2026-12-08 | R-3 | spec | `d5c07e5` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
+| 2026-12-08 | R-4 | spec | `4344b8b` | claude-opus-5-5 | procedural | clean; acceptance requested |
 
 ### R-1
 
@@ -456,3 +457,7 @@ SEVERITY: nit
 WHERE: Design D2 (stackweaver_work_items: "never more than `ceil(limit / 100)` pages" and "the window counts items after de-duplication"); Test Plan AC-06 (unit "the window counts after de-duplication"); Acceptance Criteria AC-06
 EVIDENCE: The R-2 revision added two rules that conflict when `limit` is a multiple of 100 and a duplicate occurs. With `limit = 200`, page 2 repeats the last item of page 1, so two pages give 199 unique items. "The window counts items after de-duplication" then needs a third page, which "never more than `ceil(limit / 100)` pages" forbids. One implementer returns 199 items and another reads a third page, and the AC-06 unit row does not settle which. The window stays bounded either way, and a user would rarely notice the one missing item.
 PROPOSAL: Say which rule wins, for example "at most `ceil(limit / 100)` pages; after de-duplication the window holds at most `limit` items and may hold fewer when an item arrived during the read", and word the unit row to match.
+
+### R-4
+
+NO FINDINGS
