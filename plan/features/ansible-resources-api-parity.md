@@ -317,3 +317,62 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | R-1 | spec | `b89267c` | claude-opus-5-5 | procedural | 1 blocking, 4 should-fix, 3 nits; revised |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary ("expose the read-only `vault_id`"); Context, Background, credentials bullet; Scope, `stackweaver_ansible_credential` line; Design, D4; AC-04; Test Plan, AC-04 row
+EVIDENCE: api-parity lens. Background says "`vault-id` is returned (`job_types.go:603`)". At d3c04fd82, job_types.go:603 is in `TemplateCredentialAttributes`, the slim projection that only `formatTemplateCredential` (template_credentials.go:55-64) emits for a job template's credential list. The credential endpoints answer with `formatCredentialResponse` (credentials.go:272, 320, 487, 550) using `CredentialAttributes` (job_types.go:564-579), and that struct has no `vault-id` key. `grep -n 'vault-id' handlers/ansible/*.go` finds only job_types.go:603. The model's VaultID (core/models/ansible_credential.go:51) is also set by no request. So a Computed `vault_id` read from GET /ansible/credentials/:id would always be empty, and AC-04's "every credential exposes `vault_id` read-only" plus its Test Plan check "`vault_id` present in state" test an attribute the API does not return.
+PROPOSAL: Remove `vault_id` from the credential resource in the summary, Scope, D4, AC-04 and its row, and record in Context that the credential API neither returns nor accepts `vault-id`, so it is a Stackweaver API gap to track there. If the attribute is kept, cite an API commit whose credential response carries `vault-id`.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Context, Owner summary ("editing a description no longer overwrites a hostname a sync wrote"); Design, D8 Concurrency paragraph; Design, D9; AC-09; Test Plan, AC-09 row
+EVIDENCE: D9 says "the response replaces the state". Host `hostname`, `port`, `description` and `enabled` are Optional+Computed with `UseStateForUnknown` (internal/provider/resource_stackweaver_ansible_host.go:118-150), so their planned values are the prior state and are known. In the race this feature targets, a sync changes the hostname after the plan's refresh. The changed-only PATCH then leaves that hostname in place, but the response carries the sync's value, which differs from the known planned value. Terraform core rejects that with "Provider produced inconsistent result after apply", so the apply fails exactly when AC-09 says it succeeds. The AC-09 proof only changes the description with no concurrent writer, so it passes either way and never tests "a value another writer stored after the plan's refresh". D9 also leaves open how an unknown planned value compares with state, for example `variables`, which is Optional+Computed with no plan modifier (:144-149).
+PROPOSAL: Define the state written after a changed-only update: keep planned values for unchanged attributes and take only computed fields such as `updated_at` from the response, so the next refresh shows the other writer's value as drift. Say how an unknown planned value is treated. Extend the AC-09 proof so another write lands between plan and apply, for example a PATCH from a test hook, then check that the apply succeeds and the API keeps the other writer's value.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope ("Registry docs, the per-resource `spec/` files"); AC-10; Test Plan, AC-10 row; frontmatter `covers`
+EVIDENCE: per-resource-spec lens. AC-10's proof greps only "each attribute named in D1 to D7" in `website/docs/r/` and `spec/resources/`. `stackweaver_ansible_host` and `stackweaver_ansible_group` change behaviour only through D8 (busy retry) and D9 (changed-only PATCH), and add no attribute. AGENTS.md says `spec/resources/<name>.md` holds each surface's "schema, wire contract and acceptance criteria", so the host and group spec files (listed in `covers`) can stay unchanged while AC-10 passes. `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` exist but are missing from `covers`. Tasks are not written yet, so no task updates these files.
+PROPOSAL: Extend AC-10 and its proof so the host and group spec files state the busy-409 retry and the changed-only update wire contract, and checks name those statements. Add the host and group registry pages to `covers` if they will document the retry.
+
+FINDING: F-04
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Test Plan, AC-08 row
+EVIDENCE: The acceptance step "a host update issued while an inventory sync applies to the same inventory succeeds" does not make the API return the busy 409. On the #1165 branch a hand write waits up to 10 seconds for the inventory's locks before answering busy (feature spec inventory-hand-edit-sync-ordering.md:226-229; core/repository/inventory_hand_write.go:28-46). A sync holds those locks only while it applies its result, so the update normally waits and then succeeds on its first request. The step passes with no retry implemented, and it says nothing about AC-08's "succeeds on a later attempt". The httptest unit tests in the same row do prove the retry.
+PROPOSAL: Make the acceptance step observe a refused first attempt, for example by holding the inventory's lock past the bound through a test hook or a long-running sync and logging the attempts. Otherwise rest AC-08 on the unit tests and drop the acceptance claim.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan, rows AC-01 to AC-09 (the `TestAccStackweaver*` acceptance tests)
+EVIDENCE: The repository has no acceptance test for any `stackweaver_*` resource: `grep -rln 'TestAccStackweaver' internal test` prints nothing, and the only schedule test is the unit test `TestAnsibleScheduleImportTarget`. The muxed test factory is keyed `"tfe"` (internal/provider/provider_test.go:34), while the framework provider's type name is `"stackweaver"` (internal/provider/provider_next.go:59). A test config using `stackweaver_ansible_*` resources therefore resolves to a provider the factory does not serve. AC-06 also mixes `ExternalProviders` for 0.4.1 (source `vhco-pro/stackweaver`, README.md:22) with the in-process build under one local name. The plan names nine acceptance tests but not the harness they need.
+PROPOSAL: Add the harness to the Test Plan: a factory entry keyed `stackweaver`, the provider configuration and environment (`TFE_HOSTNAME`, `TFE_TOKEN`, organization) the tests read, and the local name the AC-06 upgrade steps share.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: nit
+WHERE: Design, D2
+EVIDENCE: D2 says removing `sync_timeout` "sends 0 and returns to inheriting, as `timeout_seconds` on job templates does". `timeout_seconds` is Optional+Computed with no Default (internal/provider/resource_stackweaver_ansible_job_template.go:283-287), so removing it keeps the prior state value and sends nothing. D2's own "static default of 0" still states the intended behaviour.
+PROPOSAL: Drop the comparison with `timeout_seconds`, or replace it with an attribute that really has a static default.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: nit
+WHERE: Context, Background (job templates bullet, inventory hand writes bullet); Design, D1 and D8; Test Plan, AC-01 row
+EVIDENCE: "Job templates take `run-image-id` and `identity-binding-id` ... on create and update (`playbooks.go:274-275`, `job_types.go:251-252`)": job_types.go:251-252 is the response struct `JobTemplateAttributes`, and the update request fields are at playbooks.go:336-337. The other 409 that host writes return besides duplicates is the constructed-inventory refusal (`writeConstructedRefusal`, hosts.go on bf8cf08ad; `ErrConstructedInventory`, core/services/ansible/errors.go:29), not a "VCS refusal" as Background and D8 say. D1 lists "a binding the pool does not offer" as a 422 for both job templates and inventory sources, but only the job template handler checks it (`checkTemplateIdentityOffered`, playbooks.go:1192-1207), and `levelRefOptions` for inventory sources (inventory_sources.go:65-95) does not. For the same reason, the AC-01 acceptance setup must run the job template on the pool that offers the binding, which the row does not say.
+PROPOSAL: Cite playbooks.go:336-337 for update, write "constructed-inventory refusal" in Background and D8, limit the "pool does not offer" 422 to job templates, and say in the AC-01 row that the template uses the binding's pool.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: nit
+WHERE: frontmatter `covers`
+EVIDENCE: `covers` must list every path whose change can affect the feature. It omits the test files the Test Plan adds or changes (for example `internal/stackweaver/client_test.go`, `internal/stackweaver/ansible_schedule_test.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go` and the new `resource_stackweaver_ansible_*_test.go` acceptance files), so `feature_tree_clean` will not see changes to them.
+PROPOSAL: Add the test files, or a glob such as `internal/provider/resource_stackweaver_ansible_*_test.go` and `internal/stackweaver/*_test.go`, to `covers`.
