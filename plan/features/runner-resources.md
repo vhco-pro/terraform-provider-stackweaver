@@ -50,11 +50,12 @@ API merges and publishes.
 
 Hosted capacity's limit and placement group are per organization and set by a platform
 administrator. The API exposes them only through the hosted pool, which the TFE routes do not list.
-The design gives them their own resource, which needs a platform administrator token.
+They get their own resource, which needs a platform administrator token, and the Stackweaver
+provider plan table gains its row.
 
 Planned proof: unit tests on every request document, and acceptance tests that create, change,
-import and destroy each resource against a Stackweaver worktree slot. Nothing is executed yet. One
-open question remains, on the hosted capacity resource. Acceptance authorizes implementing this
+import and destroy each resource against a Stackweaver worktree slot. Nothing is executed yet. The
+owner chose the dedicated hosted capacity resource; no question is open. Acceptance authorizes implementing this
 document on a feature branch; merging and releasing still need the owner.
 
 ### Background
@@ -131,6 +132,9 @@ In scope:
 - The #1261 rules on the agent pool relationship resources and the workspace pool assignment,
   proven against the #1261 API.
 - Registry docs, `spec/` files and the README compatibility section.
+- The Stackweaver repository's provider plan table
+  (`docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md`, runner
+  architecture) gains the `stackweaver_hosted_capacity` resource row, delivered with this feature.
 
 Out of scope:
 
@@ -215,6 +219,9 @@ The data source reads `GET /organizations/:name/hosted-capacity`. The resource
 the hosted pool id from the capacity endpoint and PATCH that pool with the two attributes. Delete
 removes it from state and changes nothing on the server, because hosted capacity cannot be removed.
 Import is by organization name. A token without platform administration gets the API's 403 sentence.
+A dedicated resource was chosen over a read-only data source (owner, 2026-12-08, through the
+orchestrator): the limit is a per-organization setting, so it needs a native provider surface, and
+the hosted pool is not visible through the agent pool routes the existing resource uses.
 
 ### D7. Effective settings
 
@@ -256,8 +263,9 @@ them from state first.
 - [ ] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
 - [ ] AC-12: Registry docs and `spec/` files describe every resource, data source and attribute
-      above, `spec/README.md` lists the new surface, and the README names the minimum Stackweaver
-      version.
+      above, `spec/README.md` lists the new surface, the README names the minimum Stackweaver
+      version, and the Stackweaver provider plan table lists `stackweaver_hosted_capacity` as a
+      resource.
 
 ## Test Plan
 
@@ -274,7 +282,7 @@ them from state first.
 | AC-09 | Acceptance `TestAccStackweaverAgentPoolJITToken_basic`: an `echo` resource receives the token through an ephemeral reference; a launcher started on the slot with it registers, and a second registration with the same token is refused; `terraform show -json` has no token. |
 | AC-10 | Acceptance `TestAccStackweaverHostedCapacity_admin` with a platform administrator token on a slot: set `max_concurrent_jobs = 3` and a placement group, change both, read through the data source; `TestAccStackweaverHostedCapacity_forbidden` with an organization owner token expects the 403 sentence. |
 | AC-11 | Acceptance `TestAccStackweaverEffectiveSettingsDataSource_kinds`: for a workspace, a job template, an inventory source and an inventory, an organization-level run timeout reads back with level `organization`. |
-| AC-12 | Written check: each resource, data source and attribute named in D1 to D7 appears in its `website/docs/` page and `spec/` file (`grep` per name), `spec/README.md` lists them, and the README compatibility section names the Stackweaver version carrying #1261. |
+| AC-12 | Written check: each resource, data source and attribute named in D1 to D7 appears in its `website/docs/` page and `spec/` file (`grep` per name), `spec/README.md` lists them, the README compatibility section names the Stackweaver version carrying #1261, and the Stackweaver provider plan's runner architecture table has the `stackweaver_hosted_capacity` resource row. |
 
 ## Tasks
 
@@ -282,19 +290,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: Should hosted capacity's limit and placement group be a dedicated resource?
-
-**Recommendation:** A. A dedicated `stackweaver_hosted_capacity` resource, because the hosted pool
-is not visible through the agent pool routes the existing resource uses, and it cannot be created or
-deleted.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Dedicated resource** | A platform administrator sets each organization's hosted limit in code, with import by organization name and a delete that leaves the server alone | One more resource than the Stackweaver provider plan names; the plan table is updated to match |
-| **B. Read-only data source, as the plan says** | No new resource; the limit stays a UI and API setting | A per-organization setting the operator of the hosted offering cannot manage in code, against the "API first, then UI and provider" rule |
-
-**Why this is yours:** it adds a public resource the Stackweaver provider plan does not list, and
-it is the one setting in this feature only platform administrators manage.
+None.
 
 ## Review Log
 
