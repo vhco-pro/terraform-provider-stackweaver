@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after spec review R-3; awaiting R-4."
+status_description: "Spec review R-4 clean at c374b09; awaiting the owner's acceptance."
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
 covers:
@@ -341,6 +341,7 @@ None.
 | 2026-12-08 | R-1 | spec | `b89267c` | claude-opus-5-5 | procedural | 1 blocking, 4 should-fix, 3 nits; revised |
 | 2026-12-08 | R-2 | spec | `e585883` | claude-opus-5-5 | procedural | 0 blocking, 3 should-fix, 2 nits; revised |
 | 2026-12-08 | R-3 | spec | `5f72429` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
+| 2026-12-08 | R-4 | spec | `c374b09` | claude-opus-5-5 | procedural | clean; acceptance requested |
 
 ### R-1
 
@@ -452,3 +453,7 @@ SEVERITY: nit
 WHERE: frontmatter `covers`
 EVIDENCE: This comes from the R-2 F-04 revision. `covers` now lists `internal/stackweaver/*.go`, which already matches the separate `internal/stackweaver/client.go` and `internal/stackweaver/ansible_*.go` entries, so those entries are redundant. It also adds `internal/provider/acceptance_helpers_test.go`, but no Design or Test Plan text names that file: `grep -n acceptance_helpers` on the document finds only frontmatter line 9. If the harness helper ends up under another name, `covers` misses it.
 PROPOSAL: Drop the entries the glob covers, and either name `acceptance_helpers_test.go` in the Test Plan harness paragraph as the file holding the shared fixtures and factory, or replace it with a glob that matches the helper file the harness adds.
+
+### R-4
+
+NO FINDINGS
