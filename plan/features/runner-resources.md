@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after spec review R-3; awaiting R-4."
+status_description: "Reviewed text at 8e6bdae (R-4: no blocking; two items deferred to implementation); awaiting the owner's acceptance."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
 covers:
@@ -407,6 +407,8 @@ None.
 ## Deferred
 
 - D-01: The `stackweaver_hosted_capacity` resource, waiting for a Stackweaver route a platform administrator can use without organization membership, tracked in [michielvha/stackweaver#1285](https://github.com/michielvha/stackweaver/issues/1285). From: owner cut on 2026-12-08. Verdict: pending.
+- D-02: The run image data source requires `organization` for both lookup forms and finds an id within that organization's list, so its `organization` equals the resource's; AC-08 compares all attributes; implementation follow-up. From: R-4 F-01, deferred at acceptance. Verdict: pending.
+- D-03: A run image import lists the named organization's run images and fails, naming both values, when the id is not among them; implementation follow-up. From: R-4 F-02, deferred at acceptance. Verdict: pending.
 
 ## Review Log
 
@@ -415,6 +417,7 @@ None.
 | 2026-12-08 | R-1 | spec | `ae97d21` | claude-opus-5-5 | procedural | 3 blocking, 6 should-fix, 5 nits; revised |
 | 2026-12-08 | R-2 | spec | `b5bd930` | claude-opus-5-5 | procedural | 2 blocking, 5 should-fix, 2 nits; revised |
 | 2026-12-08 | R-3 | spec | `6dafa35` | claude-opus-5-5 | procedural | 1 blocking, 3 should-fix, 1 nit; revised |
+| 2026-12-08 | R-4 | spec | `8e6bdae` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; deferred to implementation, acceptance requested |
 
 ### R-1
 
@@ -617,3 +620,19 @@ SEVERITY: nit
 WHERE: Design D2 (data source paragraph, `agent_pools.go:631`); Design D5 (`agent_pools.go:775`)
 EVIDENCE: At d3c04fd82, `Type: "queue-depths"` is at `agent_pools.go:627` and `Type: "agent-jit-tokens"` at `:792` (`git show d3c04fd82:backend/internal/api/v2/handlers/agent_pools.go | grep -n`). The line numbers this revision added were copied from R-2 F-03's evidence, which cited them wrongly. The JSON:API type names are correct.
 PROPOSAL: Change the citations to `agent_pools.go:627` and `:792`.
+
+### R-4
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4 (pull Secret and run image data sources, "take an id, or a name with ... `organization` (run image)"); Design D1 (`stackweaver_run_image` `organization` row and the Import IDs paragraph); Acceptance Criteria AC-08; Test Plan (AC-08 row)
+EVIDENCE: The R-3 revision changed D1 so the run image's `organization` is "kept from configuration, prior state or the import ID; never taken from the `organization` relationship, which carries the organization's UUID (`run_images.go:82`)", and it added "its read cannot recover the organization name". D4 still lets the run image data source look up by id alone. A lookup by id has no configuration, prior state or import ID to keep the name from. At d3c04fd82 the only organization field in the run image document is `jsonapi.ToOne(r.OrganizationID.String(), "organizations")` (`run_images.go:82`), and `OrganizationRepository.GetByName` matches only `name = ?` (`core/repository/organization.go:62-69`), so the UUID cannot be turned into the route's name through the routes the document names. The AC-08 row requires "lookup by id and by name equals the resource's attributes". One implementer puts the UUID in `organization`, another leaves it null, and a third requires `organization` with `id`. The first two fail the row's equality check against the resource. The gap comes from the change the previous revision made to D1.
+PROPOSAL: State what the run image data source's `organization` holds on an id lookup: make `organization` Required for both lookup forms and look the id up under that organization's list, or leave it null on an id lookup. Then say which attributes the AC-08 row compares.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: nit
+WHERE: Design D1 (Import IDs paragraph, run image `<organization>/<run image id>`); Test Plan (AC-03 row, import step)
+EVIDENCE: The R-3 revision added the import ID `<organization>/<run image id>`, and the organization is never read back (D1 `organization` row). Nothing checks that the image belongs to the organization the ID names. With a mistyped organization, `ImportStateVerify` still passes on a correct import, but the next plan shows a ForceNew replacement of `organization`. Applying that replacement deletes the image, and `run_images.go:306-323` then clears it from every workspace, template, inventory source, project and organization that selected it. The plan shows the replacement before the user applies it.
+PROPOSAL: On import, list `GET /organizations/:name/run-images` for the named organization and fail the import with a message naming both values when the id is missing from that list.
