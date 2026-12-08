@@ -1,6 +1,7 @@
 ---
-status: planned
-status_description: "Planned; tasks written; implementation starts after the Ansible parity feature lands."
+status: in-progress
+status_description: "Implementing on feat/level-settings."
+branch: feat/level-settings
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
 covers:
