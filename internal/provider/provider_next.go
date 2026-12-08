@@ -176,6 +176,8 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewIdentityBindingDataSource,
 		NewPullSecretDataSource,
 		NewRunImageDataSource,
+		NewHostedCapacityDataSource,
+		NewEffectiveSettingsDataSource,
 	}
 }
 
@@ -248,5 +250,7 @@ func (p *frameworkProvider) EphemeralResources(ctx context.Context) []func() eph
 		NewOutputsEphemeralResource,
 		NewTeamTokenEphemeralResource,
 		NewAuditTrailTokenEphemeralResource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewAgentPoolJITTokenEphemeralResource,
 	}
 }

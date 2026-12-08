@@ -1,0 +1,287 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
+	eschema "github.com/hashicorp/terraform-plugin-framework/ephemeral/schema"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+)
+
+func jitTokenSchema(t *testing.T) eschema.Schema {
+	t.Helper()
+	var resp ephemeral.SchemaResponse
+	NewAgentPoolJITTokenEphemeralResource().Schema(context.Background(), ephemeral.SchemaRequest{}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	return resp.Schema
+}
+
+func TestAgentPoolJITTokenSchema(t *testing.T) {
+	s := jitTokenSchema(t)
+	pool := s.Attributes["agent_pool_id"]
+	if pool == nil || !pool.IsRequired() {
+		t.Error("agent_pool_id must be Required")
+	}
+	exp := s.Attributes["expires_in"]
+	if exp == nil || !exp.IsOptional() || exp.IsComputed() {
+		t.Error("expires_in must be Optional")
+	}
+	tok := s.Attributes["token"]
+	if tok == nil || !tok.IsComputed() || !tok.IsSensitive() {
+		t.Error("token must be Computed and Sensitive")
+	}
+	if a := s.Attributes["expires_at"]; a == nil || !a.IsComputed() {
+		t.Error("expires_at must be Computed")
+	}
+	var r ephemeral.MetadataResponse
+	NewAgentPoolJITTokenEphemeralResource().Metadata(context.Background(), ephemeral.MetadataRequest{ProviderTypeName: "stackweaver"}, &r)
+	if r.TypeName != "stackweaver_agent_pool_jit_token" {
+		t.Errorf("type name = %q", r.TypeName)
+	}
+}
+
+func TestAgentPoolJITTokenExpiresInBounds(t *testing.T) {
+	a, ok := jitTokenSchema(t).Attributes["expires_in"].(eschema.Int64Attribute)
+	if !ok {
+		t.Fatal("expires_in is not an int64 attribute")
+	}
+	check := func(v int64) bool {
+		for _, val := range a.Validators {
+			resp := &validator.Int64Response{}
+			val.ValidateInt64(context.Background(), validator.Int64Request{Path: path.Root("expires_in"), ConfigValue: types.Int64Value(v)}, resp)
+			if resp.Diagnostics.HasError() {
+				return false
+			}
+		}
+		return true
+	}
+	for v, want := range map[int64]bool{0: false, 1: true, 600: true, 3600: true, 3601: false, -5: false} {
+		if got := check(v); got != want {
+			t.Errorf("expires_in %d accepted = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// openJITToken opens the ephemeral resource against a capture server and returns the result.
+func openJITToken(t *testing.T, expiresIn *int64, status int, response string) (*seamRecorder, ephemeral.OpenResponse) {
+	t.Helper()
+	rec := &seamRecorder{status: status, response: response}
+	meta := newSeamClient(t, rec)
+	r := NewAgentPoolJITTokenEphemeralResource().(ephemeral.EphemeralResourceWithConfigure)
+	var cresp ephemeral.ConfigureResponse
+	r.Configure(context.Background(), ephemeral.ConfigureRequest{ProviderData: meta}, &cresp)
+	if cresp.Diagnostics.HasError() {
+		t.Fatal(cresp.Diagnostics)
+	}
+	s := jitTokenSchema(t)
+	ty := s.Type().TerraformType(context.Background())
+	exp := tftypes.NewValue(tftypes.Number, nil)
+	if expiresIn != nil {
+		exp = tftypes.NewValue(tftypes.Number, *expiresIn)
+	}
+	raw := tftypes.NewValue(ty, map[string]tftypes.Value{
+		"agent_pool_id": tftypes.NewValue(tftypes.String, "apool-1"),
+		"expires_in":    exp,
+		"token":         tftypes.NewValue(tftypes.String, nil),
+		"expires_at":    tftypes.NewValue(tftypes.String, nil),
+	})
+	resp := ephemeral.OpenResponse{Result: tfsdk.EphemeralResultData{Schema: s, Raw: tftypes.NewValue(ty, nil)}}
+	r.Open(context.Background(), ephemeral.OpenRequest{Config: tfsdk.Config{Schema: s, Raw: raw}}, &resp)
+	return rec, resp
+}
+
+const jitTokenResponse = `{"data":{"id":"key-1","type":"agent-jit-tokens","attributes":{"token":"sw-jit-secret","expires-at":"2026-12-09T10:10:00Z"}}}`
+
+func TestAgentPoolJITTokenOpen(t *testing.T) {
+	n := int64(600)
+	rec, resp := openJITToken(t, &n, http.StatusCreated, jitTokenResponse)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if len(rec.requests) != 1 || rec.requests[0] != "POST /api/v2/agent-pools/apool-1/jit-token" {
+		t.Fatalf("requests = %v", rec.requests)
+	}
+	if want := `{"data":{"attributes":{"expires-in":600},"type":"agent-jit-tokens"}}`; rec.bodies[0] != want {
+		t.Errorf("body = %s, want %s", rec.bodies[0], want)
+	}
+	var token, expiresAt types.String
+	resp.Diagnostics.Append(resp.Result.GetAttribute(context.Background(), path.Root("token"), &token)...)
+	resp.Diagnostics.Append(resp.Result.GetAttribute(context.Background(), path.Root("expires_at"), &expiresAt)...)
+	if token.ValueString() != "sw-jit-secret" || expiresAt.ValueString() != "2026-12-09T10:10:00Z" {
+		t.Errorf("result token %q expires_at %q", token.ValueString(), expiresAt.ValueString())
+	}
+
+	// Without expires_in the request carries no body, so the API's default lifetime applies.
+	rec, resp = openJITToken(t, nil, http.StatusCreated, jitTokenResponse)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if rec.bodies[0] != "" {
+		t.Errorf("a token without expires_in sent %s", rec.bodies[0])
+	}
+}
+
+func TestAgentPoolJITTokenOpenRefused(t *testing.T) {
+	n := int64(60)
+	_, resp := openJITToken(t, &n, http.StatusForbidden,
+		`{"errors":[{"status":"403","title":"Forbidden","detail":"a just-in-time token cannot mint another"}]}`)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("a refused mint returned no error")
+	}
+	if d := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(d, "a just-in-time token cannot mint another") {
+		t.Errorf("error %q lost the API sentence", d)
+	}
+}
+
+// --- acceptance tests ---
+
+// TestAccStackweaverAgentPoolJITToken_basic opens the token in a terraform_data provisioner,
+// starts a launcher with it, checks that a second registration with the same token is refused,
+// and that neither the ephemeral resource nor the token appears in state.
+func TestAccStackweaverAgentPoolJITToken_basic(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	// STACKWEAVER_ACC_LAUNCHER is the stackweaver-launcher binary, configured through its
+	// environment for the slot (driver and job images); the test adds the server, the token and
+	// the pool.
+	vals := testAccRequireEnv(t, "STACKWEAVER_ACC_LAUNCHER")
+	launcher := vals[0]
+	pool := testAccAgentPoolFixture(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	logFile := filepath.Join(dir, "launcher.log")
+	pidFile := filepath.Join(dir, "launcher.pid")
+	address := "https://" + strings.TrimSpace(os.Getenv("TFE_HOSTNAME"))
+
+	config := fmt.Sprintf(`
+ephemeral "stackweaver_agent_pool_jit_token" "test" {
+  agent_pool_id = %[1]q
+  expires_in    = 600
+}
+
+resource "terraform_data" "launch" {
+  provisioner "local-exec" {
+    command = <<-EOT
+      umask 077
+      printf '%%s' "$TOKEN" > %[2]q
+      STACKWEAVER_TOKEN="$TOKEN" STACKWEAVER_SERVER=%[3]q RUNNER_AGENT_POOL_ID=%[1]q nohup timeout 120 %[4]q --single > %[5]q 2>&1 &
+      echo $! > %[6]q
+    EOT
+    environment = {
+      TOKEN = ephemeral.stackweaver_agent_pool_jit_token.test.token
+    }
+  }
+}
+`, pool, tokenFile, address, launcher, logFile, pidFile)
+
+	// Stop only the launcher this test started, by the pid the provisioner recorded.
+	stopFirst := func() {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		var pid int
+		if _, err := fmt.Sscan(string(b), &pid); err != nil || pid <= 0 {
+			return
+		}
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Signal(os.Interrupt)
+		}
+	}
+	t.Cleanup(stopFirst)
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					token, err := os.ReadFile(tokenFile)
+					if err != nil || len(token) == 0 {
+						return fmt.Errorf("the provisioner wrote no token: %w", err)
+					}
+					if err := testAccWaitLauncherRegistered(t, pool); err != nil {
+						return err
+					}
+					// A second launcher with the same token is refused.
+					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+					defer cancel()
+					second := exec.CommandContext(ctx, launcher, "--single")
+					second.Env = append(os.Environ(), "STACKWEAVER_TOKEN="+string(token), "STACKWEAVER_SERVER="+address, "RUNNER_AGENT_POOL_ID="+pool)
+					var out bytes.Buffer
+					second.Stdout, second.Stderr = &out, &out
+					// A refused registration exits with an error; a launcher still running at the
+					// deadline registered.
+					runErr := second.Run()
+					if ctx.Err() != nil {
+						return fmt.Errorf("a second launcher kept running with the same token: %s", out.String())
+					}
+					if runErr == nil {
+						return fmt.Errorf("a second launcher exited cleanly with the same token: %s", out.String())
+					}
+					stopFirst()
+
+					// Neither the ephemeral resource nor the token is in state.
+					for name, rs := range s.RootModule().Resources {
+						if strings.Contains(name, "stackweaver_agent_pool_jit_token") {
+							return fmt.Errorf("state holds %s", name)
+						}
+						for _, v := range rs.Primary.Attributes {
+							if strings.Contains(v, string(token)) {
+								return fmt.Errorf("state of %s holds the token", name)
+							}
+						}
+					}
+					raw, err := json.Marshal(s)
+					if err != nil {
+						return err
+					}
+					if bytes.Contains(raw, token) {
+						return fmt.Errorf("the state document holds the token")
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// testAccWaitLauncherRegistered waits, bounded, until a launcher of pool appears in the
+// organization's runners.
+func testAccWaitLauncherRegistered(t *testing.T, pool string) error {
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		doc := testAccAPI(t, http.MethodGet, "/organizations/"+testAccOrganization()+"/runners", nil)
+		data, _ := doc["data"].([]any)
+		for _, d := range data {
+			m, _ := d.(map[string]any)
+			attrs, _ := m["attributes"].(map[string]any)
+			if attrs["agent-pool-id"] == pool {
+				return nil
+			}
+		}
+		time.Sleep(3 * time.Second)
+	}
+	return fmt.Errorf("no launcher of pool %s registered within 90 seconds", pool)
+}
