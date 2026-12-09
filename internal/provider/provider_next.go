@@ -224,6 +224,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewAnsibleNotificationAttachmentResource,
 		NewAnsibleScheduleResource,
 		NewAnsibleJobResource,
+		// Platform administration (stackweaver_* only, no tfe_ alias).
+		NewPlatformAdminResource,
 	}
 }
 
