@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/ansible-runner-settings; lands with Stackweaver #1112 and #1165."
+status_description: "Implementing on feat/ansible-runner-settings; acceptance passed on a slot 2026-12-09, docs task T16 open; lands with Stackweaver #1112 and #1165."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
@@ -275,29 +275,38 @@ schedules; the release notes say to keep the newer provider once applied.
 
 ## Acceptance Criteria
 
-- [ ] AC-01: A job template and an inventory source can set, change and clear `run_image_id` and
+- [x] AC-01: A job template and an inventory source can set, change and clear `run_image_id` and
       `identity_binding_id`; after clearing, the API reports both unset and a refresh plans no change.
-- [ ] AC-02: An inventory source's `sync_timeout` can be set, changed and removed, removal returning
+      Evidence: At `d198fa8` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, with a launcher and the VCS fixture) passed all 10 tests, none skipped. `TestAccStackweaverAnsibleJobTemplate_runSettings` and `TestAccStackweaverAnsibleInventorySource_runSettings` passed: set, change, clear with the API reading both ids null, then an empty plan.
+- [x] AC-02: An inventory source's `sync_timeout` can be set, changed and removed, removal returning
       it to 0; a value outside 0 to 86400 fails at plan.
-- [ ] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
+      Evidence: Same run: `TestAccStackweaverAnsibleInventorySource_syncTimeout` passed (600, 1200, removal reads 0, empty plan); the validator unit test `TestInventorySourceSyncTimeoutSchema` passes in `make test`.
+- [x] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
       that sets it fails at plan with the API's rule, and a static inventory without it applies
       with no `identity-binding-id` key in any request.
-- [ ] AC-04: A `registry` credential with a username and password applies and imports, and the
+      Evidence: Same run: `TestAccStackweaverAnsibleInventory_identityBinding` passed (VCS set, change and clear; static with the binding fails at plan; static without it applies).
+- [x] AC-04: A `registry` credential with a username and password applies and imports, and the
       documented type list matches the API's.
-- [ ] AC-05: A job template schedule can set, change and remove each of `extra_vars`, `limit`,
+      Evidence: Same run: `TestAccStackweaverAnsibleCredential_registry` passed (create, refresh with `has_password` true, import with `ImportStateVerify`).
+- [x] AC-05: A job template schedule can set, change and remove each of `extra_vars`, `limit`,
       `tags` and `skip_tags`, and removing the last one leaves the API's config empty; setting one
       on a schedule of another type fails at plan.
-- [ ] AC-06: State written by provider 0.4.1 with a `config` string upgrades to the typed attributes
+      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_launchValues` passed (all four set, each changed, all removed with the API config empty, a playbook schedule with `limit` refused at plan).
+- [x] AC-06: State written by provider 0.4.1 with a `config` string upgrades to the typed attributes
       with the same values, and a refresh plans no change once the configuration uses them.
-- [ ] AC-07: An `inventory_sync` schedule on an eligible VCS inventory applies, reads back
+      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_upgradeFromConfig` passed (provider 0.4.1 from the registry applies `config`, the in-process provider with typed attributes plans no change).
+- [x] AC-07: An `inventory_sync` schedule on an eligible VCS inventory applies, reads back
       `inventory_id`, and after a run exposes `last_work_item_id` or `last_run_error`; changing
       `inventory_id` replaces the schedule; an ineligible inventory fails apply with the API's
       sentence.
-- [ ] AC-08: A host or group write that meets the busy 409 succeeds on a later attempt without user
+      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_inventorySync` passed against the slot's launcher and `michielvha/stackweaver-tests` (`inventory_id` read back, `last_work_item_id` set after a run-now, a changed inventory plans a replacement, a static inventory fails with the API's sentence).
+- [x] AC-08: A host or group write that meets the busy 409 succeeds on a later attempt without user
       action, and any other 409 fails at once with its detail.
-- [ ] AC-09: An update that changes only some of a host's or group's attributes sends only those
+      Evidence: At `d198fa8` on 2026-12-09, `go test ./internal/stackweaver/ -run TestClient -count=1 -v` passed `TestClientRetriesBusyInventory`, `TestClientDoesNotRetryOtherConflicts`, `TestClientGivesUpAfterSixBusyAttempts` and `TestClientStopsRetryingWhenContextEnds`; no acceptance step, as the Test Plan states.
+- [x] AC-09: An update that changes only some of a host's or group's attributes sends only those
       attributes and succeeds when another writer changed an unsent attribute after the plan, leaving
       that writer's value on the server.
+      Evidence: Same acceptance run as AC-01: `TestAccStackweaverAnsibleHost_changedOnly` passed (a description-only update applies after the hostname changed through the API between plan and apply, the API keeps that hostname, and the post-apply plan shows it as drift while staying empty).
 - [ ] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
       above, the host and group spec files and registry pages state the busy retry and the
       changed-only update, and the README names the minimum Stackweaver version.
@@ -360,7 +369,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T15 `internal/provider/resource_stackweaver_ansible_host.go`, `internal/provider/resource_stackweaver_ansible_group.go` - changed-only updates and the D9 state rule; T14's unit tests pass (AC-09)
       Evidence: `go test ./internal/provider/ -run 'TestHost|TestGroup' -count=1` passes: a description-only plan sends only `description` for a host and a group, an unknown planned `variables` is not sent, a removed group parent is sent as `""`, and the state after an update keeps the planned `hostname` when the response carries another, takes `updated_at` and planned-unknown `variables` from the response; task rungs build, unit and lint exit 0 at this commit.
 - [ ] T16 `website/docs/r/ansible_job_template.html.markdown`, `website/docs/r/ansible_inventory_source.html.markdown`, `website/docs/r/ansible_inventory.html.markdown`, `website/docs/r/ansible_credential.html.markdown`, `website/docs/r/ansible_schedule.html.markdown`, `website/docs/r/ansible_host.html.markdown`, `website/docs/r/ansible_group.html.markdown`, the seven `spec/resources/stackweaver_ansible_*.md` files, `README.md` - every attribute of D1 to D7, the busy retry and changed-only updates on host and group, the upgrade note for `config`, and the minimum Stackweaver version carrying #1112 and #1165; the AC-10 `grep` checks pass (AC-10)
-- [ ] T17 acceptance run - every `TestAccStackweaverAnsible*` test above on a slot running the #1112 and #1165 API behind a TLS terminator, with the VCS fixture set; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01, AC-02, AC-03, AC-04, AC-05, AC-06, AC-07, AC-08, AC-09)
+- [x] T17 acceptance run - every `TestAccStackweaverAnsible*` test above on a slot running the #1112 and #1165 API behind a TLS terminator, with the VCS fixture set; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01, AC-02, AC-03, AC-04, AC-05, AC-06, AC-07, AC-08, AC-09)
+      Evidence: `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `d198fa8` against slot 11 (Stackweaver `f55ab24b2`, TLS terminator on localhost:9411, slot launchers, VCS fixture) on 2026-12-09: 10 passed, 0 failed, 0 skipped; recorded under AC-01 to AC-09. The first full run on 2026-12-09 failed five tests on test defects (missing provider organization block, Terraform's wrapped error text, a fixed name left by a failed destroy, a has-password check before refresh), fixed in `debbe2d`, `6831e73` and `d198fa8`; the API's create response reporting has-* flags false is Stackweaver #1287.
 
 ## Open Questions
 
