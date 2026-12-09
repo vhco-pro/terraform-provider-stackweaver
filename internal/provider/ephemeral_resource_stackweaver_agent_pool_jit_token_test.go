@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,7 +185,7 @@ resource "terraform_data" "launch" {
     command = <<-EOT
       umask 077
       printf '%%s' "$TOKEN" > %[2]q
-      STACKWEAVER_TOKEN="$TOKEN" STACKWEAVER_SERVER=%[3]q RUNNER_AGENT_POOL_ID=%[1]q nohup timeout 120 %[4]q --single > %[5]q 2>&1 &
+      STACKWEAVER_TOKEN="$TOKEN" STACKWEAVER_SERVER=%[3]q RUNNER_AGENT_POOL_ID=%[1]q RUNNER_HEALTH_ADDR=off nohup timeout 120 %[4]q --single > %[5]q 2>&1 &
       echo $! > %[6]q
     EOT
     environment = {
@@ -224,21 +225,42 @@ resource "terraform_data" "launch" {
 					if err := testAccWaitLauncherRegistered(t, pool); err != nil {
 						return err
 					}
-					// A second launcher with the same token is refused.
+					// A second launcher with the same token is refused: the API answers its
+					// registration with 401 "invalid or revoked API token", which the launcher logs
+					// while it retries. Both launchers run without a health server, so neither can
+					// fail on a port the other holds.
 					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
 					second := exec.CommandContext(ctx, launcher, "--single")
-					second.Env = append(os.Environ(), "STACKWEAVER_TOKEN="+string(token), "STACKWEAVER_SERVER="+address, "RUNNER_AGENT_POOL_ID="+pool)
-					var out bytes.Buffer
-					second.Stdout, second.Stderr = &out, &out
-					// A refused registration exits with an error; a launcher still running at the
-					// deadline registered.
-					runErr := second.Run()
-					if ctx.Err() != nil {
-						return fmt.Errorf("a second launcher kept running with the same token: %s", out.String())
+					second.Env = append(os.Environ(), "STACKWEAVER_TOKEN="+string(token), "STACKWEAVER_SERVER="+address, "RUNNER_AGENT_POOL_ID="+pool, "RUNNER_HEALTH_ADDR=off")
+					out := &syncBuffer{}
+					second.Stdout, second.Stderr = out, out
+					if err := second.Start(); err != nil {
+						return fmt.Errorf("starting a second launcher: %w", err)
 					}
-					if runErr == nil {
-						return fmt.Errorf("a second launcher exited cleanly with the same token: %s", out.String())
+					exited := make(chan error, 1)
+					go func() { exited <- second.Wait() }()
+					refused := false
+				wait:
+					for {
+						select {
+						case <-exited:
+							break wait
+						case <-ctx.Done():
+							break wait
+						case <-time.After(500 * time.Millisecond):
+							if strings.Contains(out.String(), "invalid or revoked API token") {
+								refused = true
+								break wait
+							}
+						}
+					}
+					cancel()
+					if !refused && strings.Contains(out.String(), "invalid or revoked API token") {
+						refused = true
+					}
+					if !refused {
+						return fmt.Errorf("a second launcher with the same token was not refused within 60 seconds: %s", out.String())
 					}
 					stopFirst()
 
@@ -284,4 +306,22 @@ func testAccWaitLauncherRegistered(t *testing.T, pool string) error {
 		time.Sleep(3 * time.Second)
 	}
 	return fmt.Errorf("no launcher of pool %s registered within 90 seconds", pool)
+}
+
+// syncBuffer is a bytes.Buffer safe for a process writing to it while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
