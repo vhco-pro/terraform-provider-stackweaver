@@ -60,6 +60,21 @@ tags. This creates exceptional behavior in Terraform with respect
 to `tags` and is not recommended. This value must be applied before it
 will be used.
 
+The following Stackweaver settings need Stackweaver 5.130.0 or later. Each is optional: leaving one out
+of the configuration keeps the value the project has on the server, so a configuration written for
+Terraform Enterprise never changes them. To make the project inherit from its organization again, set
+the reset value.
+
+* `tofu_version` - (Optional) The OpenTofu version the project's workspaces use when they set none. Reset value: `""`.
+* `run_timeout` - (Optional) The run timeout in seconds, from `0` to `86400`, that the project's workspaces and job templates inherit when they set none. Reset value: `0`.
+* `tofu_run_image_id` - (Optional) The ID of the run image the project's OpenTofu runs run in. Reset value: `""`.
+* `ansible_run_image_id` - (Optional) The ID of the run image the project's Ansible jobs run in. Reset value: `""`.
+* `identity_binding_id` - (Optional) The ID of the identity binding the project's runs and jobs use. Reset value: `""`.
+
+When Stackweaver refuses one of these settings while the project is created, the apply still creates
+the project and reports the refusal as a warning; the next plan shows the setting as an in-place
+update.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
