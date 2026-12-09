@@ -37,7 +37,7 @@ divergence is captured as a documented usage/migration note in its per-resource 
 |---|---|---|
 | `go-tfe (clean)` | 39 (5 with a documented value-level divergence note) | 22 (3 with a note) |
 | `go-tfe + wrapper` | **0** | **0** |
-| `native client` | 17 (the Stackweaver-native Ansible/AWX + runner surface) | 9 |
+| `native client` | 18 (the Stackweaver-native Ansible/AWX, runner and platform surface) | 15 |
 
 This verdict is provisional on each per-resource spec confirming its wire contract; the signal (0
 struct-shape divergences across 39 resources) is overwhelming, but each `spec/<name>.md` re-checks it.
@@ -102,7 +102,7 @@ backing API and are **not** in v0.1.
 |---|---|---|
 | `tfe_organization_members` | none | spec'd |
 | `tfe_organization_membership` | none | spec'd |
-| `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet) | spec'd |
+| `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet); Stackweaver adds the platform role `is_site_admin`, `platform_admin_declared` and `can_create_organizations` | spec'd |
 | `tfe_workspace` | none | spec'd |
 | `tfe_workspace_ids` | **YES** - `tag_names`/`exclude_tags` match on effective-tag **key** (any value) | spec'd |
 | `tfe_project` | none | spec'd |
@@ -176,7 +176,7 @@ Surfaced while writing the per-resource specs; worth an eyeball before `implemen
 ## Native surface (`origin: native`, `client: native-client`)
 
 Stackweaver-only resources with **no** TFE equivalent - mostly a full AWX-style Ansible subsystem plus
-runner/VCS observability. **Spec'd (17 resources + 9 data sources); 3 workflow resources DEFERRED (engine unused/unverified) → 14 native resources in build scope.** Unlike the forked resources
+runner/VCS observability and platform administration. **Spec'd (18 resources + 15 data sources); 3 workflow resources DEFERRED (engine unused/unverified) → 15 native resources in build scope.** Unlike the forked resources
 these are real codegen against a new `internal/stackweaver` client. Built after the forked v0.1 waves
 (they depend on the native client existing). See `plan/tasks.md` for the native waves.
 
@@ -196,7 +196,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (17)
+### Native resources (18)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -216,9 +216,10 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_schedule` | ansible | cron; 4 target types |
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
-| `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`) |
+| `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |
+| `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`); computed `placement` record, with `queue_reason` only inside it |
 
-### Native data sources (9)
+### Native data sources (15)
 
 | Data source | Notes |
 |---|---|
@@ -229,6 +230,12 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_collections` | pre-installed Galaxy collections (search is a backend stub) |
 | `stackweaver_ansible_adhoc_modules` | effective org ad-hoc allowlist |
 | `stackweaver_webhook_events` | VCS webhook delivery log |
+| `stackweaver_platform_admins` | every platform administrator with `declared`; needs a platform administrator token ([spec](./data-sources/stackweaver_platform_admins.md)) |
+| `stackweaver_platform_settings` | organization creation policy and the read-only deployment block; `mirror` null without a mirror, secrets only as `has_*` ([spec](./data-sources/stackweaver_platform_settings.md)) |
+| `stackweaver_vcs_connection` | one VCS connection by `vcs_provider` and `account_name` or by `installation_id` ([spec](./data-sources/stackweaver_vcs_connection.md)) |
+| `stackweaver_work_item` | one work item with output and placement ([spec](./data-sources/stackweaver_work_item.md)) |
+| `stackweaver_work_items` | newest `limit` work items, filtered by `kind` within that window ([spec](./data-sources/stackweaver_work_items.md)) |
+| `stackweaver_run_placement` | where a run's latest attempt was placed ([spec](./data-sources/stackweaver_run_placement.md)) |
 
 ### Native backing gaps (route to `/tfe-compat` before those parts ship)
 

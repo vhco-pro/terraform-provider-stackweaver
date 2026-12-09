@@ -47,6 +47,20 @@ The provider authenticates with a Stackweaver API token, supplied via the `token
 (the `TFE_*` variable names are retained for drop-in compatibility). Tokens can be generated from the
 Stackweaver UI.
 
+### Platform administrator token
+
+A few surfaces act on the whole installation. They need a user token, minted with the
+platform administrator checkbox, of a user who is a platform administrator:
+
+* `stackweaver_terraform_version` (alias `tfe_terraform_version`)
+* the `stackweaver_organizations` data source with `admin = true`
+* `stackweaver_platform_admin`
+* `stackweaver_platform_admins`
+
+Any other token, such as an organization token or a user token minted without the checkbox, is
+refused. For `stackweaver_platform_admin` and `stackweaver_platform_admins` the provider's error
+names the token you need. The checkbox is offered only when the token is minted in the Stackweaver UI.
+
 ## `tfe_*` aliases and migrating from terraform-provider-tfe
 
 Every Stackweaver-compatible resource is available under **both** its native `stackweaver_*` name and
