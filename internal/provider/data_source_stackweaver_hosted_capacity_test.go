@@ -158,7 +158,7 @@ data "stackweaver_hosted_capacity" "test" {
 		Steps: []tfresource.TestStep{
 			{
 				Config:      config,
-				ExpectError: regexp.MustCompile(`You are not a member of this organization`),
+				ExpectError: regexp.MustCompile(`(?i)you are not a member of this organization`),
 			},
 		},
 	})
