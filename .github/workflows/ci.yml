@@ -39,8 +39,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # Native client codecs (whole package) + our provider registration/alias tests.
-      # Upstream TestAcc* need a live stack + TFE_TOKEN (they build a client before the
-      # TF_ACC skip), so they run locally via dev_overrides, not in CI.
-      - run: go test ./internal/stackweaver/ -count=1
-      - run: go test ./internal/provider/ -run 'DualPrefix|KeptSurface|AnsibleImportOrganizationContext|AnsibleScheduleImportTarget' -count=1
+      # Native client codecs (whole package) + every provider unit test.
+      # TestAcc* need a live stack + TFE_TOKEN (they build a client before the TF_ACC skip) and
+      # TestConfigureEnvOrganization needs TFE_TOKEN, so those run locally with the acceptance tests.
+      - run: make test
