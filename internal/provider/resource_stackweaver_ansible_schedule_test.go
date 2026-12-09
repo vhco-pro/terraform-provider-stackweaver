@@ -52,8 +52,9 @@ func TestAnsibleScheduleImportTarget(t *testing.T) {
 
 // testAccScheduleJobTemplateConfig is a job template schedule with the given launch-value lines,
 // on a playbook and inventory created alongside it. The provider block carries the organization
-// the schedule resource takes from the provider configuration.
-func testAccScheduleJobTemplateConfig(org, connection, repository, launch string) string {
+// the schedule resource takes from the provider configuration. name is unique per test, so an
+// object a failed earlier run left behind does not collide.
+func testAccScheduleJobTemplateConfig(org, name, connection, repository, launch string) string {
 	return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
@@ -61,12 +62,12 @@ provider "stackweaver" {
 
 resource "stackweaver_project" "p" {
   organization = %[1]q
-  name         = "tf-acc-schedule-launch"
+  name         = %[5]q
 }
 
 resource "stackweaver_ansible_playbook" "pb" {
   project_id        = stackweaver_project.p.id
-  name              = "tf-acc-schedule-launch"
+  name              = %[5]q
   vcs_connection_id = %[2]q
   vcs_repository    = %[3]q
   playbook_path     = "ping.yml"
@@ -75,7 +76,7 @@ resource "stackweaver_ansible_playbook" "pb" {
 resource "stackweaver_ansible_inventory" "inv" {
   organization = %[1]q
   project_id   = stackweaver_project.p.id
-  name         = "tf-acc-schedule-launch"
+  name         = %[5]q
 }
 
 resource "stackweaver_ansible_job_template" "jt" {
@@ -83,16 +84,16 @@ resource "stackweaver_ansible_job_template" "jt" {
   project_id   = stackweaver_project.p.id
   playbook_id  = stackweaver_ansible_playbook.pb.id
   inventory_id = stackweaver_ansible_inventory.inv.id
-  name         = "tf-acc-schedule-launch"
+  name         = %[5]q
 }
 
 resource "stackweaver_ansible_schedule" "s" {
-  name            = "tf-acc-schedule-launch"
+  name            = %[5]q
   type            = "job_template"
   job_template_id = stackweaver_ansible_job_template.jt.id
   cron_expression = "0 3 * * *"
 %[4]s}
-`, org, connection, repository, launch)
+`, org, connection, repository, launch, name)
 }
 
 // testAccCheckScheduleConfig reads the schedule through the API and compares its config.
@@ -128,6 +129,7 @@ func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
 	testAccStackweaverPreCheck(t)
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	org := testAccOrganization()
+	name := testAccName("schedule-launch")
 	addr := "stackweaver_ansible_schedule.s"
 	all := `  extra_vars = { reboot = "false" }
   limit      = "web"
@@ -161,19 +163,19 @@ resource "stackweaver_ansible_schedule" "bad" {
 				ExpectError: regexp.MustCompile(`only\s+a\s+job_template\s+schedule`),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], all),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], all),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "false"}, "limit": "web", "tags": "deploy", "skip_tags": "slow",
 				}),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], changed),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], changed),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "true"}, "limit": "db", "tags": "patch", "skip_tags": "",
 				}),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], ""),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], ""),
 				Check:  testAccCheckScheduleConfig(addr, map[string]any{}),
 			},
 		},
@@ -190,6 +192,7 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
 	org := testAccOrganization()
+	name := testAccName("schedule-upgrade")
 
 	resource.Test(t, resource.TestCase{
 		Steps: []resource.TestStep{
@@ -197,13 +200,13 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
 				},
-				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1],
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
 					`  config = jsonencode({ limit = "web", extra_vars = { a = "1" } })
 `),
 			},
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], `  limit      = "web"
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  limit      = "web"
   extra_vars = { a = "1" }
 `),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
