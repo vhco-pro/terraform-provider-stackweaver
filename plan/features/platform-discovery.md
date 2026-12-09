@@ -305,6 +305,7 @@ None.
 | 2026-12-08 | R-4 | spec | `4344b8b` | claude-opus-5-5 | procedural | clean; acceptance requested |
 | 2026-12-09 | R-4 | spec | `4344b8b` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-5 | spec | `b993335` | claude-opus-5-5 | procedural | 0 blocking, 2 should-fix (deferred to implementation), 2 nits; renewed acceptance requested |
+| 2026-12-09 | R-5 | spec | `b993335` | n/a | n/a | accepted by owner |
 
 ### R-1
 
