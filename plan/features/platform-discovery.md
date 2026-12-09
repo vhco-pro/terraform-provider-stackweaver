@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/platform-discovery; acceptance passed for AC-01 to AC-03 and AC-05 on a slot 2026-12-09; the mirror run (AC-04), the run placement test (AC-06) and the docs task T12 remain."
+status_description: "Implementing on feat/platform-discovery; every task done and acceptance passed on a slot 2026-12-09; implementation review next."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -236,19 +236,22 @@ record above. `queue_reason` exists only inside `placement`; there is no top-lev
 - [x] AC-03: The current user data source reports `is_site_admin`, `platform_admin_declared` and
       `can_create_organizations` for an administrator and for an ordinary user.
       Evidence: Same run: `TestAccStackweaverCurrentUser_platformRole` passed, one test case per token (`80f537d`).
-- [ ] AC-04: The platform settings data source returns the organization creation policy and the
+- [x] AC-04: The platform settings data source returns the organization creation policy and the
       deployment block, `mirror` null without a mirror, and with a mirror holding a Galaxy token,
       CA certificates and a proxy with credentials, no secret value in state.
+      Evidence: Two runs at `0dc5770` on slot 11 (Stackweaver `f55ab24b2`), 2026-12-09. Without mirror variables, the full acceptance run passed `TestAccStackweaverPlatformSettingsDataSource_basic` (`mirror` null). With the API restarted with `STACKWEAVER_GALAXY_SERVERS`, its server token, `STACKWEAVER_JOB_CA_FILE` and `STACKWEAVER_JOB_HTTPS_PROXY=http://user:secret@proxy.example:3128`, `STACKWEAVER_ACC_MIRROR=1 go test ./internal/provider/ -run '^TestAccStackweaverPlatformSettingsDataSource_' -count=1 -v` passed both tests: `has_token` and `has_ca_certificates` true, and the state holds neither the Galaxy token, the PEM text nor `secret`. The API was restarted without the mirror variables afterwards.
 - [x] AC-05: The VCS connection data source finds a connection by provider and account name in any
       letter case and by installation id, and errors on no match and on several.
       Evidence: Same run as AC-01: `TestAccStackweaverVCSConnectionDataSource_basic` passed (found by provider and upper-cased account name, keeping the configured spelling, and by installation id); the unit cases pass in `make test`.
-- [ ] AC-06: The work item data sources and the run placement data source return a finished sync's
+- [x] AC-06: The work item data sources and the run placement data source return a finished sync's
       and a finished run's status and placement with nulls kept as null; the list reads at most the
       newest `limit` items, filters by `kind` within them and holds no duplicate; an Ansible job
       resource exposes its placement.
-- [ ] AC-07: Registry docs and `spec/` files describe every surface above, `spec/README.md` lists
+      Evidence: At `0dc5770` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on slot 11 with its launchers passed `TestAccStackweaverWorkItemDataSources_basic`, `TestAccStackweaverRunPlacementDataSource_basic` and `TestAccStackweaverAnsibleJob_placement`. The run placement test had timed out in the first run because its API-created run waited at planned (Stackweaver applies a workspace's auto-apply only to VCS-triggered runs); the run now asks for auto-apply itself (`0dc5770`).
+- [x] AC-07: Registry docs and `spec/` files describe every surface above, `spec/README.md` lists
       each new surface, and `website/docs/index.html.markdown` states which surfaces need a platform
       administrator token.
+      Evidence: At `0dc5770` on 2026-12-09, the written check: each of the nine surfaces of D1 to D3 has its `website/docs/` page and `spec/` file and appears in `spec/README.md`; `website/docs/index.html.markdown` has a "Platform administrator token" section naming `tfe_terraform_version`, `stackweaver_organizations`, `stackweaver_platform_admin` and `stackweaver_platform_admins`.
 
 ## Test Plan
 
@@ -293,7 +296,8 @@ neither the second user nor the declared administrator, so it reads `platform_ad
       Evidence: passing: `go test ./internal/provider/ -run 'TestPlatformCurrentUser|TestPlatformAnsibleJob' -count=1 -v` passed: a granted administrator, a declared administrator, an ordinary user and an `is-site-admin` null on the wire (kept null) map `is_site_admin` and `can_create_organizations` from the go-tfe user and `platform_admin_declared` from the native seam, with the account read exactly twice (go-tfe and the seam); the job schema passes ValidateImplementation, has a computed `placement` with all twelve members and no top-level `queue_reason`; a job read maps its placement with nulls kept and a `queue_cap` of 0 kept as 0. `gofmt -l` clean on the changed files, `go vet ./...`, `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) passed; the T5 and T6 tests still pass.
 - [x] T9 `website/docs/`, `website/docs/index.html.markdown`, the new `spec/` files, `spec/README.md`, `README.md` - every surface of D1 to D3 and the platform administrator token note; the AC-07 `grep` checks pass (AC-07)
       Evidence: failing: the AC-07 `grep` checks against HEAD found no page or spec file for any new surface, no new name in `spec/README.md` and no platform administrator token note in `website/docs/index.html.markdown`. Passing: a `grep` per name found `stackweaver_platform_admin` in `website/docs/r/` and `spec/resources/`, each of the six data sources in its `website/docs/d/` page and `spec/data-sources/` file, `is_site_admin`, `platform_admin_declared` and `can_create_organizations` in the current user page and `tfe_current_user` spec, `placement` in the Ansible job page and spec, `vcs_provider` in the VCS connection page and spec, every one of those names in `spec/README.md`, and `tfe_terraform_version`, `stackweaver_organizations`, `stackweaver_platform_admin`, `stackweaver_platform_admins` and "platform administrator checkbox" in `website/docs/index.html.markdown`. The `stackweaver_organizations` page now describes `admin = true` as the platform administration listing, matching the note. `make test`, `go vet ./...` and `golangci-lint run --new-from-rev=origin/main` (0 issues) passed.
-- [ ] T10 acceptance run - every acceptance test above on a slot behind a TLS terminator with the admin, ordinary, second-user, declared-administrator and VCS fixtures, a launcher for AC-06, and two runs for AC-04 (with and without the mirror variables); all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-06)
+- [x] T10 acceptance run - every acceptance test above on a slot behind a TLS terminator with the admin, ordinary, second-user, declared-administrator and VCS fixtures, a launcher for AC-06, and two runs for AC-04 (with and without the mirror variables); all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-06)
+      Evidence: At `0dc5770` against slot 11 (Stackweaver `f55ab24b2`, TLS terminator on localhost:9411, slot launchers, admin, ordinary, second-user, declared-administrator and VCS fixtures) on 2026-12-09: the full acceptance run passed 11 tests with only the mirror test skipped, and the mirror run against the API restarted with the mirror variables passed both platform settings tests; recorded under AC-01 to AC-06.
 
 - [x] T11 `internal/provider/resource_stackweaver_platform_admin_test.go` - `TestAccStackweaverPlatformAdmin_forbidden` runs with `STACKWEAVER_ACC_ORDINARY_TOKEN`, skipping with a message naming it when unset; the test compiles and skips without `TF_ACC` (AC-01; D-02)
       Evidence: failing: `TF_ACC=1 go test ./internal/provider/ -run 'TestAccStackweaverPlatformAdmin_forbidden$' -count=1 -v` with no fixtures skipped with "set TFE_HOSTNAME, TFE_TOKEN, STACKWEAVER_ACC_SECOND_USER_EMAIL", not naming STACKWEAVER_ACC_ORDINARY_TOKEN, because the test planned with TFE_TOKEN. Passing: the same command skipped with "set TFE_HOSTNAME, TFE_TOKEN, STACKWEAVER_ACC_ORDINARY_TOKEN, STACKWEAVER_ACC_SECOND_USER_EMAIL", and without TF_ACC the test compiled and skipped with "set TF_ACC"; the test now plans with the ordinary token. `gofmt -l`, `go vet ./...`, `make test`, `go test ./internal/provider/ -run TestPlatformAdmin -count=1` and `golangci-lint run --new-from-rev=origin/main` (0 issues) passed.
