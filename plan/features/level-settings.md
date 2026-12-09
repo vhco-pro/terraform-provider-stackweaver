@@ -301,10 +301,10 @@ None.
 
 ## Deferred
 
-- D-01: On a refused native PATCH after a project create, save the planned value for each configured native setting and a known value (read back, or null) for each unconfigured one, and unit-test an unconfigured setting; implementation follow-up. From: R-3 F-01, deferred at acceptance. Verdict: pending.
-- D-02: The AC-07 organization update test counts only PATCH requests (one native PATCH, no go-tfe PATCH), not the reads after update; implementation follow-up. From: R-3 F-02, deferred at acceptance. Verdict: pending.
-- D-03: Add a workspace case to AC-07: a refused native PATCH after a workspace create gives a warning, no taint and an in-place update on the next apply; implementation follow-up. From: R-3 F-03, deferred at acceptance. Verdict: pending.
-- D-04: A reset to `""` plans as an in-place update known after apply; the update takes `""` from the raw configuration when it builds the changed set; implementation follow-up. From: R-3 F-04, deferred at acceptance. Verdict: pending.
+- D-01: On a refused native PATCH after a project create, save the planned value for each configured native setting and a known value (read back, or null) for each unconfigured one, and unit-test an unconfigured setting; implementation follow-up. From: R-3 F-01, deferred at acceptance. Verdict: drop, the merged project create keeps each configured setting's planned value and reads back the unconfigured ones on a refused native PATCH, and TestProjectCreateNativeRefusedWarns checks both.
+- D-02: The AC-07 organization update test counts only PATCH requests (one native PATCH, no go-tfe PATCH), not the reads after update; implementation follow-up. From: R-3 F-02, deferred at acceptance. Verdict: drop, TestOrganizationNativeOnlyUpdateSendsNoGoTFEPatch counts PATCH requests only: no go-tfe PATCH and one native PATCH of run-timeout.
+- D-03: Add a workspace case to AC-07: a refused native PATCH after a workspace create gives a warning, no taint and an in-place update on the next apply; implementation follow-up. From: R-3 F-03, deferred at acceptance. Verdict: drop, TestWorkspaceCreateNativeRefusedWarns covers the workspace create refusal with a warning and no error.
+- D-04: A reset to `""` plans as an in-place update known after apply; the update takes `""` from the raw configuration when it builds the changed set; implementation follow-up. From: R-3 F-04, deferred at acceptance. Verdict: drop, TestOrganizationConfiguredEmptyPlansUpdate and TestWorkspaceConfiguredEmptyPlansUpdate plan a reset to "" as an in-place update and send "" from the raw configuration.
 
 ## Review Log
 
