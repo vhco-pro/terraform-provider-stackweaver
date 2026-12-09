@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/runner-resources; lands with Stackweaver #1261."
+status_description: "Implementing on feat/runner-resources; acceptance passed on a slot 2026-12-09, docs tasks T15 and T16 open; lands with Stackweaver #1261."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
@@ -332,37 +332,48 @@ unknown resource types in state, so the release notes say to remove them from st
 
 ## Acceptance Criteria
 
-- [ ] AC-01: An identity binding can be created on a pool, changed in place, imported and
+- [x] AC-01: An identity binding can be created on a pool, changed in place, imported and
       destroyed; removing the annotations of a binding whose mechanism needs none clears them;
       changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
-- [ ] AC-02: A pull Secret can be created with a registry credential, changed, imported and
+      Evidence: At `d890f6f` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, with slot launchers, `STACKWEAVER_ACC_LAUNCHER` and `STACKWEAVER_ACC_OTHER_ORG_TOKEN` set) passed all 16 tests, none skipped. `TestAccStackweaverIdentityBinding_basic` and `TestAccStackweaverIdentityBinding_clearAnnotations` passed.
+- [x] AC-02: A pull Secret can be created with a registry credential, changed, imported and
       destroyed, and a `reference` Secret applies without a credential.
-- [ ] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
+      Evidence: Same run: `TestAccStackweaverPullSecret_basic` passed.
+- [x] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
       a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces
       it; an empty `digest` fails at plan.
-- [ ] AC-04: An agent pool can set, change and import every native setting, and setting every reset
+      Evidence: Same run: `TestAccStackweaverRunImage_basic` passed.
+- [x] AC-04: An agent pool can set, change and import every native setting, and setting every reset
       value leaves the pool reading like a new one; a configuration
       that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose
       native settings the API refuses leaves an untainted pool and a warning, and the next apply
       sends only the native PATCH.
-- [ ] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
+      Evidence: Same run: `TestAccStackweaverAgentPool_nativeSettings` and `TestAccStackweaverAgentPool_createNativeRefused` passed.
+- [x] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
       key that may read the pool but not its queue depth it still returns the pool, with the queue
       depth null and a warning.
-- [ ] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
+      Evidence: Same run: `TestAccStackweaverAgentPoolDataSource_native` passed; the 403 queue-depth unit test passes in `make test`.
+- [x] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
       excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace
       moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at
       plan with the provider's sentence.
-- [ ] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
+      Evidence: Same run against the #1261 API: `TestAccStackweaverAgentPoolPolicy_relationships` and `TestAccStackweaverWorkspace_remoteClearsPool` passed.
+- [x] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
       a match in two pools, including when the two matches are on different pages, and
       `agent_pool_id` or `hosted` resolves the ambiguity, including a customer binding named like the
       hosted one.
-- [ ] AC-08: The pull Secret and run image data sources find an object by id and by name.
-- [ ] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
+      Evidence: Same run: `TestAccStackweaverIdentityBindingDataSource_lookup` passed; the two-pool, hosted-name and cross-page `httptest` cases pass in `make test`.
+- [x] AC-08: The pull Secret and run image data sources find an object by id and by name.
+      Evidence: Same run: `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic` passed.
+- [x] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
       and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
-- [ ] AC-10: The hosted capacity data source reads the organization's capacity for a member and
+      Evidence: Same run: `TestAccStackweaverAgentPoolJITToken_basic` passed with the launcher built from the slot's Stackweaver commit (registered once, a second registration refused, no token entry or value in `terraform show -json`).
+- [x] AC-10: The hosted capacity data source reads the organization's capacity for a member and
       surfaces the 403 for a non-member.
-- [ ] AC-11: The effective settings data source returns each setting's value and level for each of
+      Evidence: Same run: `TestAccStackweaverHostedCapacityDataSource_basic` passed. A token of another organization's owner is refused by the API's organization wall, whose sentence starts in lower case, before the handler; the test matches the sentence in any letter case and across Terraform's line wrapping (`c7dadcf`, `d890f6f`).
+- [x] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
+      Evidence: Same run: `TestAccStackweaverEffectiveSettingsDataSource_kinds` passed, restoring the organization's run timeout and identity binding afterwards.
 - [ ] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
       describes, registry docs describe every new and changed attribute, including the agent pool
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
@@ -429,7 +440,8 @@ recorded.
       Evidence: the same `go test` command passes all 9 unit tests: `expires_in` accepts 1, 600 and 3600 and refuses 0, -5 and 3601, `token` is Sensitive, an open sends `POST /api/v2/agent-pools/apool-1/jit-token` with `{"data":{"attributes":{"expires-in":600},"type":"agent-jit-tokens"}}` (no body without `expires_in`) and returns `token` and `expires_at`, and a 403 keeps its sentence; the hosted capacity data source maps every attribute with an empty `queue_reason` as null and carries "You are not a member of this organization" (403) and "the organization has no hosted capacity" (404) unchanged, the 404 sentence kept by a `Client.send` split out of `Client.do` in `internal/stackweaver/client.go` without changing `do`; the effective settings data source requests each of the four object paths and maps every returned setting to snake case with numbers in decimal and null as `""`, an inventory holding only `identity_binding_id`, and refuses an unknown `object`. The three surfaces are registered in `provider_next.go` as `stackweaver_*` only. `gofmt -l` lists none of the changed files, `go vet ./...`, `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass.
 - [ ] T15 `website/docs/r/`, `website/docs/d/`, `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown`, the `spec/` files Scope names, `spec/ephemeral-resources/stackweaver_agent_pool_jit_token.md`, `spec/README.md`, `README.md` - every surface and attribute, the #1261 wire contract on the relationship and workspace specs, and the minimum Stackweaver release carrying #1261; the AC-12 `grep` checks pass (AC-12)
 - [ ] T16 Stackweaver repository `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md` - the runner architecture table: hosted settings off the agent pool row, the hosted capacity row listing the data source and naming the follow-up resource and #1285; delivered as a docs-only Stackweaver commit; the AC-12 plan check passes (AC-12)
-- [ ] T17 acceptance run - every acceptance test above on a slot running the #1261 API behind a TLS terminator, with a launcher for AC-09; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-11)
+- [x] T17 acceptance run - every acceptance test above on a slot running the #1261 API behind a TLS terminator, with a launcher for AC-09; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-11)
+      Evidence: `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `d890f6f` against slot 11 (Stackweaver `f55ab24b2`, TLS terminator on localhost:9411, slot launchers, launcher binary for AC-09) on 2026-12-09: 16 passed, 0 failed, 0 skipped; recorded under AC-01 to AC-11. The first full run failed two tests on test defects (missing provider organization block, a step order that left a failed step before destroy) and skipped the hosted capacity test for want of an other-organization token; fixed in `5110f8b`, `c7dadcf` and `d890f6f`.
 
 ## Open Questions
 
