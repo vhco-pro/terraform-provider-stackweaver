@@ -128,7 +128,7 @@ func (p *frameworkProvider) Configure(ctx context.Context, req provider.Configur
 	configuredClient := ConfiguredClient{
 		Client:       providerClient.TfeClient,
 		Organization: data.Organization.ValueString(),
-		Stackweaver:  newNativeClient(data.Hostname.ValueString(), data.Token.ValueString()),
+		Stackweaver:  newNativeClient(data.Hostname.ValueString(), data.Token.ValueString(), data.SSLSkipVerify.ValueBool()),
 	}
 
 	res.DataSourceData = configuredClient
