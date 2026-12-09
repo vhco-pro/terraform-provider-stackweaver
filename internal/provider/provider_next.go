@@ -172,6 +172,12 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewAnsibleCollectionsDataSource,
 		NewAnsibleAdHocModulesDataSource,
 		NewWebhookEventsDataSource,
+		NewPlatformAdminsDataSource,
+		NewPlatformSettingsDataSource,
+		NewVCSConnectionDataSource,
+		NewWorkItemDataSource,
+		NewWorkItemsDataSource,
+		NewRunPlacementDataSource,
 	}
 }
 
