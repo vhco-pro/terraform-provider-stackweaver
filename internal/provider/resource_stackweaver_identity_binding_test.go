@@ -441,6 +441,12 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
+				// The invalid mechanism comes first: the destroy after the last step plans from
+				// that step's configuration.
+				Config:      testAccIdentityBindingConfig(poolB, "bogus", ""),
+				ExpectError: regexp.MustCompile(`(?s)mechanism.*aws-irsa`),
+			},
+			{
 				Config: testAccIdentityBindingConfig(poolA, "azure-workload-identity",
 					fmt.Sprintf(`annotations = { "azure.workload.identity/client-id" = %q }`, clientA)),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
@@ -475,10 +481,6 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionReplace)},
 				},
 				Check: tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolB),
-			},
-			{
-				Config:      testAccIdentityBindingConfig(poolB, "bogus", ""),
-				ExpectError: regexp.MustCompile(`(?s)mechanism.*aws-irsa`),
 			},
 		},
 	})

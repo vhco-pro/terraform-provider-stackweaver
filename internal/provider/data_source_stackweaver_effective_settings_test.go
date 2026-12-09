@@ -148,7 +148,15 @@ func TestAccStackweaverEffectiveSettingsDataSource_kinds(t *testing.T) {
 	const timeout = 1234
 	name := testAccName("eff")
 
-	setOrganization := func() {
+	// The objects are created with only the organization run timeout set; the organization
+	// identity binding is set afterwards, because the API refuses to save an object whose
+	// effective binding its pool does not offer, and reading effective settings saves nothing.
+	var recorded bool
+	recordOrganization := func() {
+		if recorded {
+			return
+		}
+		recorded = true
 		before := testAccAPI(t, http.MethodGet, "/organizations/"+org, nil)
 		priorTimeout := testAccAttribute(before, "run-timeout")
 		priorBinding, _ := testAccAttribute(before, "identity-binding-id").(string)
@@ -159,12 +167,25 @@ func TestAccStackweaverEffectiveSettingsDataSource_kinds(t *testing.T) {
 				},
 			}})
 		})
+	}
+	setTimeout := func() {
+		recordOrganization()
 		testAccAPI(t, http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
-			"type": "organizations", "attributes": map[string]any{"run-timeout": timeout, "identity-binding-id": binding},
+			"type": "organizations", "attributes": map[string]any{"run-timeout": timeout},
+		}})
+	}
+	setBinding := func() {
+		recordOrganization()
+		testAccAPI(t, http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
+			"type": "organizations", "attributes": map[string]any{"identity-binding-id": binding},
 		}})
 	}
 
 	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
 resource "stackweaver_project" "p" {
   organization = %[1]q
   name         = %[2]q
@@ -232,7 +253,7 @@ data "stackweaver_effective_settings" "inv" {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				PreConfig: setOrganization,
+				PreConfig: setTimeout,
 				Config:    config,
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.ws", "settings.run_timeout.value", want),
@@ -241,6 +262,12 @@ data "stackweaver_effective_settings" "inv" {
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.jt", "settings.run_timeout.level", "organization"),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.src", "settings.run_timeout.value", want),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.src", "settings.run_timeout.level", "organization"),
+				),
+			},
+			{
+				PreConfig: setBinding,
+				Config:    config,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.%", "1"),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.identity_binding_id.value", binding),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.identity_binding_id.level", "organization"),
