@@ -177,6 +177,14 @@ func (d *dataSourceStackweaverVCSConnection) Read(ctx context.Context, req datas
 		resp.Diagnostics.AddError("VCS connection not found", err.Error())
 		return
 	}
+	state := platformVCSConnectionState(data, organization, found)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// platformVCSConnectionState is the state of a found connection. A configured account_name keeps
+// the configuration's spelling, because the match ignores letter case and Terraform refuses a data
+// source that changes a value the configuration set; a lookup by installation id reports the API's.
+func platformVCSConnectionState(cfg modelStackweaverVCSConnection, organization string, found *stackweaver.PlatformVCSConnection) modelStackweaverVCSConnection {
 	state := modelStackweaverVCSConnection{
 		ID:             types.StringValue(found.ID),
 		Organization:   types.StringValue(organization),
@@ -185,5 +193,8 @@ func (d *dataSourceStackweaverVCSConnection) Read(ctx context.Context, req datas
 		AccountType:    types.StringValue(found.AccountType),
 		InstallationID: types.StringValue(found.InstallationID),
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	if !cfg.AccountName.IsNull() && !cfg.AccountName.IsUnknown() {
+		state.AccountName = cfg.AccountName
+	}
+	return state
 }

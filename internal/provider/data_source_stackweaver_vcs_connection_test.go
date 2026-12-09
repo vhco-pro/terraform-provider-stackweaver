@@ -149,3 +149,28 @@ data "stackweaver_vcs_connection" "by_installation" {
 		},
 	})
 }
+
+// TestPlatformVCSConnectionStateKeepsConfiguredName pins that a lookup by account name in another
+// letter case keeps the configured spelling: Terraform refuses a data source that changes a value
+// the configuration set.
+func TestPlatformVCSConnectionStateKeepsConfiguredName(t *testing.T) {
+	cfg := modelStackweaverVCSConnection{
+		VCSProvider: types.StringValue("github"), AccountName: types.StringValue("acme-corp"),
+		InstallationID: types.StringNull(),
+	}
+	got := platformVCSConnectionState(cfg, "org", &stackweaver.PlatformVCSConnection{
+		ID: "vc1", Provider: "github", AccountName: "Acme-Corp", AccountType: "organization", InstallationID: "42",
+	})
+	if got.AccountName.ValueString() != "acme-corp" {
+		t.Errorf("account_name = %v, want the configured acme-corp", got.AccountName)
+	}
+	if got.InstallationID.ValueString() != "42" || got.ID.ValueString() != "vc1" {
+		t.Errorf("computed values = %+v", got)
+	}
+	byID := platformVCSConnectionState(modelStackweaverVCSConnection{
+		VCSProvider: types.StringNull(), AccountName: types.StringNull(), InstallationID: types.StringValue("42"),
+	}, "org", &stackweaver.PlatformVCSConnection{ID: "vc1", Provider: "github", AccountName: "Acme-Corp", InstallationID: "42"})
+	if byID.AccountName.ValueString() != "Acme-Corp" {
+		t.Errorf("lookup by installation id: account_name = %v, want the API's Acme-Corp", byID.AccountName)
+	}
+}
