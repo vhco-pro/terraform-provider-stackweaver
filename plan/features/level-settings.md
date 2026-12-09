@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Implementing on feat/level-settings; every task done and acceptance passed on a slot 2026-12-09; implementation review next."
+status: complete
+status_description: "Complete on feat/level-settings: acceptance passed on a slot and every criterion met in implementation review R-4, 2026-12-09; waiting for the owner's merge."
 branch: feat/level-settings
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
