@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/platform-discovery; every task done and acceptance passed on a slot 2026-12-09; implementation review next."
+status_description: "Implementing on feat/platform-discovery; every task done, acceptance passed and every criterion met in implementation review R-7 on 2026-12-09; ready to ship."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -236,11 +236,12 @@ record above. `queue_reason` exists only inside `placement`; there is no top-lev
 - [x] AC-03: The current user data source reports `is_site_admin`, `platform_admin_declared` and
       `can_create_organizations` for an administrator and for an ordinary user.
       Evidence: Same run: `TestAccStackweaverCurrentUser_platformRole` passed, one test case per token (`80f537d`).
-- [ ] AC-04: The platform settings data source returns the organization creation policy and the
+- [x] AC-04: The platform settings data source returns the organization creation policy and the
       deployment block, `mirror` null without a mirror, and with a mirror holding a Galaxy token,
       CA certificates and a proxy with credentials, no secret value in state.
       Evidence: Two runs at `0dc5770` on slot 11 (Stackweaver `f55ab24b2`), 2026-12-09. Without mirror variables, the full acceptance run passed `TestAccStackweaverPlatformSettingsDataSource_basic` (`mirror` null). With the API restarted with `STACKWEAVER_GALAXY_SERVERS`, its server token, `STACKWEAVER_JOB_CA_FILE` and `STACKWEAVER_JOB_HTTPS_PROXY=http://user:secret@proxy.example:3128`, `STACKWEAVER_ACC_MIRROR=1 go test ./internal/provider/ -run '^TestAccStackweaverPlatformSettingsDataSource_' -count=1 -v` passed both tests: `has_token` and `has_ca_certificates` true, and the state holds neither the Galaxy token, the PEM text nor `secret`. The API was restarted without the mirror variables afterwards.
       Evidence: R-6 at `6507f5d`: not verified. The reviewer observed the basic run but not the mirror run, which needs the slot API restarted with the mirror variables.
+      Evidence: R-7 at `d88711d`: met. The reviewer ran the mirror check against the API restarted with the mirror variables and the basic test against the restored API.
 - [x] AC-05: The VCS connection data source finds a connection by provider and account name in any
       letter case and by installation id, and errors on no match and on several.
       Evidence: Same run as AC-01: `TestAccStackweaverVCSConnectionDataSource_basic` passed (found by provider and upper-cased account name, keeping the configured spelling, and by installation id); the unit cases pass in `make test`.
@@ -326,6 +327,7 @@ None.
 | 2026-12-09 | R-5 | spec | `b993335` | claude-opus-5-5 | procedural | 0 blocking, 2 should-fix (deferred to implementation), 2 nits; renewed acceptance requested |
 | 2026-12-09 | R-5 | spec | `b993335` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-6 | implementation | `6507f5d` | claude-opus-5-5 | procedural | 6 of 7 criteria met; AC-04 not verified (the reviewer could not restart the slot API for the mirror half); 1 nit |
+| 2026-12-09 | R-7 | implementation | `d88711d` | claude-opus-5-5 | procedural | re-check of AC-04 with the mirror run observed: 7 of 7 criteria met; 1 nit |
 
 ### R-1
 
@@ -571,3 +573,33 @@ SEVERITY: nit
 WHERE: Test Plan AC-04; internal/provider/data_source_stackweaver_platform_settings_test.go (TestAccStackweaverPlatformSettingsDataSource_mirror)
 EVIDENCE: The test hard-codes "secret" as the proxy credential to look for, and it never checks that the API reports a configured HTTPS proxy. Against an API started without STACKWEAVER_JOB_HTTPS_PROXY, the proxy half of the no-secret check passes without testing anything. The recorded run used the proxy variable (mirror.env), so the evidence holds. A misconfigured rerun would not show the gap.
 PROPOSAL: Also assert that deployment.mirror.https_proxy equals the configured proxy URL without its user information, for example derived from STACKWEAVER_JOB_HTTPS_PROXY, so the check fails when no proxy is configured.
+
+### R-7
+
+CRITERION: AC-01 With a platform administrator token, the resource grants a user the role, adopts an existing administrator, imports by email and revokes on destroy, and a configured email in another letter case plans no change; a declared administrator fails at plan; a token without the role fails at plan with the missing-token explanation; a managed user who becomes declared is kept with `declared = true` and destroy removes it from state with a warning.
+VERDICT: met
+EVIDENCE: At d88711dc2ccb1facfb78c839377a44f1096b7bf7, the only change since 6507f5d is the plan document, so the code is the same as at R-6. `make test` passed in both packages, including the platform admin unit tests: adopting an existing administrator, the declared user refused at plan and at create, the detail-less 404 mapped to the missing-token error, a now-declared user kept with declared = true and a warning, the 422 on delete removing the resource with a warning, a case-insensitive email keeping state, and import by email. Ran `/home/m/code/provider-acc/acc-env.sh go test ./internal/provider/ -run '^TestAccStackweaver(PlatformAdmin|PlatformAdminsDataSource|CurrentUser_platformRole|PlatformSettingsDataSource|VCSConnectionDataSource|WorkItemDataSources|RunPlacementDataSource|AnsibleJob_placement)' -count=1 -v` on slot 11 (Stackweaver f55ab24b2). TestAccStackweaverPlatformAdmin_basic, _declared and _forbidden passed. Limitation: becoming declared later and adopting an existing administrator are proven only by the httptest unit tests.
+CRITERION: AC-02 The platform admins data source lists every administrator with `declared`.
+VERDICT: met
+EVIDENCE: Same acceptance run on slot 11 at d88711d: TestAccStackweaverPlatformAdminsDataSource_basic passed. The `make test` unit tests also passed, including the listing over two pages and the missing-token error.
+CRITERION: AC-03 The current user data source reports `is_site_admin`, `platform_admin_declared` and `can_create_organizations` for an administrator and for an ordinary user.
+VERDICT: met
+EVIDENCE: Same acceptance run at d88711d: TestAccStackweaverCurrentUser_platformRole passed both subtests, admin and ordinary. The current user unit tests in `make test` passed.
+CRITERION: AC-04 The platform settings data source returns the organization creation policy and the deployment block, `mirror` null without a mirror, and with a mirror holding a Galaxy token, CA certificates and a proxy with credentials, no secret value in state.
+VERDICT: met
+EVIDENCE: Two runs on slot 11 (Stackweaver f55ab24b2) at d88711d. First run: `cd /home/m/code/tps-wt-g4 && /home/m/code/provider-acc/mirror-check.sh`, after I read the script. It reported "count in its environment: 3" for the restarted API, meaning STACKWEAVER_GALAXY_SERVERS, STACKWEAVER_JOB_CA_FILE and STACKWEAVER_JOB_HTTPS_PROXY (user:secret credentials) were all set. With STACKWEAVER_ACC_MIRROR=1, TestAccStackweaverPlatformSettingsDataSource_basic and TestAccStackweaverPlatformSettingsDataSource_mirror both passed. The mirror test asserts that deployment.mirror.has_ca_certificates and galaxy_servers.0.has_token are true, and that the state JSON contains neither the Galaxy token, a line of the PEM bundle nor "secret". The script then printed "API restored without mirror variables (mirror variables now: 0)". Second run: the acceptance run against the restored API passed TestAccStackweaverPlatformSettingsDataSource_basic, with organization_creation set, run_timeout_default matching GET /platform/settings, and no mirror. The mirror test skipped in that run, as expected. I compared the client's mirror fields in internal/stackweaver/platform.go with DeploymentMirror in the slot's platform_settings_deployment.go, and they match, including has-token and has-ca-certificates. The unit tests for a null and a present mirror passed in `make test`.
+CRITERION: AC-05 The VCS connection data source finds a connection by provider and account name in any letter case and by installation id, and errors on no match and on several.
+VERDICT: met
+EVIDENCE: Same acceptance run at d88711d: TestAccStackweaverVCSConnectionDataSource_basic passed. The `make test` unit cases passed: a case-insensitive match, the same account name on two providers resolved by vcs_provider, a match by installation id, no match, an ambiguous match listing both, and ValidateImplementation.
+CRITERION: AC-06 The work item data sources and the run placement data source return a finished sync's and a finished run's status and placement with nulls kept as null; the list reads at most the newest `limit` items, filters by `kind` within them and holds no duplicate; an Ansible job resource exposes its placement.
+VERDICT: met
+EVIDENCE: Same acceptance run at d88711d, with the slot launchers: TestAccStackweaverWorkItemDataSources_basic, TestAccStackweaverRunPlacementDataSource_basic and TestAccStackweaverAnsibleJob_placement passed. The `make test` unit tests passed: two pages at limit 150, a rare kind beyond the window with no extra request, 199 unique items at limit 200 with no third request, no output on the list, and null queue_cap, queue_in_flight, queue_position, identity_binding_id and timestamps kept null. Limitation: the nulls are proven by unit tests, not on the slot.
+CRITERION: AC-07 Registry docs and `spec/` files describe every surface above, `spec/README.md` lists each new surface, and `website/docs/index.html.markdown` states which surfaces need a platform administrator token.
+VERDICT: met
+EVIDENCE: Written check at d88711d. Each of stackweaver_platform_admin, _platform_admins, _platform_settings, _vcs_connection, _work_item, _work_items and _run_placement has its website/docs/r or d page and its spec/resources or spec/data-sources file, and grep finds each name once in spec/README.md. website/docs/d/current_user.html.markdown and spec/data-sources/tfe_current_user.md describe the new attributes. website/docs/r/ansible_job.html.markdown and spec/resources/stackweaver_ansible_job.md describe placement. website/docs/index.html.markdown has a "Platform administrator token" section naming tfe_terraform_version, stackweaver_organizations with admin = true, stackweaver_platform_admin and stackweaver_platform_admins.
+FINDING: F-01
+KIND: judgement
+SEVERITY: nit
+WHERE: Test Plan AC-04; internal/provider/data_source_stackweaver_platform_settings_test.go (TestAccStackweaverPlatformSettingsDataSource_mirror)
+EVIDENCE: This is R-6 F-01, still present because the code has not changed since 6507f5d. The test searches for the hard-coded string "secret" and never checks that the API reports a configured HTTPS proxy. If the API were started without STACKWEAVER_JOB_HTTPS_PROXY, the proxy half of the check would pass without testing anything. In this review the mirror-check.sh output showed all three mirror variables in the API's environment, so the observed run did exercise the proxy.
+PROPOSAL: Also assert that deployment.mirror.https_proxy equals the configured proxy URL without its user information, derived from STACKWEAVER_JOB_HTTPS_PROXY.
