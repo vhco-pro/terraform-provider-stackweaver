@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/platform-discovery (T5 onwards)."
+status_description: "Implementing on feat/platform-discovery; acceptance passed for AC-01 to AC-03 and AC-05 on a slot 2026-12-09; the mirror run (AC-04), the run placement test (AC-06) and the docs task T12 remain."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -225,19 +225,23 @@ record above. `queue_reason` exists only inside `placement`; there is no top-lev
 
 ## Acceptance Criteria
 
-- [ ] AC-01: With a platform administrator token, the resource grants a user the role, adopts an
+- [x] AC-01: With a platform administrator token, the resource grants a user the role, adopts an
       existing administrator, imports by email and revokes on destroy, and a configured email in
       another letter case plans no change; a declared administrator fails at plan; a token without
       the role fails at plan with the missing-token explanation; a managed user who becomes declared
       is kept with `declared = true` and destroy removes it from state with a warning.
-- [ ] AC-02: The platform admins data source lists every administrator with `declared`.
-- [ ] AC-03: The current user data source reports `is_site_admin`, `platform_admin_declared` and
+      Evidence: At `80f537d` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -skip '^TestAccStackweaverRunPlacementDataSource_basic$' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, with the admin, ordinary, second-user, declared-administrator and VCS fixtures and slot launchers) passed 10 tests; only the mirror test skipped (AC-04). `TestAccStackweaverPlatformAdmin_basic`, `TestAccStackweaverPlatformAdmin_declared` and `TestAccStackweaverPlatformAdmin_forbidden` passed. The first full run had found the case-only email change planning `declared` as unknown, fixed in `80f537d` with `UseStateForUnknown` and `TestPlatformAdminComputedAttributesKeepState`.
+- [x] AC-02: The platform admins data source lists every administrator with `declared`.
+      Evidence: Same run: `TestAccStackweaverPlatformAdminsDataSource_basic` passed.
+- [x] AC-03: The current user data source reports `is_site_admin`, `platform_admin_declared` and
       `can_create_organizations` for an administrator and for an ordinary user.
+      Evidence: Same run: `TestAccStackweaverCurrentUser_platformRole` passed, one test case per token (`80f537d`).
 - [ ] AC-04: The platform settings data source returns the organization creation policy and the
       deployment block, `mirror` null without a mirror, and with a mirror holding a Galaxy token,
       CA certificates and a proxy with credentials, no secret value in state.
-- [ ] AC-05: The VCS connection data source finds a connection by provider and account name in any
+- [x] AC-05: The VCS connection data source finds a connection by provider and account name in any
       letter case and by installation id, and errors on no match and on several.
+      Evidence: Same run as AC-01: `TestAccStackweaverVCSConnectionDataSource_basic` passed (found by provider and upper-cased account name, keeping the configured spelling, and by installation id); the unit cases pass in `make test`.
 - [ ] AC-06: The work item data sources and the run placement data source return a finished sync's
       and a finished run's status and placement with nulls kept as null; the list reads at most the
       newest `limit` items, filters by `kind` within them and holds no duplicate; an Ansible job
