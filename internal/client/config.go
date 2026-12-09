@@ -174,20 +174,17 @@ func credentialsSource(credentials CredentialsMap) auth.CredentialsSource {
 	return creds
 }
 
-// configure accepts the provider-level configuration values and creates a
-// clientConfiguration using fallback values from the environment or CLI configuration.
-// ResolvedHostToken returns the hostname and token the provider will actually
-// use for the given tfeHost/token arguments, applying the same environment
-// variable / credentials-file / default-host fallbacks as GetClient. It lets the
-// native Stackweaver client be configured with identical resolution (so it works
-// whenever the go-tfe client does - provider block, TFE_HOSTNAME/TFE_TOKEN, or a
-// terraform-login credentials file).
-func ResolvedHostToken(tfeHost, token string, insecure bool) (string, string, error) {
+// ResolvedNativeConfig returns the hostname, token and HTTP client the provider will actually
+// use for the given tfeHost/token/insecure arguments, applying the same environment variable,
+// credentials-file and default-host fallbacks as GetClient. The HTTP client carries the same TLS
+// settings, so ssl_skip_verify and TFE_SSL_SKIP_VERIFY apply to it. It lets the native Stackweaver
+// client be configured with identical resolution, so it works whenever the go-tfe client does.
+func ResolvedNativeConfig(tfeHost, token string, insecure bool) (string, string, *http.Client, error) {
 	config, err := configure(tfeHost, token, insecure)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
-	return config.TFEHost.String(), config.Token, nil
+	return config.TFEHost.String(), config.Token, config.HTTPClient, nil
 }
 
 func configure(tfeHost, token string, insecure bool) (*ClientConfiguration, error) {
