@@ -1,0 +1,83 @@
+<!-- Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0 -->
+---
+name: stackweaver_platform_admin
+tfe_alias: n/a
+kind: resource
+family: platform
+origin: native
+backing_api: implemented
+client_approach: native-client
+status: implemented
+upstream_file: n/a (native - no terraform-provider-tfe equivalent)
+go_tfe_type: n/a
+compat_doc: n/a (native surface; source of record is this spec and plan/features/platform-discovery.md)
+---
+# stackweaver_platform_admin
+
+**Native resource - no TFE equivalent.** Grants a user the platform administrator role by email and
+revokes it on destroy. The platform administrator sits above the organization and manages the whole
+installation. An administrator the deployment declares (`STACKWEAVER_PLATFORM_ADMINS`, or the
+bootstrap administrator) cannot be managed. Registered only as `stackweaver_platform_admin`.
+
+## Client approach
+
+`native-client`. `PlatformService` in `internal/stackweaver/platform.go`: `LookupAdminUser`,
+`GrantAdmin`, `RevokeAdmin`. Admin routes go through `Client.platformAdminDo`, which keeps a 404's
+detail: a 404 without detail is the API's refusal of a caller without the role and becomes
+`ErrPlatformAdminTokenRequired`; a 404 with detail is an administrator's answer and is reported as
+the API's error.
+
+## Schema
+
+| Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
+|-----------|------|------------------|----------|---------|-----------|-------|
+| `email` | string | Required | yes | - | no | one full address, validated at plan; a plan modifier keeps the prior value when the configured one matches it case-insensitively, so letter case never plans a replacement |
+| `id` | string | Computed | - | - | no | the user's id |
+| `user_id` | string | Computed | - | - | no | the user's id |
+| `declared` | bool | Computed | - | - | no | true only when the deployment started declaring a managed user |
+
+## Wire contract
+
+- **Lookup:** `GET /admin/users?q=<email>` (case-insensitive match; one full address or 400).
+- **Plan:** when `email` is known, `ModifyPlan` looks the user up on create: a declared user and an
+  unknown user are plan errors; a token without the role fails at plan with the missing-token error.
+  When `email` is unknown at plan time, create performs the same checks.
+- **Create:** lookup, refuse a declared user, then `POST /admin/users/:id/actions/grant_admin`; 400
+  "User is already an administrator." counts as success.
+- **Read:** lookup; a vanished user or a former administrator is removed from state; a managed user
+  who became declared stays with `declared = true` and a warning. Read keeps the configured `email`.
+- **Delete:** `POST /admin/users/:id/actions/revoke_admin`; 400 "User is not an administrator." counts
+  as success; 422 for a declared administrator removes the resource from state with a warning.
+- **Import:** by email.
+- **JSON:API type:** `users`, attributes `email`, `username`, `is-admin`, `platform-admin-declared`.
+- **Token:** a user token minted with the platform administrator checkbox. Every other caller gets a
+  bare 404 "Not Found" with no detail on every admin route.
+
+## Acceptance criteria (these ARE the test)
+
+1. With a platform administrator token, apply grants the second user the role, read through the API.
+2. Re-plan with the email upper-cased shows no change.
+3. Import by email round-trips.
+4. Destroy revokes the role, read through the API.
+5. A declared administrator's email fails at plan with an error saying the deployment declares them.
+6. A token of a user who is not a platform administrator fails at plan with the missing-token error.
+7. Unit tests: create on an existing administrator succeeds; delete on a non-administrator succeeds;
+   a declared user fails at plan and, with an email unknown at plan time, at create; a detail-less 404
+   maps to the missing-token error; a 422 on delete removes with a warning; a now-declared user is kept
+   with `declared = true`.
+
+## Runtime criterion
+
+The granted user can act as a platform administrator; destroy takes the role away
+(`TestAccStackweaverPlatformAdmin_basic` reads `is-admin` through the API after apply and destroy).
+
+## Docs + example
+
+- Provider docs page: `website/docs/r/platform_admin.html.markdown`.
+- Example: a `stackweaver_platform_admin` with `email`, under a provider configured with a platform
+  administrator token.
+
+## Divergences from upstream / TFE
+
+Native resource - no TFE equivalent. Minting the platform administrator token is interactive only and
+out of scope.

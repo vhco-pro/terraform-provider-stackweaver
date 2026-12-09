@@ -31,8 +31,9 @@ Optional, default false).
 
 - **Read:** `Organizations.List` → `GET /api/v2/organizations`. A user token lists every organization
   the user belongs to; an organization-scoped token lists only its own organization.
-- `admin = true` calls TFE's site-admin listing (`GET /api/v2/admin/organizations`), which Stackweaver
-  does not have.
+- `admin = true` calls TFE's site-admin listing (`GET /api/v2/admin/organizations`), which lists every
+  organization on the installation. Stackweaver serves it to a user token minted with the platform
+  administrator checkbox; any other caller gets 404.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -47,10 +48,11 @@ CRUD-only (read-only data source).
 
 ## Docs + example
 
-- `docs/data-sources/organizations.md` (states that `admin` is unsupported); example
+- `docs/data-sources/organizations.md` (states that `admin = true` needs a platform administrator token); example
   `examples/data-sources/stackweaver_organizations/data-source.tf`.
 
 ## Divergences from upstream / TFE
 
-`admin = true` is unsupported: there is no site-admin organization listing. The provider docs say so;
-the non-admin listing already returns every organization the caller can see.
+`admin = true` lists every organization on the installation and needs a user token minted with the
+platform administrator checkbox; without it the API answers 404. The non-admin listing returns every
+organization the caller can see.

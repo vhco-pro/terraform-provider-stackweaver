@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -58,6 +59,21 @@ type modelStackweaverAnsibleJob struct {
 	HostsChanged      types.Int64  `tfsdk:"hosts_changed"`
 	HostsFailed       types.Int64  `tfsdk:"hosts_failed"`
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
+	Placement         types.Object `tfsdk:"placement"`
+}
+
+// platformPlacementResourceAttributes returns the computed resource attributes of the placement
+// record, the same members as the data sources' placement.
+func platformPlacementResourceAttributes() map[string]schema.Attribute {
+	attrs := map[string]schema.Attribute{}
+	for name, typ := range platformPlacementAttrTypes() {
+		if typ == types.Int64Type {
+			attrs[name] = schema.Int64Attribute{Computed: true, Description: platformPlacementDescriptions[name]}
+		} else {
+			attrs[name] = schema.StringAttribute{Computed: true, Description: platformPlacementDescriptions[name]}
+		}
+	}
+	return attrs
 }
 
 func (r *resourceStackweaverAnsibleJob) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -137,6 +153,11 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Description: "Number of unreachable hosts.",
 				Computed:    true,
 			},
+			"placement": schema.SingleNestedAttribute{
+				Description: "Where the job was placed: the driver, image and node, and the hosted pool's queue state while it waits.",
+				Computed:    true,
+				Attributes:  platformPlacementResourceAttributes(),
+			},
 		},
 	}
 }
@@ -183,7 +204,9 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 		}
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromJob(job, plan))...)
+	m, diags := r.stateFromJob(job, plan)
+	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }
 
 func (r *resourceStackweaverAnsibleJob) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -215,7 +238,9 @@ func (r *resourceStackweaverAnsibleJob) Read(ctx context.Context, req resource.R
 
 	// A recorded terminal job is treated as stable (trigger semantics): the
 	// launch is never re-run on a refresh.
-	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromJob(job, state))...)
+	m, diags := r.stateFromJob(job, state)
+	resp.Diagnostics.Append(diags...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }
 
 // Update is a no-op for the trigger. The only non-ForceNew attribute is
@@ -268,7 +293,8 @@ func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc
 // stateFromJob maps a launched job into resource state, echoing the configured
 // job_template_id/extra_vars/wait_for_completion from prior (they are ForceNew /
 // provider-side and not reconciled).
-func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob, prior modelStackweaverAnsibleJob) modelStackweaverAnsibleJob {
+func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob, prior modelStackweaverAnsibleJob) (modelStackweaverAnsibleJob, diag.Diagnostics) {
+	placement, diags := platformPlacementObject(job.Placement)
 	m := modelStackweaverAnsibleJob{
 		ID:                types.StringValue(job.ID),
 		JobTemplateID:     prior.JobTemplateID,
@@ -281,6 +307,7 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsChanged:      types.Int64Value(int64(job.HostsChanged)),
 		HostsFailed:       types.Int64Value(int64(job.HostsFailed)),
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
+		Placement:         placement,
 	}
 	// job_template_id is echoed from prior when known; the job read also carries
 	// it via the template relationship (use it when prior is unset, e.g. import).
@@ -296,5 +323,5 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 	if m.WaitForCompletion.IsNull() || m.WaitForCompletion.IsUnknown() {
 		m.WaitForCompletion = types.BoolValue(true)
 	}
-	return m
+	return m, diags
 }

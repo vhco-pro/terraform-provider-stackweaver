@@ -1,0 +1,301 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// Native resource - no terraform-provider-tfe equivalent. Grants and revokes the platform
+// administrator role by email through the admin users API. Registered only under
+// "stackweaver_platform_admin" (no tfe_ alias).
+var (
+	_ resource.Resource                = &resourceStackweaverPlatformAdmin{}
+	_ resource.ResourceWithConfigure   = &resourceStackweaverPlatformAdmin{}
+	_ resource.ResourceWithImportState = &resourceStackweaverPlatformAdmin{}
+	_ resource.ResourceWithModifyPlan  = &resourceStackweaverPlatformAdmin{}
+	_ planmodifier.String              = platformEmailCaseModifier{}
+	_ validator.String                 = platformEmailValidator{}
+)
+
+// NewPlatformAdminResource is the factory registered in frameworkResources.
+func NewPlatformAdminResource() resource.Resource {
+	return &resourceStackweaverPlatformAdmin{}
+}
+
+type resourceStackweaverPlatformAdmin struct {
+	config ConfiguredClient
+}
+
+type modelStackweaverPlatformAdmin struct {
+	ID       types.String `tfsdk:"id"`
+	Email    types.String `tfsdk:"email"`
+	UserID   types.String `tfsdk:"user_id"`
+	Declared types.Bool   `tfsdk:"declared"`
+}
+
+// platformEmailCaseModifier keeps the prior state value of email when the configured value matches
+// it case-insensitively. The API matches email that way, so letter case never plans a replacement,
+// which with create_before_destroy would grant (already an administrator) and then revoke.
+type platformEmailCaseModifier struct{}
+
+func (platformEmailCaseModifier) Description(context.Context) string {
+	return "Keeps the prior email when the configured email differs only in letter case."
+}
+
+func (m platformEmailCaseModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (platformEmailCaseModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || req.StateValue.IsUnknown() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() {
+		return
+	}
+	if strings.EqualFold(req.PlanValue.ValueString(), req.StateValue.ValueString()) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+// platformEmailValidator accepts one full email address and nothing else, as the admin users
+// lookup does.
+type platformEmailValidator struct{}
+
+func (platformEmailValidator) Description(context.Context) string {
+	return "must be one full email address"
+}
+
+func (v platformEmailValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (platformEmailValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if !platformIsFullEmail(req.ConfigValue.ValueString()) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid email",
+			fmt.Sprintf("%q is not one full email address; the platform administrator lookup accepts only that.", req.ConfigValue.ValueString()))
+	}
+}
+
+// platformIsFullEmail reports whether s is one complete email address and nothing else.
+func platformIsFullEmail(s string) bool {
+	addr, err := mail.ParseAddress(s)
+	return err == nil && addr.Name == "" && strings.EqualFold(addr.Address, s)
+}
+
+func (r *resourceStackweaverPlatformAdmin) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	client, ok := req.ProviderData.(ConfiguredClient)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected resource Configure type",
+			fmt.Sprintf("Expected provider.ConfiguredClient, got %T. This is a bug in the provider, so please report it on GitHub.", req.ProviderData),
+		)
+		return
+	}
+	r.config = client
+}
+
+func (r *resourceStackweaverPlatformAdmin) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_platform_admin"
+}
+
+func (r *resourceStackweaverPlatformAdmin) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Grants a user the platform administrator role, and revokes it on destroy. Needs a user token minted with the platform administrator checkbox. An administrator the deployment declares cannot be managed.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Description:   "The user's identifier.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"email": schema.StringAttribute{
+				Description: "Email address of the user, who must have signed in once. Compared without regard to letter case. A different address forces replacement.",
+				Required:    true,
+				Validators:  []validator.String{platformEmailValidator{}},
+				PlanModifiers: []planmodifier.String{
+					platformEmailCaseModifier{},
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"user_id": schema.StringAttribute{
+				Description:   "The user's identifier.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"declared": schema.BoolAttribute{
+				Description:   "Whether the deployment declares the user a platform administrator. True only when the deployment started declaring a managed user, which then keeps the role when this resource is destroyed.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+		},
+	}
+}
+
+// platformAdminEligible looks up the user with email and refuses an unknown user and one the
+// deployment declares. The missing-token error comes through from the lookup.
+func platformAdminEligible(ctx context.Context, svc *stackweaver.PlatformService, email string) (*stackweaver.PlatformAdminUser, string, string) {
+	u, err := svc.LookupAdminUser(ctx, email)
+	switch {
+	case errors.Is(err, stackweaver.ErrPlatformAdminTokenRequired):
+		return nil, "Platform administrator token required", err.Error()
+	case err != nil:
+		return nil, "Error looking up the user", err.Error()
+	case u == nil:
+		return nil, "User not found", fmt.Sprintf("No user has the email %s. The user must sign in to Stackweaver once before the role can be granted.", email)
+	case u.Declared:
+		return nil, "Platform administrator declared by the deployment",
+			fmt.Sprintf("The deployment declares %s a platform administrator, so this resource cannot manage them. Remove the resource, or remove the user from the deployment's declared administrators.", email)
+	}
+	return u, "", ""
+}
+
+// ModifyPlan checks a new administrator at plan time when its email is known: an unknown user, a
+// declared one and a token without the role fail the plan. With an email unknown at plan time the
+// check is skipped and Create performs it.
+func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || r.config.Stackweaver == nil {
+		return
+	}
+	var email types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
+	if resp.Diagnostics.HasError() || email.IsNull() || email.IsUnknown() {
+		return
+	}
+	if _, summary, detail := platformAdminEligible(ctx, stackweaver.NewPlatformService(r.config.Stackweaver), email.ValueString()); summary != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
+	}
+}
+
+func (r *resourceStackweaverPlatformAdmin) service() (*stackweaver.PlatformService, error) {
+	if r.config.Stackweaver == nil {
+		return nil, errors.New("the provider must be configured with a hostname and token to manage stackweaver_platform_admin")
+	}
+	return stackweaver.NewPlatformService(r.config.Stackweaver), nil
+}
+
+func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan modelStackweaverPlatformAdmin
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	svc, err := r.service()
+	if err != nil {
+		resp.Diagnostics.AddError("Provider not configured", err.Error())
+		return
+	}
+
+	email := plan.Email.ValueString()
+	u, summary, detail := platformAdminEligible(ctx, svc, email)
+	if summary != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
+		return
+	}
+	tflog.Debug(ctx, fmt.Sprintf("Granting the platform administrator role to user %s", u.ID))
+	if err := svc.GrantAdmin(ctx, u.ID); err != nil {
+		resp.Diagnostics.AddError("Error granting the platform administrator role", err.Error())
+		return
+	}
+
+	plan.ID = types.StringValue(u.ID)
+	plan.UserID = types.StringValue(u.ID)
+	plan.Declared = types.BoolValue(false)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// Read keeps the configured email and never writes the API's spelling back. A user who no longer
+// exists or is no longer an administrator is removed; a managed user who has since become declared
+// stays, with declared = true and a warning.
+func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state modelStackweaverPlatformAdmin
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	svc, err := r.service()
+	if err != nil {
+		resp.Diagnostics.AddError("Provider not configured", err.Error())
+		return
+	}
+
+	email := state.Email.ValueString()
+	u, err := svc.LookupAdminUser(ctx, email)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading the platform administrator", err.Error())
+		return
+	}
+	if u == nil || !u.IsAdmin {
+		tflog.Debug(ctx, fmt.Sprintf("%s is no longer a platform administrator", email))
+		resp.State.RemoveResource(ctx)
+		return
+	}
+
+	state.ID = types.StringValue(u.ID)
+	state.UserID = types.StringValue(u.ID)
+	state.Declared = types.BoolValue(u.Declared)
+	if u.Declared {
+		resp.Diagnostics.AddWarning("Platform administrator declared by the deployment",
+			fmt.Sprintf("The deployment now declares %s a platform administrator and manages the role. Destroying this resource removes it from state and leaves the role in place.", email))
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// Update only carries the state forward: email is the one argument, and a different address
+// replaces the resource.
+func (r *resourceStackweaverPlatformAdmin) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var state modelStackweaverPlatformAdmin
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// Delete revokes the role. A user who is not an administrator counts as success; an administrator
+// the deployment declares is removed from state with a warning, as the role stays.
+func (r *resourceStackweaverPlatformAdmin) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state modelStackweaverPlatformAdmin
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	svc, err := r.service()
+	if err != nil {
+		resp.Diagnostics.AddError("Provider not configured", err.Error())
+		return
+	}
+
+	err = svc.RevokeAdmin(ctx, state.UserID.ValueString())
+	switch {
+	case errors.Is(err, stackweaver.ErrPlatformAdminDeclared):
+		resp.Diagnostics.AddWarning("Platform administrator role kept",
+			fmt.Sprintf("%s stays a platform administrator because the deployment declares the role. The resource was removed from state.", state.Email.ValueString()))
+	case err != nil:
+		resp.Diagnostics.AddError("Error revoking the platform administrator role", err.Error())
+	}
+}
+
+// ImportState imports by email.
+func (r *resourceStackweaverPlatformAdmin) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root("email"), req, resp)
+}

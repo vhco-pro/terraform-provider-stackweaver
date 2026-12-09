@@ -62,6 +62,14 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+The platform administration and discovery surfaces work with Stackweaver 5.137.1 and later:
+`stackweaver_platform_admin`, `stackweaver_platform_admins`, `stackweaver_platform_settings`,
+`stackweaver_vcs_connection`, `stackweaver_work_item`, `stackweaver_work_items`,
+`stackweaver_run_placement`, the `is_site_admin`, `platform_admin_declared` and
+`can_create_organizations` attributes of `stackweaver_current_user`, and the `placement` attribute
+of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
+need a user token minted with the platform administrator checkbox.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

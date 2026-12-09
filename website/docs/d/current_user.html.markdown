@@ -30,6 +30,19 @@ resource "stackweaver_organization_membership" "owner" {
 }
 ```
 
+A configuration can also check the caller's platform role before it manages platform administrators:
+
+```hcl
+data "stackweaver_current_user" "current" {}
+
+check "platform_admin_token" {
+  assert {
+    condition     = data.stackweaver_current_user.current.is_site_admin
+    error_message = "This configuration needs a platform administrator's token."
+  }
+}
+```
+
 ## Argument Reference
 
 This data source does not require any arguments.
@@ -45,3 +58,14 @@ In addition to the arguments above, the following attributes are exported:
 * `email` - The email address of the current user.
 
 * `avatar_url` - Avatar URL of the current user.
+
+* `is_service_account` - Whether the current user is a service account.
+
+* `is_site_admin` - Whether the current user is a platform administrator.
+
+* `platform_admin_declared` - Whether the deployment declares the current user a platform
+  administrator. A declared administrator cannot be revoked through the API or managed with
+  `stackweaver_platform_admin`.
+
+* `can_create_organizations` - Whether the current user may create organizations, as the platform's
+  organization creation setting allows.
