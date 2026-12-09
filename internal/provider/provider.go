@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -193,25 +194,30 @@ func configure() schema.ConfigureContextFunc {
 		return ConfiguredClient{
 			Client:       providerClient.TfeClient,
 			Organization: providerOrganization,
-			Stackweaver:  newNativeClient(rd.Get("hostname").(string), rd.Get("token").(string)),
+			Stackweaver:  newNativeClient(rd.Get("hostname").(string), rd.Get("token").(string), rd.Get("ssl_skip_verify").(bool)),
 		}, diagnosticWarnings
 	}
 }
 
-// newNativeClient builds the native Stackweaver API client from the provider's
-// hostname/token arguments, resolving them through the same env-var /
-// credentials-file / default-host fallback the go-tfe client uses (so the native
-// client is configured whenever go-tfe is - provider block, TFE_HOSTNAME/
-// TFE_TOKEN, or a credentials file). Returns nil when no token can be resolved
-// (unconfigured), so plan/validate with no credentials still works.
-func newNativeClient(hostname, token string) *stackweaver.Client {
-	host, tok, err := client.ResolvedHostToken(hostname, token, false)
+// newNativeClient builds the native Stackweaver API client from the provider's hostname, token
+// and ssl_skip_verify arguments, resolving them through the same environment variable,
+// credentials-file and default-host fallback the go-tfe client uses, and over an HTTP client with
+// the same TLS settings, so it is configured, and verifies certificates, whenever go-tfe does.
+// Returns nil when no token can be resolved (unconfigured), so plan and validate with no
+// credentials still work.
+func newNativeClient(hostname, token string, insecure bool) *stackweaver.Client {
+	host, tok, httpClient, err := client.ResolvedNativeConfig(hostname, token, insecure)
 	if err != nil || host == "" || tok == "" {
 		return nil
 	}
+	// A copy, so the native timeout does not change the client go-tfe uses; the transport and its
+	// TLS settings are shared.
+	native := *httpClient
+	native.Timeout = 30 * time.Second
 	c, err := stackweaver.NewClient(stackweaver.Config{
-		BaseURL: "https://" + host,
-		Token:   tok,
+		BaseURL:    "https://" + host,
+		Token:      tok,
+		HTTPClient: &native,
 	})
 	if err != nil {
 		return nil
