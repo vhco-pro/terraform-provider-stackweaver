@@ -36,7 +36,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -2286,7 +2285,7 @@ func levelAccValue(v any) string {
 
 // levelAccCheckAPI compares the attributes the API reads at pathOf(id) with want (nil for null),
 // id being resource name's id in state.
-func levelAccCheckAPI(t *testing.T, name string, pathOf func(id string) string, want map[string]any) tfresource.TestCheckFunc {
+func levelAccCheckAPI(t *testing.T, name string, pathOf func(id string) string, want map[string]any) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		id, err := levelAccStateID(s, name)
 		if err != nil {
@@ -2303,7 +2302,7 @@ func levelAccCheckAPI(t *testing.T, name string, pathOf func(id string) string, 
 }
 
 // levelAccNotTainted checks that resource name is in state and not tainted.
-func levelAccNotTainted(name string) tfresource.TestCheckFunc {
+func levelAccNotTainted(name string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		rs, ok := s.RootModule().Resources[name]
 		if !ok {
