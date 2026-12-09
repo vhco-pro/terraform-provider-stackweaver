@@ -64,10 +64,11 @@ attribute are named `vcs_provider`, because Terraform reserves `provider` as a m
 plugin framework refuses it; the job placement acceptance test names the VCS fixture variables it
 needs. Nothing else changes.
 
-Planned proof: unit tests on every request and lookup, and acceptance tests against a Stackweaver
-worktree slot, including a platform administrator token. The client and platform admin unit tests of T2 and T4 have run and pass on the branch; no acceptance test has run and no criterion has evidence yet. No owner question
-is open. Acceptance authorizes implementing this document on a feature branch; merging and releasing
-still need the owner.
+Proof: unit tests on every request and lookup, and acceptance tests against a Stackweaver worktree
+slot (Stackweaver `f55ab24b2`), including a platform administrator token. Every acceptance test passed
+on the slot, the mirror test in a separate run against the API restarted with the mirror variables, and
+implementation review R-8 at `cbce981`, after merging main, returned every criterion as met. No owner
+question is open. Merging and releasing still need the owner.
 
 ### Background
 
@@ -329,6 +330,7 @@ None.
 | 2026-12-09 | R-6 | implementation | `6507f5d` | claude-opus-5-5 | procedural | 6 of 7 criteria met; AC-04 not verified (the reviewer could not restart the slot API for the mirror half); 1 nit |
 | 2026-12-09 | R-7 | implementation | `d88711d` | claude-opus-5-5 | procedural | re-check of AC-04 with the mirror run observed: 7 of 7 criteria met; 1 nit |
 | 2026-12-09 | R-8 | implementation | `cbce981` | claude-opus-5-5 | procedural | after merging main: 7 of 7 criteria met; 1 nit |
+| 2026-12-09 | R-9 | spec | `f0d179b` | claude-opus-5-5 | procedural | drift re-review after merging main: 0 blocking, 0 should-fix, 2 nits; accepted baseline intact, acceptance kept |
 
 ### R-1
 
@@ -634,3 +636,20 @@ SEVERITY: nit
 WHERE: Test Plan AC-04; internal/provider/data_source_stackweaver_platform_settings_test.go (TestAccStackweaverPlatformSettingsDataSource_mirror)
 EVIDENCE: This is R-7 F-01 (and R-6 F-01), still present at cbce981. The acceptance mirror test checks has_ca_certificates and has_token, and searches the state for a hard-coded "secret". It never checks that the API reports the configured HTTPS proxy. The https_proxy assertion at line 119 is in a unit test only. Against an API started without STACKWEAVER_JOB_HTTPS_PROXY, the proxy half would pass without testing anything. In this review, mirror-check.sh showed all three mirror variables in the API's environment, so the observed run exercised the proxy.
 PROPOSAL: In the acceptance mirror test, also assert that deployment.mirror.https_proxy equals the configured proxy URL without its user information, derived from STACKWEAVER_JOB_HTTPS_PROXY.
+
+### R-9
+
+
+FINDING: F-01
+KIND: factual
+SEVERITY: nit
+WHERE: Context (Owner summary, "Planned proof" paragraph); Acceptance Criteria AC-01 to AC-07 (Evidence lines); Review Log (R-6, R-7, R-8 rows)
+EVIDENCE: At f0d179b the Owner summary still says "The client and platform admin unit tests of T2 and T4 have run and pass on the branch; no acceptance test has run and no criterion has evidence yet." The same document ticks AC-01 to AC-07 with acceptance evidence from slot 11 at `80f537d` and `0dc5770`, ticks T1 to T12, and records implementation reviews R-6, R-7 and R-8 (R-8 at `cbce981`, "7 of 7 criteria met"). The standard asks the summary to tell planned checks apart from observed proof and to be refreshed when proof changes. As written, an owner reading only the summary before merging would think nothing has been proven. Context is outside the normative baseline, so fixing this does not make the review stale.
+PROPOSAL: Rewrite the Planned proof paragraph to give the observed state: the acceptance runs on slot 11 (Stackweaver `f55ab24b2`), including the separate mirror run for AC-04, and R-8 at `cbce981` with every criterion met after merging main. Keep the sentence that merging and releasing still need the owner.
+
+FINDING: F-02
+KIND: judgement
+SEVERITY: nit
+WHERE: Frontmatter (covers)
+EVIDENCE: Every native surface in D1 to D3 goes through the client that `newNativeClient` builds. At f0d179b that client's hostname, token and HTTP client come from `client.ResolvedNativeConfig` in `internal/client/config.go:181-188`, which PR #45 (`40c64b2`) introduced, and `internal/provider/provider.go` calls it. `covers` lists `provider.go` and `provider_next.go` but not `internal/client/config.go`. A later change to how that file resolves the host, token or TLS settings would therefore not mark this document stale. I checked the PR #45 change itself: it only adds the go-tfe TLS settings and keeps a 30-second timeout on a copy of the client, and BaseURL stays `"https://" + host`. So the Test Plan's "The provider speaks HTTPS only ... trusted through SSL_CERT_DIR" still holds. `go build ./...`, `go test ./internal/stackweaver/ -count=1` and `go test ./internal/provider/ -skip '^TestAcc|^TestConfigureEnvOrganization$' -count=1` (the `make test` target at this commit) pass at f0d179b. The Stackweaver API files cited at `d3c04fd82` (admin_users.go, account.go, platform_settings*.go, work_items.go, placement/, platformadmin/, vcs_connections.go, organization_membership_types.go, ansible/job_types.go, core/repository/work_item.go) show no diff against Stackweaver origin/main `2be7f9c67`. The accepted design still holds against the tree.
+PROPOSAL: Add `internal/client/config.go` to `covers` the next time the baseline changes for another reason, because the native client every surface here uses now gets its configuration from that file.
