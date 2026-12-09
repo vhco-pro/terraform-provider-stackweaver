@@ -55,6 +55,27 @@ resource "stackweaver_organization" "example" {
 - `stacks_enabled` (Boolean) Not supported by Stackweaver; always read back as `false`.
 - `user_tokens_enabled` (Boolean) Whether user tokens may be used on the organization's resources. Owners are exempt, so an owner cannot lock themselves out. Defaults to `true`.
 
+### Optional Stackweaver settings
+
+These settings are Stackweaver's own and need Stackweaver 5.130.0 or later. Each is optional: leaving
+one out of the configuration keeps the value the organization has on the server, so a configuration
+written for Terraform Enterprise never changes them. To return a setting to inheriting, set its reset
+value.
+
+- `allow_stored_vcs_credentials_on_agent_pools` (Boolean) Whether file syncs of inventories whose VCS connection holds a stored credential may run on agent pools. A new organization has `false`.
+- `ansible_adhoc_modules` (String) The comma-separated list of modules ad hoc Ansible commands may use, as the API stores it. Reset value: `""`, the built-in list.
+- `ansible_job_retention_days` (Number) How many days finished Ansible jobs are kept; `0` keeps them forever. A new organization has `90`. It has no reset value.
+- `ansible_run_image_id` (String) The ID of the run image the organization's Ansible jobs run in. Reset value: `""`, the deployment's image.
+- `cache_size_limit` (Number) The organization's cache size limit in bytes, `0` or more. Reset value: `0`, the deployment's limit. A limit above the deployment's ceiling needs a platform administrator token.
+- `default_terraform_version` (String) The OpenTofu version the organization's workspaces use when neither the workspace nor its project sets one. Reset value: `""`, which clears it back to the installation default.
+- `identity_binding_id` (String) The ID of the identity binding the organization's runs and jobs use. Reset value: `""`, the platform identity.
+- `run_timeout` (Number) The run timeout in seconds, from `0` to `86400`, that workspaces and job templates inherit when they and their project set none. Reset value: `0`, the deployment's timeout.
+- `tofu_run_image_id` (String) The ID of the run image the organization's OpenTofu runs run in. Reset value: `""`, the deployment's image.
+
+Changing any of these settings needs permission to manage the organization. When Stackweaver refuses
+a setting while the organization is created, the apply still creates the organization and reports
+the refusal as a warning; the next plan shows the setting as an in-place update.
+
 ### Read-Only
 
 - `default_project_id` (String) The ID of the organization's `default` project.

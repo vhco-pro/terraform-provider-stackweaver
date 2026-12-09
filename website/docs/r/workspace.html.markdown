@@ -145,6 +145,19 @@ will be used.
   workflows, where runs are not driven by webhooks on your VCS provider.
 * `working_directory` - (Optional) A relative path that Terraform will execute within.  Defaults to the root of your repository.
 
+The following Stackweaver settings need Stackweaver 5.130.0 or later. Each is optional: leaving one out
+of the configuration keeps the value the workspace has on the server, so a configuration written for
+Terraform Enterprise never changes them. To make the workspace inherit from its project again, set the
+reset value.
+
+* `run_timeout` - (Optional) The run timeout of the workspace's runs in seconds, from `0` to `86400`. Reset value: `0`.
+* `run_image_id` - (Optional) The ID of the OpenTofu run image the workspace's runs run in. Reset value: `""`.
+* `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. Reset value: `""`.
+
+When Stackweaver refuses one of these settings while the workspace is created, the apply still
+creates the workspace and reports the refusal as a warning; the next plan shows the setting as an
+in-place update.
+
 The `vcs_repo` block supports:
 
 * `identifier` - (Required) A reference to your VCS repository in the format

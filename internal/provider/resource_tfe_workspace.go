@@ -20,6 +20,7 @@ import (
 
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/jsonapi"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -29,11 +30,13 @@ import (
 var workspaceIDRegexp = regexp.MustCompile("^ws-[a-zA-Z0-9]{16}$")
 
 func resourceTFEWorkspace() *schema.Resource {
-	return &schema.Resource{
-		Create: resourceTFEWorkspaceCreate,
-		Read:   resourceTFEWorkspaceRead,
-		Update: resourceTFEWorkspaceUpdate,
-		Delete: resourceTFEWorkspaceDelete,
+	r := &schema.Resource{
+		// Stackweaver delta: create is a CreateContext so a refused native PATCH can be a
+		// warning (see the native settings block below).
+		CreateContext: resourceTFEWorkspaceCreateContext,
+		Read:          resourceTFEWorkspaceRead,
+		Update:        resourceTFEWorkspaceUpdate,
+		Delete:        resourceTFEWorkspaceDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: resourceTFEWorkspaceImporter,
 		},
@@ -72,6 +75,11 @@ func resourceTFEWorkspace() *schema.Resource {
 				if err := d.SetNewComputed("html_url"); err != nil {
 					return err
 				}
+			}
+
+			// Stackweaver delta: plans a configured "" reset of a native string setting.
+			if err := workspaceNativeCustomizeDiff(d); err != nil {
+				return err
 			}
 
 			return nil
@@ -375,6 +383,12 @@ func resourceTFEWorkspace() *schema.Resource {
 			},
 		},
 	}
+
+	// Stackweaver delta: the native workspace settings (see the native settings block below).
+	for k, s := range workspaceNativeSchema() {
+		r.Schema[k] = s
+	}
+	return r
 }
 
 func resourceTFEWorkspaceCreate(d *schema.ResourceData, meta interface{}) error {
@@ -726,7 +740,8 @@ func resourceTFEWorkspaceRead(d *schema.ResourceData, meta interface{}) error {
 		d.Set("remote_state_consumer_ids", remoteStateConsumerIDs)
 	}
 
-	return nil
+	// Stackweaver delta: read the native workspace settings.
+	return workspaceNativeRead(ctx, d, config)
 }
 
 func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error {
@@ -1031,6 +1046,15 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 		}
 	}
 
+	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
+	// returned after the workspace is read back so state holds what the server has.
+	if err := workspaceNativeUpdate(ctx, d, config); err != nil {
+		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
+		}
+		return err
+	}
+
 	return resourceTFEWorkspaceRead(d, meta)
 }
 
@@ -1296,3 +1320,165 @@ func hasAutoDestroyAtChange(d *schema.ResourceData) bool {
 
 	return config.GetAttr("auto_destroy_at") != state.GetAttr("auto_destroy_at")
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native workspace settings
+// ---------------------------------------------------------------------------
+//
+// The three settings below are not part of the TFE API. They travel in one native
+// PATCH /workspaces/:id after the go-tfe create or update (nativePatch, native_seam.go) and are
+// read with a native GET after every read (nativeRead). They are Optional and Computed with no
+// default, so a configuration that does not name them, a TFE configuration included, plans no
+// change; removing one from the configuration keeps the server value. A configuration resets one
+// to inherit from the project by setting "" or, for run_timeout, 0. The API omits a run-timeout of
+// 0, which reads as 0.
+
+// workspaceNativeSettings maps each native setting to its wire key and type.
+var workspaceNativeSettings = []struct {
+	key, wire string
+	typ       schema.ValueType
+}{
+	{"run_timeout", "run-timeout", schema.TypeInt},
+	{"run_image_id", "run-image-id", schema.TypeString},
+	{"identity_binding_id", "identity-binding-id", schema.TypeString},
+}
+
+// workspaceNativeSchema returns the schema of the native settings.
+func workspaceNativeSchema() map[string]*schema.Schema {
+	return map[string]*schema.Schema{
+		"run_timeout": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.IntBetween(0, 86400),
+		},
+		"run_image_id": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+		"identity_binding_id": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+	}
+}
+
+// resourceTFEWorkspaceCreateContext creates the workspace with the upstream create, unchanged,
+// then applies the configured native settings. A refusal is a warning naming the settings, so
+// the new workspace is saved untainted with the values read back and the next plan shows them as
+// an in-place update.
+func resourceTFEWorkspaceCreateContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	if err := resourceTFEWorkspaceCreate(d, meta); err != nil {
+		return diag.FromErr(err)
+	}
+	if d.Id() == "" {
+		return nil
+	}
+	config := meta.(ConfiguredClient)
+	changed, keys := workspaceNativeChanges(d, true)
+	if len(changed) == 0 {
+		return nil
+	}
+	var diags diag.Diagnostics
+	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", changed); err != nil {
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Workspace created without its native settings",
+			Detail: fmt.Sprintf("Stackweaver created workspace %s but did not apply %s: %s. "+
+				"The workspace is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
+				d.Id(), strings.Join(keys, ", "), err),
+		})
+	}
+	return append(diags, diag.FromErr(workspaceNativeRead(ctx, d, config))...)
+}
+
+// workspaceNativeChanges returns the native attributes to PATCH, by wire key, and the setting
+// names they come from: on create every setting the configuration sets, on update those whose
+// configured value differs from state. The values come from the raw configuration, so a
+// configured reset to "", which the plan holds as known after apply, is sent as "".
+func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any, []string) {
+	raw := d.GetRawConfig()
+	changed := map[string]any{}
+	var keys []string
+	for _, s := range workspaceNativeSettings {
+		v, ok := levelConfigured(raw, s.key)
+		if !ok {
+			continue
+		}
+		if !create {
+			old, _ := d.GetChange(s.key)
+			if fmt.Sprint(old) == fmt.Sprint(v) {
+				continue
+			}
+		}
+		changed[s.wire] = v
+		keys = append(keys, s.key)
+	}
+	return changed, keys
+}
+
+// workspaceNativeUpdate applies the native settings whose configured value changed.
+func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	changed, keys := workspaceNativeChanges(d, false)
+	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", changed); err != nil {
+		return fmt.Errorf("updating the native settings %s of workspace %s: %w", strings.Join(keys, ", "), d.Id(), err)
+	}
+	return nil
+}
+
+// workspaceNativeRead reads the native settings of the workspace into state. A null run image or
+// binding id reads as "", an absent run timeout as 0.
+func workspaceNativeRead(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	if d.Id() == "" {
+		return nil
+	}
+	attrs, err := config.nativeRead(ctx, "/workspaces/"+d.Id())
+	if err != nil {
+		return fmt.Errorf("reading the native settings of workspace %s: %w", d.Id(), err)
+	}
+	for _, s := range workspaceNativeSettings {
+		var v any
+		if s.typ == schema.TypeString {
+			v, _ = nativeString(attrs, s.wire)
+		} else {
+			n, _ := nativeInt(attrs, s.wire)
+			v = int(n)
+		}
+		if err := d.Set(s.key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// workspaceNativeCustomizeDiff plans a configured "" for a native string setting whose state is
+// not empty. The legacy SDK otherwise reads a configured "" over a set Computed string as unset
+// and plans nothing; with SetNew the plan shows an in-place update known after apply.
+func workspaceNativeCustomizeDiff(diff *schema.ResourceDiff) error {
+	if diff.Id() == "" {
+		return nil
+	}
+	raw := diff.GetRawConfig()
+	for _, s := range workspaceNativeSettings {
+		if s.typ != schema.TypeString {
+			continue
+		}
+		v, ok := levelConfigured(raw, s.key)
+		if !ok || v != "" {
+			continue
+		}
+		if old, _ := diff.GetChange(s.key); old == "" {
+			continue
+		}
+		if err := diff.SetNew(s.key, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

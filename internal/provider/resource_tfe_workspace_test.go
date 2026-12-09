@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	tfe "github.com/hashicorp/go-tfe"
+	sdkdiag "github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -4240,3 +4243,412 @@ resource "tfe_workspace" "foobar" {
   tag_names          = ["fav", "test"]
 }`, rInt)
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native workspace settings
+// ---------------------------------------------------------------------------
+
+// workspaceNativeTestKeys are the native workspace settings.
+var workspaceNativeTestKeys = []string{"run_timeout", "run_image_id", "identity_binding_id"}
+
+// workspaceNativeTestConfig returns the configuration of workspace network in organization acme
+// with settings.
+func workspaceNativeTestConfig(settings map[string]any) map[string]any {
+	return levelMerge(map[string]any{"name": "network", "organization": "acme", "description": "network workspace"}, settings)
+}
+
+// workspaceNativeTestAll sets every native setting.
+func workspaceNativeTestAll() map[string]any {
+	return map[string]any{"run_timeout": 3600, "run_image_id": "ri-tofu-1", "identity_binding_id": "ib-1"}
+}
+
+// workspaceNativeTestCreate creates workspace network with every native setting and returns its
+// state, forgetting the requests the create sent.
+func workspaceNativeTestCreate(t *testing.T, api *levelAPI, meta ConfiguredClient) *sdkterraform.InstanceState {
+	t.Helper()
+	state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, nil, workspaceNativeTestConfig(workspaceNativeTestAll()))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	return state
+}
+
+func TestWorkspaceNativeSchema(t *testing.T) {
+	r := resourceTFEWorkspace()
+	for _, k := range workspaceNativeTestKeys {
+		a, ok := r.Schema[k]
+		if !ok {
+			t.Errorf("attribute %s is missing", k)
+			continue
+		}
+		if !a.Optional || !a.Computed || a.Required || a.Default != nil || a.DefaultFunc != nil || a.ForceNew {
+			t.Errorf("attribute %s must be Optional and Computed with no default and not ForceNew", k)
+		}
+		if k != "run_timeout" && (a.ValidateFunc != nil || a.ValidateDiagFunc != nil) {
+			t.Errorf("attribute %s has a validator; only the run timeout's range is checked at plan time", k)
+		}
+	}
+	if r.CreateContext == nil {
+		t.Error("the workspace create must be a CreateContext, so it can return a warning")
+	}
+	if a, ok := r.Schema["run_timeout"]; ok {
+		if a.ValidateFunc == nil {
+			t.Fatal("run_timeout has no range validator")
+		}
+		for v, valid := range map[int]bool{-1: false, 0: true, 86400: true, 86401: false} {
+			if _, errs := a.ValidateFunc(v, "run_timeout"); (len(errs) == 0) != valid {
+				t.Errorf("run_timeout = %d: valid %v, errors %v", v, valid, errs)
+			}
+		}
+	}
+}
+
+func TestWorkspaceNativeCreateSendsConfigured(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, nil, workspaceNativeTestConfig(workspaceNativeTestAll()))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	native := levelWrites(api.take(), false)
+	want := `{"data":{"attributes":{"identity-binding-id":"ib-1","run-image-id":"ri-tofu-1","run-timeout":3600},"type":"workspaces"}}`
+	if len(native) != 1 || native[0].method != http.MethodPatch || native[0].path != "/api/v2/workspaces/ws-1" || native[0].body != want {
+		t.Fatalf("native writes = %+v\nwant one PATCH /api/v2/workspaces/ws-1 %s", native, want)
+	}
+	for k, v := range map[string]string{"run_timeout": "3600", "run_image_id": "ri-tofu-1", "identity_binding_id": "ib-1"} {
+		if state.Attributes[k] != v {
+			t.Errorf("state %s = %q, want %q", k, state.Attributes[k], v)
+		}
+	}
+
+	// None configured: no native PATCH, and a new workspace's values, run-timeout omitted by the
+	// API, read as 0 and "".
+	api2 := &levelAPI{}
+	meta2 := startLevelAPI(t, api2)
+	state, diags = levelSDKApply(t, resourceTFEWorkspace(), meta2, nil, workspaceNativeTestConfig(nil))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if native := levelWrites(api2.take(), false); len(native) != 0 {
+		t.Fatalf("a create without native settings sent %+v", native)
+	}
+	for k, v := range map[string]string{"run_timeout": "0", "run_image_id": "", "identity_binding_id": ""} {
+		if state.Attributes[k] != v {
+			t.Errorf("new workspace state %s = %q, want %q", k, state.Attributes[k], v)
+		}
+	}
+}
+
+// TestWorkspaceRunTimeoutZeroWhenOmitted: the API omits a run-timeout of 0; the read takes the
+// absent value as 0, so a configured 0 applies and then plans no change.
+func TestWorkspaceRunTimeoutZeroWhenOmitted(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state := workspaceNativeTestCreate(t, api, meta)
+
+	settings := workspaceNativeTestAll()
+	settings["run_timeout"] = 0
+	state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, state, workspaceNativeTestConfig(settings))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 1 || native[0].body != `{"data":{"attributes":{"run-timeout":0},"type":"workspaces"}}` {
+		t.Fatalf("native writes = %+v, want one PATCH of run-timeout 0", native)
+	}
+	if state.Attributes["run_timeout"] != "0" {
+		t.Errorf("state run_timeout = %q, want 0", state.Attributes["run_timeout"])
+	}
+	if d, _, _ := levelSDKPlan(t, resourceTFEWorkspace(), meta, state, workspaceNativeTestConfig(settings)); d != nil {
+		t.Errorf("run_timeout = 0 plans %v after apply", d.Attributes)
+	}
+}
+
+// TestWorkspaceConfiguredEmptyPlansUpdate: a configured "" over a set run image or binding plans
+// an in-place update known after apply, and the update sends the "" from the raw configuration
+// (D-04).
+func TestWorkspaceConfiguredEmptyPlansUpdate(t *testing.T) {
+	for key, wire := range map[string]string{"run_image_id": "run-image-id", "identity_binding_id": "identity-binding-id"} {
+		t.Run(key, func(t *testing.T) {
+			api := &levelAPI{}
+			meta := startLevelAPI(t, api)
+			state := workspaceNativeTestCreate(t, api, meta)
+			settings := workspaceNativeTestAll()
+			settings[key] = ""
+			config := workspaceNativeTestConfig(settings)
+
+			planDiff, _, _ := levelSDKPlan(t, resourceTFEWorkspace(), meta, state, config)
+			if planDiff == nil || planDiff.Attributes[key] == nil {
+				t.Fatalf("a configured \"\" over %q planned no change of %s", state.Attributes[key], key)
+			}
+			if a := planDiff.Attributes[key]; !a.NewComputed || a.RequiresNew {
+				t.Errorf("%s plans %+v, want an in-place update known after apply", key, a)
+			}
+
+			state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, state, config)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			want := fmt.Sprintf(`{"data":{"attributes":{%q:""},"type":"workspaces"}}`, wire)
+			if native := levelWrites(api.take(), false); len(native) != 1 || native[0].body != want {
+				t.Fatalf("native writes = %+v\nwant one PATCH %s", native, want)
+			}
+			if api.workspaceNative[wire] != nil || state.Attributes[key] != "" {
+				t.Errorf("the API reads %v and state %q, want null and \"\"", api.workspaceNative[wire], state.Attributes[key])
+			}
+		})
+	}
+}
+
+func TestWorkspaceNativeRemovalPlansNothing(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state := workspaceNativeTestCreate(t, api, meta)
+	if d, _, _ := levelSDKPlan(t, resourceTFEWorkspace(), meta, state, workspaceNativeTestConfig(nil)); d != nil {
+		t.Fatalf("removing the native settings from the configuration planned %v", d.Attributes)
+	}
+}
+
+// TestWorkspaceCreateNativeRefusedWarns: a refused native PATCH after a workspace create is a
+// warning with the values read back, never an error, and the next plan shows the setting as an
+// in-place update (D-03).
+func TestWorkspaceCreateNativeRefusedWarns(t *testing.T) {
+	const sentence = `identity binding "deploy" belongs to another pool than the one the job runs on`
+	api := &levelAPI{refuseStatus: http.StatusUnprocessableEntity, refuseDetail: sentence}
+	meta := startLevelAPI(t, api)
+	config := workspaceNativeTestConfig(map[string]any{"identity_binding_id": "ib-other"})
+
+	state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, nil, config)
+	if diags.HasError() {
+		t.Fatalf("a refused native PATCH after create returned an error, which taints the workspace: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != sdkdiag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary + " " + diags[0].Detail
+	for _, s := range []string{"identity_binding_id", sentence} {
+		if !strings.Contains(msg, s) {
+			t.Errorf("warning %q does not name %q", msg, s)
+		}
+	}
+	if state == nil || state.ID != "ws-1" || state.Attributes["identity_binding_id"] != "" || state.Attributes["description"] != "network workspace" {
+		t.Fatalf("state = %+v, want the created workspace with the read-back identity_binding_id \"\"", state)
+	}
+
+	d, _, _ := levelSDKPlan(t, resourceTFEWorkspace(), meta, state, config)
+	if d == nil || d.Attributes["identity_binding_id"] == nil || d.RequiresNew() {
+		t.Fatalf("the next plan = %+v, want an in-place update of identity_binding_id", d)
+	}
+
+	// On update a refused native PATCH is an error.
+	_, diags = levelSDKApply(t, resourceTFEWorkspace(), meta, state, config)
+	if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), sentence) {
+		t.Fatalf("a refused native PATCH on update gave %v, want an error with the API sentence", diags)
+	}
+}
+
+// --- acceptance tests ---
+
+func workspaceAccPath(id string) string { return "/workspaces/" + id }
+
+func TestAccStackweaverWorkspace_nativeSettings(t *testing.T) {
+	levelAccPreCheck(t)
+	const name = "stackweaver_workspace.test"
+	org := testAccOrganization()
+	workspaceName := testAccName("lvl-ws")
+	imageA, imageB := levelAccRunImage(t, org, "tofu"), levelAccRunImage(t, org, "tofu")
+	// A workspace's identity binding must be one its agent pool offers.
+	pool := levelAccAgentPool(t, org)
+	bindingA, bindingB := levelAccBinding(t, pool), levelAccBinding(t, pool)
+
+	config := func(settings string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_workspace" "test" {
+  name           = %q
+  organization   = %q
+  execution_mode = "agent"
+  agent_pool_id  = %q
+  %s
+}
+`, workspaceName, org, pool, settings)
+	}
+	settings := func(timeout int, image, binding string) string {
+		return fmt.Sprintf(`
+  run_timeout         = %d
+  run_image_id        = %q
+  identity_binding_id = %q
+`, timeout, image, binding)
+	}
+	apiB := map[string]any{"run-timeout": 7200, "run-image-id": imageB, "identity-binding-id": bindingB}
+	update := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config(settings(3600, imageA, bindingA)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(name, "run_timeout", "3600"),
+					resource.TestCheckResourceAttr(name, "run_image_id", imageA),
+					resource.TestCheckResourceAttr(name, "identity_binding_id", bindingA),
+					levelAccCheckAPI(t, name, workspaceAccPath, map[string]any{
+						"run-timeout": 3600, "run-image-id": imageA, "identity-binding-id": bindingA,
+					}),
+				),
+			},
+			{
+				Config:           config(settings(7200, imageB, bindingB)),
+				ConfigPlanChecks: update,
+				Check:            levelAccCheckAPI(t, name, workspaceAccPath, apiB),
+			},
+			{
+				ResourceName:            name,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"force_delete"},
+			},
+			{
+				// Removing them from the configuration plans no change and leaves the API values.
+				Config: config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: levelAccCheckAPI(t, name, workspaceAccPath, apiB),
+			},
+			{
+				// The reset values: the API omits run-timeout at 0, which reads back as 0, and
+				// reads null for the cleared ids.
+				Config:           config(settings(0, "", "")),
+				ConfigPlanChecks: update,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(name, "run_timeout", "0"),
+					resource.TestCheckResourceAttr(name, "run_image_id", ""),
+					resource.TestCheckResourceAttr(name, "identity_binding_id", ""),
+					levelAccCheckAPI(t, name, workspaceAccPath, map[string]any{
+						"run-timeout": nil, "run-image-id": nil, "identity-binding-id": nil,
+					}),
+				),
+			},
+			{
+				// run_timeout = 0 plans no change once the API omits it.
+				Config: config(settings(0, "", "")),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverTFEConfig_noNativeDrift: native settings set through the API on an
+// organization, project and workspace survive a tfe_* configuration that names none of them.
+func TestAccStackweaverTFEConfig_noNativeDrift(t *testing.T) {
+	levelAccPreCheck(t)
+	org := levelAccOrganization(t)
+	image := levelAccRunImage(t, org, "tofu")
+	pool := levelAccAgentPool(t, org)
+	binding := levelAccBinding(t, pool)
+	projectName, workspaceName := testAccName("lvl-prj"), testAccName("lvl-ws")
+	project := testAccCreate(t, "/organizations/"+org+"/projects", "projects",
+		map[string]any{"name": projectName}, nil, "/projects/%s")
+	workspace := testAccCreate(t, "/organizations/"+org+"/workspaces", "workspaces",
+		map[string]any{"name": workspaceName},
+		map[string]any{"project": map[string]any{"data": map[string]any{"type": "projects", "id": project}}},
+		"/workspaces/%s")
+
+	orgSettings := map[string]any{
+		"default-terraform-version": "1.9.0", "run-timeout": 3600, "tofu-run-image-id": image,
+		"identity-binding-id": binding, "cache-size-limit": 1048576, "ansible-job-retention-days": 30,
+		"ansible-adhoc-modules": "ping", "allow-stored-vcs-credentials-on-agent-pools": true,
+	}
+	projectSettings := map[string]any{
+		"tofu-version": "1.10.0", "run-timeout": 1800, "tofu-run-image-id": image, "identity-binding-id": binding,
+	}
+	workspaceSettings := map[string]any{"run-timeout": 900, "run-image-id": image}
+	patch := func(path, jsonapiType string, attrs map[string]any) {
+		testAccAPI(t, http.MethodPatch, path, map[string]any{"data": map[string]any{"type": jsonapiType, "attributes": attrs}})
+	}
+	patch("/organizations/"+org, "organizations", orgSettings)
+	patch("/projects/"+project, "projects", projectSettings)
+	patch("/workspaces/"+workspace, "workspaces", workspaceSettings)
+
+	config := fmt.Sprintf(`
+import {
+  provider = stackweaver
+  to       = tfe_organization.test
+  id       = %[1]q
+}
+
+import {
+  provider = stackweaver
+  to       = tfe_project.test
+  id       = %[3]q
+}
+
+import {
+  provider = stackweaver
+  to       = tfe_workspace.test
+  id       = %[5]q
+}
+
+resource "tfe_organization" "test" {
+  provider = stackweaver
+  name     = %[1]q
+  email    = %[2]q
+}
+
+resource "tfe_project" "test" {
+  provider     = stackweaver
+  name         = %[4]q
+  organization = tfe_organization.test.name
+}
+
+resource "tfe_workspace" "test" {
+  provider     = stackweaver
+  name         = %[6]q
+  organization = tfe_organization.test.name
+  project_id   = tfe_project.test.id
+}
+`, org, levelAccEmail, project, projectName, workspace, workspaceName)
+
+	unchanged := func(*terraform.State) error {
+		for _, c := range []struct {
+			path string
+			want map[string]any
+		}{
+			{"/organizations/" + org, orgSettings},
+			{"/projects/" + project, projectSettings},
+			{"/workspaces/" + workspace, workspaceSettings},
+		} {
+			doc := testAccAPI(t, http.MethodGet, c.path, nil)
+			for k, v := range c.want {
+				if got := levelAccValue(testAccAttribute(doc, k)); got != levelAccValue(v) {
+					return fmt.Errorf("%s: the API reads %s = %s, want %s", c.path, k, got, levelAccValue(v))
+				}
+			}
+		}
+		return nil
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: config, Check: unchanged},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: unchanged,
+			},
+		},
+	})
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

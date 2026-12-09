@@ -1,0 +1,4 @@
+PATCH /api/v2/workspaces/ws-1
+{"data":{"type":"workspaces","relationships":{"tag-bindings":{"data":[]}}}}
+PATCH /api/v2/workspaces/ws-1
+{"data":{"type":"workspaces","attributes":{"allow-destroy-plan":true,"auto-apply-run-trigger":false,"auto-destroy-at":null,"description":"second","file-triggers-enabled":true,"global-remote-state":false,"name":"network","queue-all-runs":true,"speculative-enabled":true,"structured-run-output-enabled":true,"terraform-version":"1.10.0","trigger-prefixes":[],"working-directory":""}}}

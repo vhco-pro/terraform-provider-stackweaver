@@ -1,0 +1,188 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+// Acceptance harness for the native stackweaver_* surface.
+//
+// The muxed provider is served under the provider name "stackweaver" (the framework provider's
+// type name), so configurations use stackweaver_* resource types directly. The tests read
+// TFE_HOSTNAME, TFE_TOKEN and STACKWEAVER_ACC_ORGANIZATION. The provider speaks HTTPS only, so
+// against a Stackweaver worktree slot TFE_HOSTNAME points at a TLS terminator in front of the
+// slot's API port, with its certificate trusted through SSL_CERT_DIR.
+//
+// Fixtures that no resource under test provides are created through the API with testAccAPI and
+// deleted with t.Cleanup; a test deletes only what it created, and restores exactly the values it
+// changed on objects it did not create.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+)
+
+// testAccStackweaverProviders serves the muxed provider under the name "stackweaver".
+func testAccStackweaverProviders() map[string]func() (tfprotov6.ProviderServer, error) {
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"stackweaver": testAccMuxedProviders["tfe"],
+	}
+}
+
+// testAccStackweaverPreCheck skips the test, with a message naming what is missing, unless the
+// connection variables every acceptance test needs are set.
+func testAccStackweaverPreCheck(t *testing.T) {
+	t.Helper()
+	testAccRequireEnv(t, "TFE_HOSTNAME", "TFE_TOKEN", "STACKWEAVER_ACC_ORGANIZATION")
+}
+
+// testAccRequireEnv returns the values of the named environment variables, or skips the test with
+// a message naming every unset one. Every test runs when evidence is recorded.
+func testAccRequireEnv(t *testing.T, names ...string) []string {
+	t.Helper()
+	values := make([]string, len(names))
+	var missing []string
+	for i, name := range names {
+		values[i] = strings.TrimSpace(os.Getenv(name))
+		if values[i] == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		t.Skipf("skipping: set %s to run this acceptance test", strings.Join(missing, ", "))
+	}
+	return values
+}
+
+// testAccOrganization is the organization the acceptance tests work in.
+func testAccOrganization() string {
+	return strings.TrimSpace(os.Getenv("STACKWEAVER_ACC_ORGANIZATION"))
+}
+
+// testAccName returns a unique name for an object a test creates.
+func testAccName(prefix string) string {
+	return fmt.Sprintf("tf-acc-%s-%d", prefix, time.Now().UnixNano())
+}
+
+// testAccAPI sends one JSON:API request to the Stackweaver API with the TFE_TOKEN credential and
+// returns the decoded response document, failing the test on a transport error or a non-2xx
+// answer. doc may be nil. path is relative to /api/v2.
+func testAccAPI(t *testing.T, method, path string, doc any) map[string]any {
+	t.Helper()
+	out, status, err := testAccAPIRaw(method, path, doc, os.Getenv("TFE_TOKEN"))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	if status < 200 || status >= 300 {
+		t.Fatalf("%s %s: status %d: %v", method, path, status, out)
+	}
+	return out
+}
+
+// testAccAPIRaw sends one JSON:API request with the given token and returns the decoded body and
+// the status, without judging the status, for tests that expect a refusal.
+func testAccAPIRaw(method, path string, doc any, token string) (map[string]any, int, error) {
+	var body io.Reader
+	if doc != nil {
+		b, err := json.Marshal(doc)
+		if err != nil {
+			return nil, 0, err
+		}
+		body = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := "https://" + strings.TrimSpace(os.Getenv("TFE_HOSTNAME")) + "/api/v2" + path
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.api+json")
+	if doc != nil {
+		req.Header.Set("Content-Type", "application/vnd.api+json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	out := map[string]any{}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, resp.StatusCode, fmt.Errorf("decoding %q: %w", raw, err)
+		}
+	}
+	return out, resp.StatusCode, nil
+}
+
+// testAccCreate creates an object through the API, registers its deletion at deletePath (with
+// "%s" replaced by the new id) for the end of the test, and returns the new id.
+func testAccCreate(t *testing.T, path, jsonapiType string, attributes, relationships map[string]any, deletePath string) string {
+	t.Helper()
+	data := map[string]any{"type": jsonapiType, "attributes": attributes}
+	if relationships != nil {
+		data["relationships"] = relationships
+	}
+	out := testAccAPI(t, http.MethodPost, path, map[string]any{"data": data})
+	id := testAccDataString(out, "id")
+	if id == "" {
+		t.Fatalf("POST %s returned no id: %v", path, out)
+	}
+	t.Cleanup(func() {
+		_, _, _ = testAccAPIRaw(http.MethodDelete, fmt.Sprintf(deletePath, id), nil, os.Getenv("TFE_TOKEN"))
+	})
+	return id
+}
+
+// testAccDataString reads data.<key> from a JSON:API document.
+func testAccDataString(doc map[string]any, key string) string {
+	data, _ := doc["data"].(map[string]any)
+	v, _ := data[key].(string)
+	return v
+}
+
+// testAccAttribute reads data.attributes.<key> from a JSON:API document.
+func testAccAttribute(doc map[string]any, key string) any {
+	data, _ := doc["data"].(map[string]any)
+	attrs, _ := data["attributes"].(map[string]any)
+	return attrs[key]
+}
+
+// testAccRelationshipID reads data.relationships.<name>.data.id from a JSON:API document.
+func testAccRelationshipID(doc map[string]any, name string) string {
+	data, _ := doc["data"].(map[string]any)
+	rels, _ := data["relationships"].(map[string]any)
+	rel, _ := rels[name].(map[string]any)
+	inner, _ := rel["data"].(map[string]any)
+	v, _ := inner["id"].(string)
+	return v
+}
+
+// TestAccStackweaverHarness checks that the harness skips cleanly without TF_ACC and the
+// connection variables, and that the stackweaver provider factory starts.
+func TestAccStackweaverHarness(t *testing.T) {
+	factories := testAccStackweaverProviders()
+	server, err := factories["stackweaver"]()
+	if err != nil {
+		t.Fatalf("starting the stackweaver provider: %v", err)
+	}
+	if server == nil {
+		t.Fatal("the stackweaver provider factory returned no server")
+	}
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("skipping the live part: TF_ACC is not set")
+	}
+	testAccStackweaverPreCheck(t)
+}

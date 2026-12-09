@@ -30,12 +30,13 @@ the stock `hashicorp/tfe` provider (create, no drift, destroy, 404).
 `go-tfe-clean`. Stackweaver's organization endpoints accept and return the stock `go-tfe`
 `Organization` JSON:API shape (compat doc above). The upstream SDKv2 resource
 (`internal/provider/resource_tfe_organization.go`) drives `Organizations.Create`, `Read`, `Update`
-and `Delete` unchanged. Registration only: `"tfe_organization": resourceTFEOrganization()` in the
+and `Delete` with unchanged requests; the native settings go through the native seam
+(`internal/provider/native_seam.go`) in a marked block. Registration only: `"tfe_organization": resourceTFEOrganization()` in the
 SDKv2 `ResourcesMap` of `provider.go`, which `addStackweaverAliases` registers under both names.
 
 ## Schema
 
-As upstream; nothing added or removed.
+As upstream, plus the native settings in the second table.
 
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
@@ -57,6 +58,29 @@ As upstream; nothing added or removed.
 | `stacks_enabled` | bool | Optional | no | - | no | Declined: echoed `false` |
 | `max_ttl_enabled` | bool | Optional | no | `false` | no | Declined: echoed `false` |
 
+### Native settings
+
+Every native attribute is Optional and Computed with no default and is never ForceNew. An attribute
+absent from configuration is never sent, so the server keeps its value and the read puts it in state;
+a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
+
+| Attribute | Type | Wire key | Reset value | Read mapping |
+|-----------|------|----------|-------------|--------------|
+| `default_terraform_version` | string | `default-terraform-version` | `""`, sent as JSON null (the API keeps the value on `""`) | as read; empty when unset |
+| `allow_stored_vcs_credentials_on_agent_pools` | bool | `allow-stored-vcs-credentials-on-agent-pools` | none (`false` on a new organization) | as read |
+| `run_timeout` | int, 0 to 86400 (plan-time check) | `run-timeout` | `0`, the deployment's | as read; absent is 0 |
+| `tofu_run_image_id` | string | `tofu-run-image-id` | `""` | null is `""` |
+| `ansible_run_image_id` | string | `ansible-run-image-id` | `""` | null is `""` |
+| `identity_binding_id` | string | `identity-binding-id` | `""` | null is `""` |
+| `cache_size_limit` | int bytes, 0 or more (plan-time check) | `cache-size-limit` | `0`, the deployment's | as read |
+| `ansible_job_retention_days` | int, 0 or more (plan-time check) | `ansible-job-retention-days` | none (`0` keeps forever; a new organization gets 90) | as read |
+| `ansible_adhoc_modules` | string, comma-separated as on the wire | `ansible-adhoc-modules` | `""`, the built-in list | as read |
+
+The SDKv2 plugin drops a planned change from a set value to `""` on a Computed string, so a
+`CustomizeDiff` step calls `SetNew("")` when the raw configuration holds `""` and state does not; the
+reset plans as an in-place update known after apply, and the update takes the `""` from the raw
+configuration.
+
 ## Wire contract
 
 - **Create:** `Organizations.Create` → `POST /api/v2/organizations`, JSON:API type `organizations`,
@@ -67,7 +91,17 @@ As upstream; nothing added or removed.
   answers 422.
 - **Read:** `Organizations.Read` → `GET /api/v2/organizations/:name`; 404 removes it from state.
   `relationships.default-project` carries `default_project_id`.
-- **Update:** `Organizations.Update` → `PATCH /api/v2/organizations/:name`, including a rename.
+- **Update:** `Organizations.Update` → `PATCH /api/v2/organizations/:name`, including a rename. It
+  is sent only when a TFE attribute changed; its bytes are unchanged when it is sent.
+- **Native settings:** after the go-tfe create or update, one native `PATCH /api/v2/organizations/:name`
+  (JSON:API type `organizations`) carries the configured native settings whose value differs from
+  state, to the name go-tfe returned, and nothing when none changed; every read follows the go-tfe
+  read with a native `GET` of the same path. After a create, a refused native PATCH is a warning naming
+  the settings and the state holds the values read back, so the organization is never tainted; on
+  update it is an error. Every native PATCH needs permission to manage the organization ("You do not
+  have permission to update this organization"), and a `cache_size_limit` above the deployment's
+  ceiling also needs a platform administrator token ("cache-size-limit above the deployment's <n>
+  bytes is set by a platform administrator only"). The API's refusals reach the diagnostic unchanged.
 - **Delete:** `Organizations.Delete` → `DELETE /api/v2/organizations/:name`.
 - **Import:** by organization name (upstream importer, unchanged).
 

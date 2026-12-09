@@ -53,6 +53,11 @@ and reads only that shape. The resources and data sources this concerns are
 `stackweaver_vcs_repositories`, `stackweaver_vcs_repository_branches`, `stackweaver_vcs_yaml_files`
 and `stackweaver_ansible_vcs_playbook_files`.
 
+The Stackweaver settings of `stackweaver_organization`, `stackweaver_project` and
+`stackweaver_workspace` (run timeouts, run images, identity bindings, the default OpenTofu version,
+the cache size limit, Ansible job retention and ad hoc modules, and the stored VCS credential switch)
+need Stackweaver 5.130.0 or later.
+
 Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. Provider v0.3.0 and
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
