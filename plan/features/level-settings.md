@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/level-settings."
+status_description: "Implementing on feat/level-settings; every task done and acceptance passed on a slot 2026-12-09; implementation review next."
 branch: feat/level-settings
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/29
 goal: "The native settings Stackweaver keeps on an organization, project and workspace can be managed with the provider, while configurations written for Terraform Enterprise plan no change."
@@ -225,29 +225,37 @@ Rolling the provider back leaves the values on the server; the older provider ig
 
 ## Acceptance Criteria
 
-- [ ] AC-01: Each organization setting in Scope can be set, changed and imported; each with a reset
+- [x] AC-01: Each organization setting in Scope can be set, changed and imported; each with a reset
       value in D2 can be set back to it, and the API then reports it inheriting or at its default;
       removing any of them from configuration leaves the API value unchanged and plans no change.
-- [ ] AC-02: Each project setting in Scope can be set, changed, reset and imported, and removing it
+      Evidence: At `428a222` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, `STACKWEAVER_ACC_MEMBER_TOKEN` set to a member of the organization in no team) passed all 10 tests and every subtest, none skipped. `TestAccStackweaverOrganization_nativeSettings` passed.
+- [x] AC-02: Each project setting in Scope can be set, changed, reset and imported, and removing it
       from configuration leaves the API value unchanged and plans no change.
-- [ ] AC-03: Each workspace setting in Scope can be set, changed, reset and imported, and removing it
+      Evidence: Same run: `TestAccStackweaverProject_nativeSettings` passed.
+- [x] AC-03: Each workspace setting in Scope can be set, changed, reset and imported, and removing it
       from configuration leaves the API value unchanged and plans no change.
-- [ ] AC-04: A configuration written for Terraform Enterprise, using `tfe_organization`,
+      Evidence: Same run: `TestAccStackweaverWorkspace_nativeSettings` passed.
+- [x] AC-04: A configuration written for Terraform Enterprise, using `tfe_organization`,
       `tfe_project` and `tfe_workspace` with none of the native settings, applies against an
       organization, project and workspace whose native settings were set through the API, plans no
       change, and leaves the settings as they were; go-tfe's requests are unchanged by the feature.
-- [ ] AC-05: The stored VCS credential switch reads false on a new organization; a caller who may not
+      Evidence: Same run: `TestAccStackweaverTFEConfig_noNativeDrift` passed; the go-tfe golden request tests pass in `make test`.
+- [x] AC-05: The stored VCS credential switch reads false on a new organization; a caller who may not
       manage the organization gets "You do not have permission to update this organization"; a
       `cache_size_limit` above the deployment ceiling without a platform administrator token gets
       the cache limit sentence of D2.
-- [ ] AC-06: The default OpenTofu version can be set, changed and cleared back to the installation
+      Evidence: Same run: `TestAccStackweaverOrganization_storedVCSCredentials` passed including its subtest `member_without_manage_permission` (refused with "You do not have permission to update this organization"), and `TestAccStackweaverOrganization_cacheLimitCeiling` passed.
+- [x] AC-06: The default OpenTofu version can be set, changed and cleared back to the installation
       default by setting `""`, and removing it from configuration leaves it set.
-- [ ] AC-07: A create whose native settings the API refuses leaves an untainted organization or
+      Evidence: Same run: `TestAccStackweaverOrganization_defaultTofuVersion` passed.
+- [x] AC-07: A create whose native settings the API refuses leaves an untainted organization or
       project with its go-tfe attributes and a warning, and the next apply with a permitted value
       applies the native setting with an in-place update; an organization update that changes only
       native settings sends only the native PATCH.
-- [ ] AC-08: Registry docs and `spec/` files describe every attribute above, and the README names
+      Evidence: Same run: `TestAccStackweaverOrganization_createNativeRefused` and `TestAccStackweaverProject_createNativeRefused` passed; the `httptest` create and native-only update cases pass in `make test`.
+- [x] AC-08: Registry docs and `spec/` files describe every attribute above, and the README names
       Stackweaver 5.130.0 as the minimum.
+      Evidence: At `428a222` on 2026-12-09, the written check: each of the nine organization, five project and three workspace attributes of D2 appears in backticks in its `website/docs/r/` page and `spec/resources/tfe_*.md` file, none missing; `grep -n '5.130.0' README.md` finds README.md:59.
 
 ## Test Plan
 
@@ -284,7 +292,8 @@ Rolling the provider back leaves the values on the server; the older provider ig
       Evidence: the same command passes: the six TestWorkspace* unit tests and the golden test pass, the acceptance tests skip. Removing the CustomizeDiff call makes TestWorkspaceConfiguredEmptyPlansUpdate fail (`a configured "" over "ri-tofu-1" planned no change`); making the create refusal an error makes TestWorkspaceCreateNativeRefusedWarns fail (`returned an error, which taints the workspace`). `gofmt -l` on the changed files prints nothing, `go vet ./...`, `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass; in a full `go test ./internal/provider -count=1` only token-dependent upstream tests fail (TestAccTFE* and TestConfigureEnvOrganization, `required token could not be found`).
 - [x] T10 `website/docs/r/organization.html.markdown`, `website/docs/r/project.html.markdown`, `website/docs/r/workspace.html.markdown`, `spec/resources/tfe_organization.md`, `spec/resources/tfe_project.md`, `spec/resources/tfe_workspace.md`, `README.md` - every attribute of D2 with its reset value and the minimum Stackweaver 5.130.0; the AC-08 `grep` checks pass (AC-08)
       Evidence: the AC-08 written check: `grep -c` of each D2 attribute name in backticks finds every one of the nine organization attributes in website/docs/r/organization.html.markdown and spec/resources/tfe_organization.md, the five project attributes in project.html.markdown and tfe_project.md, and the three workspace attributes in workspace.html.markdown and tfe_workspace.md (none was present before, the pages only listed TFE attributes); `grep -n '5.130.0' README.md` finds the compatibility line (README.md:59). Each entry gives the reset value and says leaving the attribute out keeps the server value; no en or em dash was added.
-- [ ] T11 acceptance run - every acceptance test above on a slot behind a TLS terminator, with `STACKWEAVER_ACC_MEMBER_TOKEN` set; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-07)
+- [x] T11 acceptance run - every acceptance test above on a slot behind a TLS terminator, with `STACKWEAVER_ACC_MEMBER_TOKEN` set; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-07)
+      Evidence: `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `428a222` against slot 11 (Stackweaver `f55ab24b2`, TLS terminator on localhost:9411, `STACKWEAVER_ACC_MEMBER_TOKEN` set) on 2026-12-09: 10 passed, 0 failed, 0 skipped, the member subtest included; recorded under AC-01 to AC-07.
 
 ## Open Questions
 
