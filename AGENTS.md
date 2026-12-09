@@ -43,7 +43,9 @@ here; the Stackweaver repository records each one in its provider plan
   Keep Stackweaver deltas in marked seams so backports stay small.
 - Conventional commits (`feat(provider): ...`, `fix(client): ...`). Never credit an AI
   assistant. Never use em-dashes or en-dashes.
-- Feature work lands through one PR per feature, merged by the owner.
+- Feature work lands through one PR per feature. The agent merges a PR that is a contract-verified
+  change under the `contract_verified_merge` classes in `.vh-adlc/loop.yaml` (vh-adlc 0.48.0 or later);
+  the owner merges every other PR.
 
 ## Local commands
 
