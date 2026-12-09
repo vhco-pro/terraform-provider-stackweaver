@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Reviewed text at b993335 (R-5: no blocking; two items deferred to implementation); awaiting the owner's renewed acceptance."
+status: planned
+status_description: "Accepted again at b993335 on 2026-12-09; implementing T5 onwards."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -285,6 +285,9 @@ neither the second user nor the declared administrator, so it reads `platform_ad
 - [ ] T8 `internal/provider/data_source_current_user.go`, `internal/stackweaver/ansible_job.go`, `internal/provider/resource_stackweaver_ansible_job.go` - the D3 seam and the job's `placement`; T7's unit tests pass (AC-03, AC-06)
 - [ ] T9 `website/docs/`, `website/docs/index.html.markdown`, the new `spec/` files, `spec/README.md`, `README.md` - every surface of D1 to D3 and the platform administrator token note; the AC-07 `grep` checks pass (AC-07)
 - [ ] T10 acceptance run - every acceptance test above on a slot behind a TLS terminator with the admin, ordinary, second-user, declared-administrator and VCS fixtures, a launcher for AC-06, and two runs for AC-04 (with and without the mirror variables); all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-06)
+
+- [ ] T11 `internal/provider/resource_stackweaver_platform_admin_test.go` - `TestAccStackweaverPlatformAdmin_forbidden` runs with `STACKWEAVER_ACC_ORDINARY_TOKEN`, skipping with a message naming it when unset; the test compiles and skips without `TF_ACC` (AC-01; D-02)
+- [ ] T12 Stackweaver repository `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md` and `docs/internal/plans/features/vcs/multiple-vcs-connections-per-organization-plan.md` - the `stackweaver_vcs_connection` rows name `vcs_provider`, delivered as a docs-only Stackweaver commit; `grep vcs_provider` finds both rows (AC-07; D-01)
 
 ## Open Questions
 
