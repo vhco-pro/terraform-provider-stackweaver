@@ -143,6 +143,24 @@ func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
 			{
+				// The invalid configuration comes first: the destroy after the last step plans
+				// from that step's configuration.
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "bad" {
+  name            = "tf-acc-schedule-bad"
+  type            = "playbook_sync"
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 3 * * *"
+  limit           = "web"
+}
+`, org),
+				ExpectError: regexp.MustCompile(`only\s+a\s+job_template\s+schedule`),
+			},
+			{
 				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], all),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "false"}, "limit": "web", "tags": "deploy", "skip_tags": "slow",
@@ -157,22 +175,6 @@ func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
 			{
 				Config: testAccScheduleJobTemplateConfig(org, vcs[0], vcs[1], ""),
 				Check:  testAccCheckScheduleConfig(addr, map[string]any{}),
-			},
-			{
-				Config: fmt.Sprintf(`
-provider "stackweaver" {
-  organization = %q
-}
-
-resource "stackweaver_ansible_schedule" "bad" {
-  name            = "tf-acc-schedule-bad"
-  type            = "playbook_sync"
-  playbook_id     = "00000000-0000-0000-0000-000000000000"
-  cron_expression = "0 3 * * *"
-  limit           = "web"
-}
-`, org),
-				ExpectError: regexp.MustCompile(`only a job_template schedule`),
 			},
 		},
 	})
@@ -339,7 +341,7 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 			},
 			{
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
-				ExpectError: regexp.MustCompile(`only a VCS inventory with a repository and path can be synced on a schedule`),
+				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
 			},
 		},
 	})

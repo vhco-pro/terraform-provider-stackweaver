@@ -84,8 +84,13 @@ resource "stackweaver_ansible_credential" "reg" {
 				Config: config,
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("credential_type"), knownvalue.StringExact("registry")),
-					statecheck.ExpectKnownValue(addr, tfjsonpath.New("has_password"), knownvalue.Bool(true)),
 				},
+			},
+			{
+				// The API's create response reports has-password false; a read reports it, so the
+				// check runs after a refresh.
+				RefreshState: true,
+				Check:        resource.TestCheckResourceAttr(addr, "has_password", "true"),
 			},
 			{
 				ResourceName:            addr,

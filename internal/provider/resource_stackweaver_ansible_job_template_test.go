@@ -77,6 +77,10 @@ func testAccJobTemplateRunSettingsConfig(org, connection, repository, pool, imag
 		settings += fmt.Sprintf("  identity_binding_id = %q\n", binding)
 	}
 	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
 resource "stackweaver_project" "p" {
   organization = %[1]q
   name         = "tf-acc-jt-run-settings"
