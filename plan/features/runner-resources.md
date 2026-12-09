@@ -379,6 +379,7 @@ unknown resource types in state, so the release notes say to remove them from st
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
       new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver
       provider plan table matches D6.
+      Evidence: R-5 at `c32ad41`: not met. The README names no Stackweaver release carrying #1261 (T15) and the Stackweaver provider plan table does not match D6 yet (T16).
 
 ## Test Plan
 
@@ -462,6 +463,7 @@ None.
 | 2026-12-08 | R-3 | spec | `6dafa35` | claude-opus-5-5 | procedural | 1 blocking, 3 should-fix, 1 nit; revised |
 | 2026-12-08 | R-4 | spec | `8e6bdae` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; deferred to implementation, acceptance requested |
 | 2026-12-09 | R-4 | spec | `8e6bdae` | n/a | n/a | accepted by owner |
+| 2026-12-09 | R-5 | implementation | `c32ad41` | claude-opus-5-5 | procedural | 11 of 12 criteria met; AC-12 not met (README release line and Stackweaver plan table); 1 should-fix, 1 nit |
 
 ### R-1
 
@@ -680,3 +682,69 @@ SEVERITY: nit
 WHERE: Design D1 (Import IDs paragraph, run image `<organization>/<run image id>`); Test Plan (AC-03 row, import step)
 EVIDENCE: The R-3 revision added the import ID `<organization>/<run image id>`, and the organization is never read back (D1 `organization` row). Nothing checks that the image belongs to the organization the ID names. With a mistyped organization, `ImportStateVerify` still passes on a correct import, but the next plan shows a ForceNew replacement of `organization`. Applying that replacement deletes the image, and `run_images.go:306-323` then clears it from every workspace, template, inventory source, project and organization that selected it. The plan shows the replacement before the user applies it.
 PROPOSAL: On import, list `GET /organizations/:name/run-images` for the named organization and fail the import with a message naming both values when the id is missing from that list.
+
+### R-5
+
+TARGET: c32ad4101a40b2cd6cab403c8f60cad9f9a25192
+
+CRITERION: AC-01 An identity binding can be created on a pool, changed in place, imported and destroyed; removing the annotations of a binding whose mechanism needs none clears them; changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
+VERDICT: met
+EVIDENCE: /home/m/code/provider-acc/acc-env.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -v, c32ad41 against slot 11 (Stackweaver f55ab24b2), TestAccStackweaverIdentityBinding_basic (ExpectError on mechanism bogus, create, in-place update plancheck, ImportStateVerify, replace plancheck on agent_pool_id) and TestAccStackweaverIdentityBinding_clearAnnotations (API GET shows no annotations after removal) PASS; make test passes TestIdentityBindingCreateDocument, TestIdentityBindingUpdateDocument and TestIdentityBindingResourceValidators, none
+
+CRITERION: AC-02 A pull Secret can be created with a registry credential, changed, imported and destroyed, and a `reference` Secret applies without a credential.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverPullSecret_basic PASS; TestPullSecretDocuments and TestPullSecretReadMapping pass in make test, none
+
+CRITERION: AC-03 A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces it; an empty `digest` fails at plan.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverRunImage_basic PASS (ExpectEmptyPlan after refresh, update plancheck, digest removed and read empty through the API, import with <organization>/<id> and ImportStateVerify, replace plancheck on kind); TestRunImageResourceSchema (empty digest refused by the plan-time validator), TestRunImageDocuments, TestRunImageReadKeepsOrganization and TestRunImageImportChecksOrganization pass, none
+
+CRITERION: AC-04 An agent pool can set, change and import every native setting, and setting every reset value leaves the pool reading like a new one; a configuration that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose native settings the API refuses leaves an untainted pool and a warning, and the next apply sends only the native PATCH.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverAgentPool_nativeSettings (set, change, import, reset values checked through the API, tfe_agent_pool ExpectEmptyPlan) and TestAccStackweaverAgentPool_createNativeRefused (untainted, in-place update of cpu_limit) PASS; unit TestAgentPoolCreateNativeRefusedWarns (one warning naming cpu_limit and the API sentence), TestAgentPoolNativePatchCarriesOnlyNative (native-only update sends one PATCH and no go-tfe request), TestAgentPoolResetValuesReadLikeANewPool and TestAgentPoolGoTFERequestsMatchGolden pass, warning text asserted only in the unit test
+
+CRITERION: AC-05 The agent pool data source returns the native settings and the queue depth, and with a key that may read the pool but not its queue depth it still returns the pool, with the queue depth null and a warning.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverAgentPoolDataSource_native PASS; TestAgentPoolDataSourceQueueDepthForbidden (403 leaves queue depth null, one warning naming runner:register, settings kept) and TestAgentPoolDataSourceQueueDepthOtherErrorFails pass in go test -v, the 403 path is proven against httptest only
+
+CRITERION: AC-06 Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at plan with the provider's sentence.
+VERDICT: met
+EVIDENCE: same acceptance run against slot 11 running the #1261 branch merged at f55ab24b2, TestAccStackweaverAgentPoolPolicy_relationships (set, change, clear, each relationship read through the API) and TestAccStackweaverWorkspace_remoteClearsPool (API shows no agent-pool relationship, empty plan, ExpectError with the provider sentence) PASS; TestAgentPoolPolicyRelationshipBytes and TestWorkspaceRemoteWithPoolFailsAtPlan pass, #1261 is unmerged so proven on its branch only
+
+CRITERION: AC-07 The identity binding data source finds a binding by name; it errors on no match and on a match in two pools, including when the two matches are on different pages, and `agent_pool_id` or `hosted` resolves the ambiguity, including a customer binding named like the hosted one.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverIdentityBindingDataSource_lookup PASS; go test -v passes TestIdentityBindingLookupTwoPools, TestIdentityBindingLookupAcrossPages, TestIdentityBindingLookupHostedVersusCustomer and TestIdentityBindingLookupNoMatch; the slot API's organization list emits next-page/total-pages from NewPaginationMeta (backend/internal/api/v2/jsonapi/document.go:90-120), which eachPage follows, ambiguity and paging proven against httptest
+
+CRITERION: AC-08 The pull Secret and run image data sources find an object by id and by name.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverPullSecretDataSource_basic and TestAccStackweaverRunImageDataSource_basic PASS; TestPullSecretLookup and TestRunImageLookup pass, none
+
+CRITERION: AC-09 Opening the JIT token ephemeral resource returns a token that registers a launcher once, and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverAgentPoolJITToken_basic PASS (first launcher appears in /organizations/:name/runners, no jit_token entry and no token value in state). I reran it with RUNNER_HEALTH_ADDR=off and it failed with "a second launcher kept running with the same token", and the second launcher logged "registration failed (attempt 1), retrying: status 401 ... invalid or revoked API token". So the API does refuse reuse of the token, which establishes "once". The committed check does not establish it: see F-01
+
+CRITERION: AC-10 The hosted capacity data source reads the organization's capacity for a member and surfaces the 403 for a non-member.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, STACKWEAVER_ACC_OTHER_ORG_TOKEN set, TestAccStackweaverHostedCapacityDataSource_basic PASS (member reads max_concurrent_jobs, launchers_online, pool_id; other organization's owner gets the case-insensitive "you are not a member of this organization"); TestHostedCapacityDataSourceRefusals passes the 403 and 404 sentences unchanged, the live refusal comes from the org wall, not the handler
+
+CRITERION: AC-11 The effective settings data source returns each setting's value and level for each of the four object kinds.
+VERDICT: met
+EVIDENCE: same acceptance run, c32ad41, slot 11, TestAccStackweaverEffectiveSettingsDataSource_kinds PASS; TestEffectiveSettingsDataSourceKinds passes, none
+
+CRITERION: AC-12 Every spec file Scope names exists or is updated with the surface and wire contract it describes, registry docs describe every new and changed attribute, including the agent pool resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver provider plan table matches D6.
+VERDICT: not met
+EVIDENCE: Checked at c32ad41. Every spec file named in Scope exists and was changed on the branch. The #1261 files state the data array and the [] clearing rule. Every native attribute appears in website/docs/r/agent_pool.html.markdown and website/docs/d/agent_pool.html.markdown, the ephemeral page exists, and spec/README.md lists all nine new names, all from 4f3872a. Two parts fail. First, README.md's Compatibility section (lines 46-58) names only Stackweaver 5.97.0 and no release carrying #1261. Second, in the Stackweaver repository, git show origin/main (866386a4e, 2026-12-09) of docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251 still lists the hosted max_concurrent_jobs and placement_group on the stackweaver_agent_pool row, and :253 does not name the follow-up resource or #1285. T15 and T16 are unticked.
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan (AC-09 row); internal/provider/ephemeral_resource_stackweaver_agent_pool_jit_token_test.go TestAccStackweaverAgentPoolJITToken_basic
+EVIDENCE: The test counts the second launcher as refused when it exits non-zero within 60 seconds. Neither launcher sets RUNNER_HEALTH_ADDR, so both default to ":9090" (backend/internal/launcher/main.go:119, :138). serveHealth listens before Register (launcher.go:242-250), so the second launcher fails on the port held by the first, whatever happens to the token. A refused token does not make the launcher exit: with RUNNER_HEALTH_ADDR=off the same test failed after 65 s with "a second launcher kept running with the same token", and its log showed "registration failed (attempt 1), retrying: status 401 ... invalid or revoked API token". So the standing test passes on a port collision, would also pass if tokens were reusable, and fails a correct implementation on a host where the port does not collide.
+PROPOSAL: Give each launcher its own health address (or RUNNER_HEALTH_ADDR=off). Count the second launcher as refused when its output shows the 401 "invalid or revoked API token" registration failure within a bounded wait, then stop it, rather than relying on a non-zero exit.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Tasks T15; frontmatter status_description
+EVIDENCE: 4f3872a "docs(provider): document the runner resources" adds every spec, website and spec/README.md change T15 lists. T15 is still unticked, and status_description says "docs tasks T15 and T16 open", without saying that only the README #1261 release line remains of T15.
+PROPOSAL: When the README line lands, tick T15 with evidence covering 4f3872a.
