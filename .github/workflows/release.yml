@@ -1,38 +1,22 @@
 # Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
-# Standard Terraform-provider release: push a vX.Y.Z tag -> goreleaser builds,
-# GPG-signs the checksums, and publishes a GitHub release the Terraform Registry ingests.
 name: Release
+
+# Started by the exact tag the App pushed in ci.yml, or by a tag pushed by hand.
+# go-release-workflow checks the tagged source with go-ci-action, then GoReleaser
+# builds, signs the SHA256SUMS and publishes the GitHub release the Terraform
+# Registry ingests.
+# Needs: GPG_PRIVATE_KEY (secret), the passphraseless VHCO Pro release signing key
+# registered with the Terraform Registry for the vhco-pro namespace.
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+    tags: ['v*.*.*']
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  goreleaser:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Import GPG key
-        id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@v7
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          version: latest
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
+  release:
+    permissions:
+      contents: write
+    uses: vhco-pro/go-release-workflow/.github/workflows/go-release.yml@340efc6c5ea6e64ad89e9bb241f264524a9c1532 # v0.1.4
+    secrets:
+      pgp-private-key: ${{ secrets.GPG_PRIVATE_KEY }}

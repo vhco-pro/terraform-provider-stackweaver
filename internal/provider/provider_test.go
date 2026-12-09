@@ -334,6 +334,12 @@ func TestConfigureEnvOnCloudUsingConfigFiles(t *testing.T) {
 	// tests that the provider sends a warning when running on cloud (checked using TFE_AGENT_VERSION)
 	// and using a token from configuration files
 
+	// Stackweaver: this test runs service discovery against app.terraform.io, so it needs the
+	// internet and runs with the acceptance tests rather than in a plain `go test ./...`.
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("needs app.terraform.io service discovery; set TF_ACC to run it")
+	}
+
 	// removes TFE_TOKEN for the test so token will be from configuration files
 	t.Setenv("TFE_TOKEN", "")
 	t.Setenv("TFC_AGENT_VERSION", "1.0")

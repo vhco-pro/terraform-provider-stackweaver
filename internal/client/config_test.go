@@ -189,9 +189,12 @@ func TestConfig_configureSetsTokenSource(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if tc.tokenEnvVariable != "" {
-				t.Setenv("TFE_TOKEN", tc.tokenEnvVariable)
-			}
+			// Stackweaver: read CLI credentials from the fixtures, never from the machine
+			// running the test, so the credential-files case finds its token anywhere and a
+			// developer's TFE_TOKEN cannot change the expected source.
+			t.Setenv("HOME", "test-fixtures/cli-config-files/home")
+			t.Setenv("TF_CLI_CONFIG_FILE", "test-fixtures/cli-config-files/no-terraformrc")
+			t.Setenv("TFE_TOKEN", tc.tokenEnvVariable)
 
 			config, err := configure("app.terraform.io", tc.tokenProviderArgument, true)
 

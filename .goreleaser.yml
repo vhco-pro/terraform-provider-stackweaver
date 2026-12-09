@@ -53,6 +53,11 @@ release:
       name_template: '{{ .ProjectName }}_{{ .Version }}_manifest.json'
   draft: false
   prerelease: auto
+  # Shared retry policy (vhco-pro/docs knowledge/tag-driven-go-releases.md, Failure and retry):
+  # a retry never replaces published assets or a partial draft.
+  replace_existing_artifacts: false
+  replace_existing_draft: false
+  use_existing_draft: true
 
 snapshot:
   version_template: '{{ incpatch .Version }}'
