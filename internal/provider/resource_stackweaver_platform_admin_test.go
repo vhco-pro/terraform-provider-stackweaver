@@ -534,13 +534,16 @@ func TestAccStackweaverPlatformAdmin_declared(t *testing.T) {
 	})
 }
 
+// TestAccStackweaverPlatformAdmin_forbidden plans with STACKWEAVER_ACC_ORDINARY_TOKEN, a user token
+// of a user who is not a platform administrator, and expects the missing-token error at plan.
+// TFE_TOKEN is not used: on a slot it often belongs to the declared administrator.
 func TestAccStackweaverPlatformAdmin_forbidden(t *testing.T) {
-	v := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_SECOND_USER_EMAIL")
+	v := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORDINARY_TOKEN", "STACKWEAVER_ACC_SECOND_USER_EMAIL")
 	tfresource.Test(t, tfresource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				Config:      testAccPlatformAdminConfig(os.Getenv("TFE_TOKEN"), v[0]),
+				Config:      testAccPlatformAdminConfig(v[0], v[1]),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`platform\s+administrator\s+checkbox`),
 			},
