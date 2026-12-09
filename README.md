@@ -84,8 +84,48 @@ make fmt vet lint # format, vet, lint
 ```
 
 Run acceptance tests against a live Stackweaver stack with a Terraform CLI dev override
-(`~/.terraformrc` `dev_overrides` → the built binary; see the Registry docs). CI runs build + unit;
+(`~/.terraformrc` `dev_overrides` pointing at the built binary; see the Registry docs). CI runs build + unit;
 full acceptance is driven locally because it needs a running stack.
+
+## Releases
+
+Releases follow the shared vhco delivery standard
+([tag-driven Go releases](https://github.com/vhco-pro/docs/blob/main/knowledge/tag-driven-go-releases.md)),
+in the same arrangement as
+[terraform-provider-garage](https://github.com/vhco-pro/terraform-provider-garage):
+
+1. Every branch push runs CI (`.github/workflows/ci.yml`): the shared
+   [go-ci-action](https://github.com/michielvha/go-ci-action) plus the build and unit jobs.
+2. When the checks pass on `main`, [version-workflow](https://github.com/vhco-pro/version-workflow)
+   computes the next version with GitVersion's bundled configuration from the Conventional
+   Commit subjects (`feat` is minor; `fix`, `chore`, `perf`, `refactor` and `revert` are patch) and
+   pushes the exact `vX.Y.Z` tag. A branch whose open PR carries the `release:preview` label
+   gets a prerelease tag instead; every other branch only computes the version.
+3. The tag push starts `.github/workflows/release.yml`, which calls
+   [go-release-workflow](https://github.com/vhco-pro/go-release-workflow): it checks the tagged
+   source again, then GoReleaser builds, signs the SHA256SUMS and publishes the GitHub release
+   the Terraform Registry ingests.
+
+The repository needs the `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret
+of the `vhco-release-bot` App, and the `GPG_PRIVATE_KEY` secret holding the signing key below.
+
+### Verify a release
+
+Each release publishes `terraform-provider-stackweaver_<version>_SHA256SUMS` and its detached
+signature `terraform-provider-stackweaver_<version>_SHA256SUMS.sig`, made with the VHCO Pro release
+signing key registered for the `vhco-pro` Terraform Registry namespace. The public key is
+[`release-signing-key.asc`](release-signing-key.asc), and its primary fingerprint is:
+
+```text
+9A5CD8F7CF9617B1C57F359ED61B8A7F2C06BAB6
+```
+
+```sh
+gpg --import release-signing-key.asc
+gpg --fingerprint release@vhco.pro
+gpg --verify terraform-provider-stackweaver_<version>_SHA256SUMS.sig terraform-provider-stackweaver_<version>_SHA256SUMS
+shasum -a 256 --check --ignore-missing terraform-provider-stackweaver_<version>_SHA256SUMS
+```
 
 ## License
 

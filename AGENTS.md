@@ -52,14 +52,20 @@ here; the Stackweaver repository records each one in its provider plan
 | Purpose | Command |
 | --- | --- |
 | Build and vet | `go build ./... && go vet ./...` |
-| Unit tests (what CI runs) | `make test` |
-| Lint | `golangci-lint run --new-from-rev=origin/main` (main carries existing findings; new code adds none) |
+| Unit tests (what CI runs) | `make test`; a plain `go test ./...` without `TF_ACC` skips the same live-stack tests |
+| Lint | `golangci-lint run` at v2.15.0, the version `go-ci-action` pins (the whole module, as CI lints it) |
 | Acceptance tests | `make testacc` against a live Stackweaver stack, with `TFE_HOSTNAME`, `TFE_TOKEN` and a `~/.terraformrc` `dev_overrides` block pointing at the built binary |
 
 For acceptance runs from the Stackweaver monorepo, provision an isolated worktree slot with
 `scripts/agent-slot.sh create` in a monorepo worktree and point `TFE_HOSTNAME` at that slot's
 API, never at a shared stack. A test cleans up only the objects it created.
 
-The repository is public: hosted CI (`.github/workflows/ci.yml`) runs on pull requests and
-`main`. A release is a pushed `vX.Y.Z` tag; `release.yml` builds with goreleaser, signs and
-publishes the GitHub release the Terraform Registry ingests.
+The repository is public: hosted CI (`.github/workflows/ci.yml`) runs on every branch push and
+calls the shared `go-ci-action` beside the build and unit jobs. Releases follow the shared
+tag-driven Go release (central `knowledge/tag-driven-go-releases.md`): when CI passes on `main`,
+`vhco-pro/version-workflow` computes the version with GitVersion's bundled configuration and
+pushes the exact `vX.Y.Z` tag, and the tag push runs `release.yml`, which calls
+`vhco-pro/go-release-workflow` to check, build with goreleaser, sign the SHA256SUMS and publish the
+GitHub release the Terraform Registry ingests. Commit subjects decide the version: never write
+the major-bump markers in a commit message. A `release:preview` label on an open PR publishes
+prereleases of its branch.
