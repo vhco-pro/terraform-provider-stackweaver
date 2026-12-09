@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Back to draft: the VCS connection data source cannot use the reserved attribute name provider; revision pending."
+status_description: "Revised after implementation found a reserved attribute name (vcs_provider); awaiting R-5 and renewed acceptance."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -58,6 +58,11 @@ with the platform administrator checkbox. Without one the API answers a bare "No
 provider turns into an error saying which token is needed. The work item list reads at most the
 newest `limit` items and filters by kind within them, so an organization's growing history of syncs
 is not read on every plan.
+
+Change since acceptance at `4344b8b`: the VCS connection data source's provider argument and
+attribute are named `vcs_provider`, because Terraform reserves `provider` as a meta-argument and the
+plugin framework refuses it; the job placement acceptance test names the VCS fixture variables it
+needs. Nothing else changes.
 
 Planned proof: unit tests on every request and lookup, and acceptance tests against a Stackweaver
 worktree slot, including a platform administrator token. Nothing is executed yet. No owner question
@@ -176,10 +181,13 @@ null to 0 or `""`.
   mirror is configured (`platform_settings_deployment.go:28-29`, `:87-99`); when present it carries
   URLs without user information and secrets only as `has_token` per Galaxy server and
   `has_ca_certificates`, as the API returns them.
-- `stackweaver_vcs_connection`: arguments `organization`, then `provider` with `account_name`
-  (compared case-insensitively), or `installation_id`; returns `id`, `provider`, `account_name`,
+- `stackweaver_vcs_connection`: arguments `organization`, then `vcs_provider` with `account_name`
+  (compared case-insensitively), or `installation_id`; returns `id`, `vcs_provider`, `account_name`,
   `account_type`, `installation_id`. No match and more than one match are errors, the second listing
   the matches.
+  The API's `provider` member (`github` or `azure_devops`) maps to `vcs_provider`: Terraform reserves
+  `provider` as a meta-argument, and the plugin framework refuses a root attribute of that name
+  (`ReservedResourceAttributeNames` in terraform-plugin-framework v1.19.0).
 - `stackweaver_work_item` (by `id`, JSON:API type `work-items`): `kind`, `status`, `triggered_by`,
   `image`, `image_level`, `timeout_seconds`, `commit`, `error_message`, `output` (sent only by the
   single read, `work_items.go:130`), `queued_at`, `started_at`, `finished_at` (nullable until set,
@@ -257,8 +265,8 @@ neither the second user nor the declared administrator, so it reads `platform_ad
 | AC-02 | Acceptance `TestAccStackweaverPlatformAdminsDataSource_basic` with the admin token: the list contains the declared administrator with `declared = true` and a granted user with `false`. |
 | AC-03 | Acceptance `TestAccStackweaverCurrentUser_platformRole`: with `STACKWEAVER_ACC_ADMIN_TOKEN` it expects `is_site_admin = true`, `platform_admin_declared = false`, `can_create_organizations = true`; with `STACKWEAVER_ACC_ORDINARY_TOKEN` (a user token of a user who is not a platform administrator, such as the second user before the grant) it expects `is_site_admin = false` and `platform_admin_declared = false`, and `can_create_organizations` as the slot's `organization_creation` setting gives it |
 | AC-04 | Acceptance `TestAccStackweaverPlatformSettingsDataSource_basic`: `deployment.run_timeout_default` matches the slot, and `mirror` is null unless `STACKWEAVER_ACC_MIRROR=1`, when that assertion is skipped. `TestAccStackweaverPlatformSettingsDataSource_mirror`, which runs only with `STACKWEAVER_ACC_MIRROR=1` against a slot API started with `STACKWEAVER_GALAXY_SERVERS` naming a server, its `STACKWEAVER_GALAXY_SERVER_<NAME>_TOKEN`, `STACKWEAVER_JOB_CA_FILE` pointing at a PEM file and `STACKWEAVER_JOB_HTTPS_PROXY=http://user:secret@proxy.example:3128` (`core/settings/mirror.go:15-66`): `has_token` and `has_ca_certificates` are true, and `terraform show -json` contains neither the Galaxy token, the PEM text nor `secret`. Evidence comes from two runs, one API without and one with the mirror variables |
-| AC-05 | Unit tests: case-insensitive match, two connections with the same account name on different providers resolved by `provider`, and an ambiguous match listing both. Acceptance `TestAccStackweaverVCSConnectionDataSource_basic` with `STACKWEAVER_ACC_VCS_CONNECTION_ID`. |
-| AC-06 | Unit tests: with `limit = 150` the list requests exactly two pages and stops; a rare `kind` present only beyond the window is not returned and no further page is requested; with `limit = 200`, a page 2 that repeats the last item of page 1 yields 199 unique items and no third page request; the list omits `output`; null `queue_cap` and timestamps stay null. Acceptance `TestAccStackweaverWorkItemDataSources_basic` and `TestAccStackweaverRunPlacementDataSource_basic` on a slot with a launcher: after an inventory sync and an OpenTofu run finish, both read `status` and a placement with a `driver`, and `stackweaver_work_items` with `limit = 1` returns the item `GET /organizations/:name/work-items?page[size]=1` returns at the same moment, read through the API in the same step; `TestAccStackweaverAnsibleJob_placement` reads the job's placement |
+| AC-05 | Unit tests: case-insensitive match, two connections with the same account name on different providers resolved by `vcs_provider`, and an ambiguous match listing both; the data source schema passes the framework's `ValidateImplementation` (no reserved attribute name). Acceptance `TestAccStackweaverVCSConnectionDataSource_basic` with `STACKWEAVER_ACC_VCS_CONNECTION_ID`. |
+| AC-06 | Unit tests: with `limit = 150` the list requests exactly two pages and stops; a rare `kind` present only beyond the window is not returned and no further page is requested; with `limit = 200`, a page 2 that repeats the last item of page 1 yields 199 unique items and no third page request; the list omits `output`; null `queue_cap` and timestamps stay null. Acceptance `TestAccStackweaverWorkItemDataSources_basic` and `TestAccStackweaverRunPlacementDataSource_basic` on a slot with a launcher: after an inventory sync and an OpenTofu run finish, both read `status` and a placement with a `driver`, and `stackweaver_work_items` with `limit = 1` returns the item `GET /organizations/:name/work-items?page[size]=1` returns at the same moment, read through the API in the same step; `TestAccStackweaverAnsibleJob_placement`, with `STACKWEAVER_ACC_VCS_CONNECTION_ID` and `STACKWEAVER_ACC_VCS_REPOSITORY` (a repository holding `ping.yml`) for the playbook it launches, reads the job's placement |
 | AC-07 | Written check: each surface named in D1 to D3 appears in its `website/docs/` page and `spec/` file and in `spec/README.md` (`grep` per name in each), and `website/docs/index.html.markdown` names `tfe_terraform_version`, the `stackweaver_organizations` admin listing, `stackweaver_platform_admin` and `stackweaver_platform_admins` as needing a platform administrator token |
 
 ## Tasks
