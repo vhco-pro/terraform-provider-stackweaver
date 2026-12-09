@@ -51,6 +51,31 @@ verification_rungs:
       paths: ["internal/**", "go.mod", "go.sum"]
     procedure: Run the acceptance tests every criterion's Test Plan row names (TF_ACC=1 go test ./internal/provider/ -run <names>) against an isolated Stackweaver worktree slot that runs the API version the feature targets, with a dev_overrides build of this head, and record the command, the Stackweaver commit and the result.
 
+  - name: feature-docs
+    when:
+      paths: ["plan/**"]
+    procedure: Run the vh-adlc binary's lint on every changed feature document under plan/ (vh-adlc lint <doc> --repo . --plugin-pin <pin>) and record the result.
+
+# Owner direction 2026-12-09: provider work against the Stackweaver API is a fixed contract; it
+# merges through these gates without a separate owner approval. New surface still needs an
+# accepted spec, and anything the semantic checks in vh-adlc authority.md exclude goes to the owner.
+contract_verified_merge:
+  owner_gated_paths:
+    - .goreleaser.yml
+    - .golangci.yml
+    - GNUmakefile
+    - terraform-registry-manifest.json
+    - version/**
+  classes:
+    - name: provider-acceptance
+      contract: The TFE and native Stackweaver API wire contracts, decided by the unit, lint and acceptance suites against a live Stackweaver API at the targeted version.
+      paths: ["internal/**", "docs/**", "website/**", "examples/**", "spec/**", "plan/**", "test/**", "go.mod", "go.sum", "README.md"]
+      rungs: [build, unit, lint, acceptance]
+    - name: follow-up-verdicts
+      contract: The feature-document format, decided by the vh-adlc document lint.
+      paths: ["plan/**"]
+      rungs: [feature-docs]
+
 ci_trigger: automatic
 implement_worktree: isolated
 findings_document: on_request
