@@ -853,6 +853,7 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 		r := resourceTFEWorkspace()
 		state, diags := levelSDKApply(t, r, meta, nil, map[string]any{
 			"name": "network", "organization": "acme", "description": "first", "terraform_version": "1.9.0",
+			"run_timeout": 3600, "run_image_id": "ri-1", "identity_binding_id": "ib-1",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
@@ -861,6 +862,7 @@ func TestLevelSettingsGoTFERequestsMatchGolden(t *testing.T) {
 
 		_, diags = levelSDKApply(t, r, meta, state, map[string]any{
 			"name": "network", "organization": "acme", "description": "second", "terraform_version": "1.10.0",
+			"run_timeout": 0, "run_image_id": "", "identity_binding_id": "ib-2",
 		})
 		if diags.HasError() {
 			t.Fatal(diags)
