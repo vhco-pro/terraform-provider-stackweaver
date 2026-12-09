@@ -1,6 +1,7 @@
 ---
-status: planned
-status_description: "Planned; tasks written; implementation after the pilot groups."
+status: in-progress
+status_description: "Implementing on feat/platform-discovery."
+branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
 covers:
