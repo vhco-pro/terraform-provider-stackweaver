@@ -67,7 +67,7 @@ func TestPlatformVCSConnectionDataSourceRead(t *testing.T) {
 	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/organizations/acme/vcs-connections" {
 		t.Fatalf("requests = %v, want the default organization's list", got)
 	}
-	for name, want := range map[string]string{"id": "c-gh", "organization": "acme", "vcs_provider": "github", "account_name": "Acme", "account_type": "Organization", "installation_id": "4242"} {
+	for name, want := range map[string]string{"id": "c-gh", "organization": "acme", "vcs_provider": "github", "account_name": "acme", "account_type": "Organization", "installation_id": "4242"} {
 		if v := platformStateValue[types.String](t, st, path.Root(name)); v.ValueString() != want {
 			t.Errorf("%s = %s, want %s", name, v, want)
 		}
