@@ -550,3 +550,19 @@ func TestAccStackweaverPlatformAdmin_forbidden(t *testing.T) {
 		},
 	})
 }
+
+// TestPlatformAdminComputedAttributesKeepState pins that the computed attributes keep their state
+// values when the plan has no other change: a case-only email change keeps email from state, and
+// declared and user_id must not become unknown with it, or the plan shows an update.
+func TestPlatformAdminComputedAttributesKeepState(t *testing.T) {
+	var resp resource.SchemaResponse
+	NewPlatformAdminResource().Schema(context.Background(), resource.SchemaRequest{}, &resp)
+	declared, ok := resp.Schema.Attributes["declared"].(schema.BoolAttribute)
+	if !ok || len(declared.PlanModifiers) == 0 {
+		t.Errorf("declared has no plan modifier; a case-only email change plans it as known after apply")
+	}
+	userID, ok := resp.Schema.Attributes["user_id"].(schema.StringAttribute)
+	if !ok || len(userID.PlanModifiers) == 0 {
+		t.Errorf("user_id has no plan modifier")
+	}
+}

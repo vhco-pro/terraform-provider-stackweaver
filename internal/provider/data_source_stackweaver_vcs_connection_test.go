@@ -130,7 +130,8 @@ data "stackweaver_vcs_connection" "by_name" {
 `, org, vcsProvider, strings.ToUpper(account))
 	checks := []tfresource.TestCheckFunc{
 		tfresource.TestCheckResourceAttr("data.stackweaver_vcs_connection.by_name", "id", id),
-		tfresource.TestCheckResourceAttr("data.stackweaver_vcs_connection.by_name", "account_name", account),
+		// The lookup keeps the configured spelling; Terraform refuses a data source that changes it.
+		tfresource.TestCheckResourceAttr("data.stackweaver_vcs_connection.by_name", "account_name", strings.ToUpper(account)),
 	}
 	if installation != "" {
 		config += fmt.Sprintf(`

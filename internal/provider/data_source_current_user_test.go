@@ -146,49 +146,57 @@ func TestAccStackweaverCurrentUser_platformRole(t *testing.T) {
 	v := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ADMIN_TOKEN", "STACKWEAVER_ACC_ORDINARY_TOKEN")
 	admin, ordinary := v[0], v[1]
 
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps: []resource.TestStep{
-			{
-				Config: fmt.Sprintf(`
-provider "stackweaver" {
-  alias = "admin"
-  token = %q
-}
-
-provider "stackweaver" {
-  alias = "ordinary"
-  token = %q
-}
-
-data "stackweaver_current_user" "admin" {
-  provider = stackweaver.admin
-}
-
-data "stackweaver_current_user" "ordinary" {
-  provider = stackweaver.ordinary
-}
-`, admin, ordinary),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("data.stackweaver_current_user.admin", "is_site_admin", "true"),
-					resource.TestCheckResourceAttr("data.stackweaver_current_user.admin", "platform_admin_declared", "false"),
-					resource.TestCheckResourceAttr("data.stackweaver_current_user.admin", "can_create_organizations", "true"),
-					resource.TestCheckResourceAttr("data.stackweaver_current_user.ordinary", "is_site_admin", "false"),
-					resource.TestCheckResourceAttr("data.stackweaver_current_user.ordinary", "platform_admin_declared", "false"),
-					func(s *terraform.State) error {
-						account, status, err := testAccAPIRaw(http.MethodGet, "/account/details", nil, ordinary)
-						if err != nil {
-							return fmt.Errorf("reading the ordinary token's account: %w", err)
-						}
-						if status != http.StatusOK {
-							return fmt.Errorf("reading the ordinary token's account: status %d: %v", status, account)
-						}
-						permissions, _ := testAccAttribute(account, "permissions").(map[string]any)
-						canCreate, _ := permissions["can-create-organizations"].(bool)
-						return resource.TestCheckResourceAttr("data.stackweaver_current_user.ordinary", "can_create_organizations", strconv.FormatBool(canCreate))(s)
-					},
-				),
+	// One test case per token: the in-process provider factories share one provider server, so two
+	// aliases with different tokens in one configuration would both talk with the last configured token.
+	t.Run("admin", func(t *testing.T) {
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Steps: []resource.TestStep{
+				{
+					Config: testAccCurrentUserTokenConfig(admin),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "is_site_admin", "true"),
+						resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "platform_admin_declared", "false"),
+						resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "can_create_organizations", "true"),
+					),
+				},
 			},
-		},
+		})
 	})
+	t.Run("ordinary", func(t *testing.T) {
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Steps: []resource.TestStep{
+				{
+					Config: testAccCurrentUserTokenConfig(ordinary),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "is_site_admin", "false"),
+						resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "platform_admin_declared", "false"),
+						func(s *terraform.State) error {
+							account, status, err := testAccAPIRaw(http.MethodGet, "/account/details", nil, ordinary)
+							if err != nil {
+								return fmt.Errorf("reading the ordinary token's account: %w", err)
+							}
+							if status != http.StatusOK {
+								return fmt.Errorf("reading the ordinary token's account: status %d: %v", status, account)
+							}
+							permissions, _ := testAccAttribute(account, "permissions").(map[string]any)
+							canCreate, _ := permissions["can-create-organizations"].(bool)
+							return resource.TestCheckResourceAttr("data.stackweaver_current_user.me", "can_create_organizations", strconv.FormatBool(canCreate))(s)
+						},
+					),
+				},
+			},
+		})
+	})
+}
+
+func testAccCurrentUserTokenConfig(token string) string {
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  token = %q
+}
+
+data "stackweaver_current_user" "me" {}
+`, token)
 }

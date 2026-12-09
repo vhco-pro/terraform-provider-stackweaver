@@ -126,6 +126,10 @@ func TestAccStackweaverAnsibleJob_placement(t *testing.T) {
 		Steps: []tfresource.TestStep{
 			{
 				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
 resource "stackweaver_project" "p" {
   organization = %[1]q
   name         = %[4]q
