@@ -129,7 +129,7 @@ func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
 	testAccStackweaverPreCheck(t)
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	org := testAccOrganization()
-	name := testAccName("schedule-launch")
+	name := testAccName("sched-lv")
 	addr := "stackweaver_ansible_schedule.s"
 	all := `  extra_vars = { reboot = "false" }
   limit      = "web"
@@ -192,7 +192,7 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
 	org := testAccOrganization()
-	name := testAccName("schedule-upgrade")
+	name := testAccName("sched-up")
 
 	resource.Test(t, resource.TestCase{
 		Steps: []resource.TestStep{
