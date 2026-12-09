@@ -313,8 +313,8 @@ None.
 
 ## Deferred
 
-- D-01: Update the `stackweaver_vcs_connection` row of the Stackweaver provider plan and the reference in the multiple VCS connections plan to `vcs_provider`, as a docs-only Stackweaver commit with this delivery; implementation follow-up. From: R-5 F-01, deferred at acceptance. Verdict: pending.
-- D-02: Run `TestAccStackweaverPlatformAdmin_forbidden` with `STACKWEAVER_ACC_ORDINARY_TOKEN`, the fixture guaranteed to lack the platform administrator role; implementation follow-up. From: R-5 F-02, deferred at acceptance. Verdict: pending.
+- D-01: Update the `stackweaver_vcs_connection` row of the Stackweaver provider plan and the reference in the multiple VCS connections plan to `vcs_provider`, as a docs-only Stackweaver commit with this delivery; implementation follow-up. From: R-5 F-01, deferred at acceptance. Verdict: drop, delivered in Stackweaver b7c4fccfc on main, which names vcs_provider in both plan rows.
+- D-02: Run `TestAccStackweaverPlatformAdmin_forbidden` with `STACKWEAVER_ACC_ORDINARY_TOKEN`, the fixture guaranteed to lack the platform administrator role; implementation follow-up. From: R-5 F-02, deferred at acceptance. Verdict: drop, TestAccStackweaverPlatformAdmin_forbidden already plans with STACKWEAVER_ACC_ORDINARY_TOKEN.
 
 ## Review Log
 
