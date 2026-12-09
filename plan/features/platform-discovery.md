@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after implementation found a reserved attribute name (vcs_provider); awaiting R-5 and renewed acceptance."
+status_description: "Reviewed text at b993335 (R-5: no blocking; two items deferred to implementation); awaiting the owner's renewed acceptance."
 branch: feat/platform-discovery
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/25
 goal: "Platform administrators can be managed with the provider, and configurations can read the platform settings, the caller's platform role, a VCS connection by name, work items and where a run or job was placed."
@@ -65,7 +65,7 @@ plugin framework refuses it; the job placement acceptance test names the VCS fix
 needs. Nothing else changes.
 
 Planned proof: unit tests on every request and lookup, and acceptance tests against a Stackweaver
-worktree slot, including a platform administrator token. Nothing is executed yet. No owner question
+worktree slot, including a platform administrator token. The client and platform admin unit tests of T2 and T4 have run and pass on the branch; no acceptance test has run and no criterion has evidence yet. No owner question
 is open. Acceptance authorizes implementing this document on a feature branch; merging and releasing
 still need the owner.
 
@@ -290,6 +290,11 @@ neither the second user nor the declared administrator, so it reads `platform_ad
 
 None.
 
+## Deferred
+
+- D-01: Update the `stackweaver_vcs_connection` row of the Stackweaver provider plan and the reference in the multiple VCS connections plan to `vcs_provider`, as a docs-only Stackweaver commit with this delivery; implementation follow-up. From: R-5 F-01, deferred at acceptance. Verdict: pending.
+- D-02: Run `TestAccStackweaverPlatformAdmin_forbidden` with `STACKWEAVER_ACC_ORDINARY_TOKEN`, the fixture guaranteed to lack the platform administrator role; implementation follow-up. From: R-5 F-02, deferred at acceptance. Verdict: pending.
+
 ## Review Log
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
@@ -299,6 +304,7 @@ None.
 | 2026-12-08 | R-3 | spec | `d5c07e5` | claude-opus-5-5 | procedural | 0 blocking, 1 should-fix, 1 nit; revised |
 | 2026-12-08 | R-4 | spec | `4344b8b` | claude-opus-5-5 | procedural | clean; acceptance requested |
 | 2026-12-09 | R-4 | spec | `4344b8b` | n/a | n/a | accepted by owner |
+| 2026-12-09 | R-5 | spec | `b993335` | claude-opus-5-5 | procedural | 0 blocking, 2 should-fix (deferred to implementation), 2 nits; renewed acceptance requested |
 
 ### R-1
 
@@ -484,3 +490,33 @@ PROPOSAL: Say which rule wins, for example "at most `ceil(limit / 100)` pages; a
 ### R-4
 
 NO FINDINGS
+
+### R-5
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: should-fix
+WHERE: Scope (In scope list); Context (Owner summary, "Change since acceptance at `4344b8b` ... Nothing else changes."); Design D2 (stackweaver_vcs_connection)
+EVIDENCE: The provider repository's AGENTS.md at X says each native surface is recorded by the Stackweaver repository "in its provider plan (`docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md`)". That record still describes the old contract: line 179 of that plan in the Stackweaver checkout says `stackweaver_vcs_connection` "Looks up one connection by `provider` plus `account_name` ... returns `id`, `provider`, `account_name`, `account_type` and `installation_id`". `docs/internal/plans/features/vcs/multiple-vcs-connections-per-organization-plan.md:752` says the same. This revision renames the argument and attribute to `vcs_provider` (D2), and Scope has no item to update the record. One implementer would leave the monorepo plan describing an attribute that does not exist, and another would update it. This traces to the R-5 revision, which renamed the attribute.
+PROPOSAL: Add a Scope item, plus a task, to update the `stackweaver_vcs_connection` row in the Stackweaver provider plan (and the multiple VCS connections plan reference) to `vcs_provider`, or state in Scope why the record stays as it is. Mention it in the Owner summary's change note.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-01 (`TestAccStackweaverPlatformAdmin_forbidden` "with `TFE_TOKEN`"); Test Plan preamble (`TFE_TOKEN` "an organization owner on the slot")
+EVIDENCE: The forbidden test expects the missing-token error from a plan run with `TFE_TOKEN` (see also `internal/provider/resource_stackweaver_platform_admin_test.go`, which passes `os.Getenv("TFE_TOKEN")` and expects `platform\s+administrator\s+checkbox`). The preamble defines `TFE_TOKEN` only as an organization owner. `platformadmin.Service.Check` accepts any user token that carries `platform:admin` while the user row holds the flag (backend/internal/services/platformadmin/service.go:107-125 at d3c04fd82). On a slot the organization owner is normally the declared bootstrap administrator (R-2 F-04). If `TFE_TOKEN` is that user's token minted with the platform administrator checkbox, the lookup succeeds and the test fails a correct implementation. The fixture that is guaranteed to lack the role is `STACKWEAVER_ACC_ORDINARY_TOKEN`, which the AC-03 row already defines. The criterion can still be proven, so this is a proof-execution gap.
+PROPOSAL: Run the forbidden test with `STACKWEAVER_ACC_ORDINARY_TOKEN`, or state in the preamble that `TFE_TOKEN` must not carry the `platform:admin` scope.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: nit
+WHERE: Context (Owner summary, "Planned proof: ... Nothing is executed yet.")
+EVIDENCE: Tasks T1 to T4 are ticked, and their evidence lines record executed unit tests: T2 says `go test ./internal/stackweaver/ -run TestPlatform` passed and T4 says `go test ./internal/provider/ -run PlatformAdmin` passed eleven unit tests. I reran both at X and both passed. The Owner summary says nothing has been executed, which contradicts the Tasks section. The convention asks the summary to distinguish planned checks from observed proof. No acceptance test has run, and no criterion is ticked.
+PROPOSAL: Say that the T2 and T4 unit tests have run and passed on the branch, and that no acceptance test or criterion has been evidenced yet.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Test Plan preamble ("read `TFE_HOSTNAME` and `TFE_TOKEN` ... and read the fixtures below")
+EVIDENCE: The shared harness copied in T1, `internal/provider/acceptance_helpers_test.go`, has `testAccStackweaverPreCheck` require `STACKWEAVER_ACC_ORGANIZATION` as well, and `testAccOrganization` supplies the organization for organization-scoped tests. The VCS connection, work item, run placement and Ansible job tests need an organization, but neither the preamble nor any row names that variable. The harness skips with a message naming it, so the proof can still run.
+PROPOSAL: Name `STACKWEAVER_ACC_ORGANIZATION` in the preamble as the organization the organization-scoped tests use.
