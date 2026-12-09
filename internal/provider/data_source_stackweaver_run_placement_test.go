@@ -162,9 +162,11 @@ func platformAccRun(t *testing.T, org string) string {
 		return status == "uploaded"
 	})
 
+	// The run asks for auto-apply itself: Stackweaver applies a workspace's auto-apply only to
+	// VCS-triggered runs, so a run created through the API would otherwise wait at planned.
 	run := testAccAPI(t, http.MethodPost, "/runs", map[string]any{"data": map[string]any{
 		"type":       "runs",
-		"attributes": map[string]any{},
+		"attributes": map[string]any{"auto-apply": true},
 		"relationships": map[string]any{
 			"workspace":             map[string]any{"data": map[string]any{"type": "workspaces", "id": ws}},
 			"configuration-version": map[string]any{"data": map[string]any{"type": "configuration-versions", "id": cvID}},
