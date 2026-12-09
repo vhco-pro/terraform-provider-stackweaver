@@ -134,7 +134,7 @@ passed its acceptance fixture (`test/fixtures/organization/run.sh`) against the 
 |---|---|---|---|
 | `tfe_organization` | resource | none on the wire; declined attributes echoed null/empty/false, user token required to create ([spec](./resources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organization` | data source | none; `two_factor_conformant` always false ([spec](./data-sources/tfe_organization.md)) | implemented (v0.3.0) |
-| `tfe_organizations` | data source | none; `admin = true` unsupported ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
+| `tfe_organizations` | data source | none; `admin = true` needs a platform administrator token ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
 
 ## Native endpoints on JSON:API documents (v0.4.0)
 
