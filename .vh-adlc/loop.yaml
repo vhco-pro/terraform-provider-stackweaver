@@ -11,15 +11,77 @@ roles:
   implementer:
     route: host
     model: opus
-  # TEMPORARY (owner decision 2026-12-08): both reviews run on the host vh-adlc-reviewer agent on
-  # Opus while the Codex quota is exhausted (resets 2026-12-10 10:05). Restore the Codex Sol routes
-  # by reverting this commit once the quota is back.
   spec_reviewer:
-    route: host
-    model: opus
+    route: command
+    model: gpt-6.2-sol
+    model_attestation: codex-session
+    argv:
+      - sh
+      - -c
+      - 'f=$1; shift; exec "$@" - < "$f"'
+      - sh
+      - "{prompt_file}"
+      - unshare
+      - --user
+      - --map-current-user
+      - --pid
+      - --fork
+      - --kill-child
+      - --mount-proc
+      - '--'
+      - npm
+      - exec
+      - --yes
+      - --ignore-scripts
+      - --package=@openai/codex@0.170.0
+      - '--'
+      - codex
+      - exec
+      - --json
+      - -c
+      - 'model_reasoning_effort="medium"'
+      - -c
+      - 'service_tier="default"'
+      - --skip-git-repo-check
+      - -s
+      - read-only
+      - -m
+      - "{model}"
   implementation_reviewer:
-    route: host
-    model: opus
+    route: command
+    model: gpt-6.2-sol
+    model_attestation: codex-session
+    argv:
+      - sh
+      - -c
+      - 'f=$1; shift; exec "$@" - < "$f"'
+      - sh
+      - "{prompt_file}"
+      - unshare
+      - --user
+      - --map-current-user
+      - --pid
+      - --fork
+      - --kill-child
+      - --mount-proc
+      - '--'
+      - npm
+      - exec
+      - --yes
+      - --ignore-scripts
+      - --package=@openai/codex@0.170.0
+      - '--'
+      - codex
+      - exec
+      - --json
+      - -c
+      - 'model_reasoning_effort="medium"'
+      - -c
+      - 'service_tier="default"'
+      - -s
+      - workspace-write
+      - -m
+      - "{model}"
 
 instruction_files:
   - AGENTS.md
