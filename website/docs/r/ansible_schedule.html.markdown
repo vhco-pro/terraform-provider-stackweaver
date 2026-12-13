@@ -81,7 +81,8 @@ The following arguments are supported:
   VCS inventory with a repository and path can be synced on a schedule". Changing this forces a new schedule.
 * `description` - (Optional) A human-readable description of the schedule.
 * `timezone` - (Optional) IANA timezone for the cron expression (e.g. `America/New_York`). Defaults to
-  `UTC`.
+  `UTC` when left out. An explicit `""` fails at plan, or at apply before any request when it is only
+  known then: leave the argument out for UTC.
 * `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing this
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
@@ -114,10 +115,10 @@ configuration removes it from the schedule, so the job uses the template's value
 
 Changing `type`, or the target that `type` names, replaces the schedule; another target argument
 never does, even one whose value is only known during apply, which the provider checks once known.
-The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that `type` is one of
-the five types, that exactly one
-target is set, that it matches `type`, that it is a UUID (a mistyped id fails with
-Stackweaver's sentence, such as `Invalid inventory-id`), and the launch argument rules. When the new
+The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
+`timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
+matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
+`Invalid inventory-id`), and the launch argument rules. When the new
 configuration breaks one of these rules and its values are known at plan, the plan fails and the
 schedule stays.
 
@@ -132,10 +133,11 @@ provider creates the new schedule:
   names no job template.
 * An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
   VCS inventory with a connection, a repository and a path that has synced once.
-* An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: Stackweaver alone
-  validates them, for example with `invalid cron expression`. It checks the cron expression and
-  timezone on both create and update, so an invalid value in an in-place edit fails that apply and
-  leaves the schedule and its timing as they were; it checks the date window on create.
+* An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
+  `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
+  `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
+  update, so an invalid value in an in-place edit fails that apply and leaves the schedule and its
+  timing as they were; it checks the date window on create.
 
 In Terraform's default order the old schedule is destroyed before that create, so the apply fails
 with the old schedule already gone. With `create_before_destroy`, the failed apply leaves the old
