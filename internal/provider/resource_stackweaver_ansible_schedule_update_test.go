@@ -141,3 +141,39 @@ func TestScheduleUpdateKeepsUnconfiguredDescription(t *testing.T) {
 		t.Errorf("state description %v, cron %v; want the server's description and 0 5 * * *", got.Description, got.CronExpression)
 	}
 }
+
+// TestScheduleUpdateClearsObsoleteLaunchValues pins R-16 F-03: a playbook_sync schedule whose 0.4.1
+// state held {"limit":"web"} upgrades to limit "web"; a configuration without launch values, the only
+// one D5 accepts for that type, updates it in place with an empty config, keeping its id.
+func TestScheduleUpdateClearsObsoleteLaunchValues(t *testing.T) {
+	old, resp := upgradeScheduleState(t, func() modelStackweaverAnsibleScheduleV0 {
+		v0 := scheduleStateV0(types.StringValue(`{"limit":"web"}`))
+		v0.Type, v0.JobTemplateID, v0.PlaybookID = types.StringValue("playbook_sync"), types.StringNull(), types.StringValue("pb-1")
+		return v0
+	}())
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if old.Limit.ValueString() != "web" {
+		t.Fatalf("upgraded limit = %v, want web", old.Limit)
+	}
+	api := &scheduleUpdateAPI{cron: "0 4 * * *"}
+	r := newScheduleUpdateResource(t, api)
+	old.Description = types.StringValue("")
+	plan := old
+	plan.Limit = types.StringNull()
+	plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
+	got, uresp := scheduleUpdate(t, r, old, plan)
+	if uresp.Diagnostics.HasError() {
+		t.Fatal(uresp.Diagnostics)
+	}
+	if len(api.requests) != 1 || api.requests[0] != "PATCH /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want one PATCH of the same schedule", api.requests)
+	}
+	if cfg, ok := api.bodies[0]["config"].(map[string]any); !ok || len(cfg) != 0 {
+		t.Errorf("PATCH config = %v, want {}", api.bodies[0]["config"])
+	}
+	if got.ID.ValueString() != "sch-1" || !got.Limit.IsNull() {
+		t.Errorf("state id %v, limit %v; want sch-1 and null", got.ID, got.Limit)
+	}
+}
