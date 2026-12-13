@@ -754,8 +754,12 @@ resource "stackweaver_ansible_schedule" "s" {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate)},
 				},
 				Check: func(s *terraform.State) error {
-					if status, err := readable(); err != nil || status != http.StatusNotFound {
-						return fmt.Errorf("the deposed original answers %d, %v; want 404 after the next apply", status, err)
+					status, err := readable()
+					if err != nil {
+						return fmt.Errorf("reading the deposed original: %w", err)
+					}
+					if status != http.StatusNotFound {
+						return fmt.Errorf("the deposed original answers %d, want 404 after the next apply", status)
 					}
 					if s.RootModule().Resources[addr].Primary.ID == originalID {
 						return fmt.Errorf("the schedule kept id %s, want a new one", originalID)
