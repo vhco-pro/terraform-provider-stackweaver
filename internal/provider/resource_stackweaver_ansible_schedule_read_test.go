@@ -24,6 +24,19 @@ func TestScheduleRefreshMapsLastRunError(t *testing.T) {
 	  "last-run-error":"the inventory must sync successfully once before it can be synced on a schedule"},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
 	  "last-work-item":{"data":{"id":"wi-1","type":"work-items"}}}}}`
+	got := refreshScheduleFromDoc(t, doc)
+	if got.LastRunError.ValueString() != "the inventory must sync successfully once before it can be synced on a schedule" {
+		t.Errorf("last_run_error = %q", got.LastRunError.ValueString())
+	}
+	if got.LastWorkItemID.ValueString() != "wi-1" {
+		t.Errorf("last_work_item_id = %q, want wi-1", got.LastWorkItemID.ValueString())
+	}
+}
+
+// refreshScheduleFromDoc refreshes a schedule whose prior state targets inventory inv-1 against a
+// fake API answering GET /ansible/schedules/sch-1 with doc, and returns the refreshed state.
+func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSchedule {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/ansible/schedules/sch-1") {
 			http.NotFound(w, r)
@@ -65,10 +78,18 @@ func TestScheduleRefreshMapsLastRunError(t *testing.T) {
 	if d := resp.State.Get(context.Background(), &got); d.HasError() {
 		t.Fatal(d)
 	}
-	if got.LastRunError.ValueString() != "the inventory must sync successfully once before it can be synced on a schedule" {
-		t.Errorf("last_run_error = %q", got.LastRunError.ValueString())
-	}
-	if got.LastWorkItemID.ValueString() != "wi-1" {
-		t.Errorf("last_work_item_id = %q, want wi-1", got.LastWorkItemID.ValueString())
+	return got
+}
+
+// TestScheduleRefreshClearsDeletedInventory pins R-8 F-01: when the target inventory is deleted, the
+// API clears the schedule's inventory and omits inventory-id, so a refresh stores a null
+// inventory_id and a configuration naming the inventory plans the schedule's replacement.
+func TestScheduleRefreshClearsDeletedInventory(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"sync","schedule-type":"inventory_sync","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	if got := refreshScheduleFromDoc(t, doc); !got.InventoryID.IsNull() {
+		t.Errorf("inventory_id = %q after the inventory was deleted, want null", got.InventoryID.ValueString())
 	}
 }

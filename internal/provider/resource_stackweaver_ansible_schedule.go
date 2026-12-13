@@ -699,6 +699,10 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		} else {
 			m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
 		}
+		// The API echoes inventory-id while the inventory exists and omits it once the
+		// inventory is deleted (the foreign key clears it), so a refresh reads it: a
+		// configuration still naming the deleted inventory then plans a replacement.
+		m.InventoryID = stringOrNull(s.InventoryID)
 		// Import begins with only an ID. Read the target and window from the
 		// service so a matching configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&

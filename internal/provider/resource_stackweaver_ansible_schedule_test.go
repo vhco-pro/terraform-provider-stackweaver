@@ -302,6 +302,7 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 	org := testAccOrganization()
 	addr := "stackweaver_ansible_schedule.s"
 	var scheduleID string
+	var inventoryB string
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -341,6 +342,30 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
 				},
+				Check: func(s *terraform.State) error {
+					inventoryB = s.RootModule().Resources["stackweaver_ansible_inventory.b"].Primary.ID
+					return nil
+				},
+			},
+			{
+				// The target inventory is deleted out of band: a refresh shows the schedule has no
+				// target any more (R-8 F-01).
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventories/"+inventoryB, nil, os.Getenv("TFE_TOKEN")); err != nil || status >= 300 {
+						t.Fatalf("deleting inventory b out of band: status %d, %v", status, err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckNoResourceAttr(addr, "inventory_id"),
+			},
+			{
+				// Configuring an eligible inventory replaces the schedule.
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
 			},
 			{
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
