@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -207,5 +209,46 @@ func TestScheduleEmptyConfigNeedsNoUpdate(t *testing.T) {
 	}
 	if _, sent := api.bodies[0]["config"]; sent {
 		t.Errorf("PATCH sent config %v, want none for an already-empty config", api.bodies[0]["config"])
+	}
+}
+
+// TestScheduleUpdateRemovesOneLaunchValue pins R-21 F-05: removing extra_vars, tags or skip_tags alone
+// sends a config without that key and with every other launch value unchanged, so a stale override
+// never stays on the schedule.
+func TestScheduleUpdateRemovesOneLaunchValue(t *testing.T) {
+	full := func() modelStackweaverAnsibleSchedule {
+		m := scheduleStoredState("")
+		m.ExtraVars = types.MapValueMust(types.StringType, map[string]attr.Value{"env": types.StringValue("staging")})
+		m.Limit, m.Tags, m.SkipTags = types.StringValue("web"), types.StringValue("deploy"), types.StringValue("slow")
+		return m
+	}
+	all := map[string]any{"extra_vars": map[string]any{"env": "staging"}, "limit": "web", "tags": "deploy", "skip_tags": "slow"}
+	for key, remove := range map[string]func(*modelStackweaverAnsibleSchedule){
+		"extra_vars": func(m *modelStackweaverAnsibleSchedule) { m.ExtraVars = types.MapNull(types.StringType) },
+		"tags":       func(m *modelStackweaverAnsibleSchedule) { m.Tags = types.StringNull() },
+		"skip_tags":  func(m *modelStackweaverAnsibleSchedule) { m.SkipTags = types.StringNull() },
+	} {
+		t.Run(key, func(t *testing.T) {
+			api := &scheduleUpdateAPI{cron: "0 4 * * *"}
+			r := newScheduleUpdateResource(t, api)
+			state, plan := full(), full()
+			remove(&plan)
+			plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
+			if _, resp := scheduleUpdate(t, r, state, plan); resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+			if len(api.bodies) != 1 {
+				t.Fatalf("requests = %v, want one PATCH", api.requests)
+			}
+			want := map[string]any{}
+			for k, v := range all {
+				if k != key {
+					want[k] = v
+				}
+			}
+			if got, _ := api.bodies[0]["config"].(map[string]any); !reflect.DeepEqual(got, want) {
+				t.Errorf("PATCH config = %#v, want %#v", got, want)
+			}
+		})
 	}
 }

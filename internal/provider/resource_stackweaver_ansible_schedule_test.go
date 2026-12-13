@@ -1187,3 +1187,77 @@ resource "terraform_data" "shared" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_upgradeEmptyPlaybookSync proves the empty-config case of AC-06
+// through Terraform (R-21 F-04): provider 0.4.1 writes a playbook_sync schedule with config "{}"; the
+// current provider, with no launch values configured, upgrades the state, refreshes and plans no
+// change, and the schedule keeps its id.
+func TestAccStackweaverAnsibleSchedule_upgradeEmptyPlaybookSync(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-pbs")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(launch string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[4]q
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  playbook_path     = "ping.yml"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %[4]q
+  type            = "playbook_sync"
+  playbook_id     = stackweaver_ansible_playbook.pb.id
+  cron_expression = "0 3 * * *"
+%[5]s}
+`, org, vcs[0], vcs[1], name, launch)
+	}
+	var id string
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: config("  config = \"{}\"\n"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					if got := s.RootModule().Resources[addr].Primary.Attributes["config"]; got != "{}" {
+						return fmt.Errorf("0.4.1 stored config %q, want {}", got)
+					}
+					return nil
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
