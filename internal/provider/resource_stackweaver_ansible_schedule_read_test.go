@@ -1,0 +1,74 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// TestScheduleRefreshMapsLastRunError pins R-7 F-07 at the provider: a refresh of a schedule whose
+// last run requested no work stores the API's last-run-error, and its last-work-item, in state.
+func TestScheduleRefreshMapsLastRunError(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"sync","schedule-type":"inventory_sync","inventory-id":"inv-1","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{},"last-run-status":"failed",
+	  "last-run-error":"the inventory must sync successfully once before it can be synced on a schedule"},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "last-work-item":{"data":{"id":"wi-1","type":"work-items"}}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/ansible/schedules/sch-1") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_, _ = w.Write([]byte(doc))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &resourceStackweaverAnsibleSchedule{}
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
+
+	sch := scheduleSchema(1)
+	prior := modelStackweaverAnsibleSchedule{
+		ID: types.StringValue("sch-1"), Name: types.StringValue("sync"), Type: types.StringValue("inventory_sync"),
+		JobTemplateID: types.StringNull(), InventorySourceID: types.StringNull(), PlaybookID: types.StringNull(),
+		WorkflowID: types.StringNull(), InventoryID: types.StringValue("inv-1"),
+		CronExpression: types.StringValue("0 4 * * *"), Timezone: types.StringValue("UTC"),
+		Description: types.StringNull(), StartDateTime: types.StringNull(), EndDateTime: types.StringNull(),
+		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
+		Status: types.StringNull(), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
+		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
+		LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(), RunCount: types.Int64Null(),
+	}
+	state := tfsdk.State{Schema: sch}
+	if d := state.Set(context.Background(), prior); d.HasError() {
+		t.Fatal(d)
+	}
+	resp := &resource.ReadResponse{State: state}
+	r.Read(context.Background(), resource.ReadRequest{State: state}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	var got modelStackweaverAnsibleSchedule
+	if d := resp.State.Get(context.Background(), &got); d.HasError() {
+		t.Fatal(d)
+	}
+	if got.LastRunError.ValueString() != "the inventory must sync successfully once before it can be synced on a schedule" {
+		t.Errorf("last_run_error = %q", got.LastRunError.ValueString())
+	}
+	if got.LastWorkItemID.ValueString() != "wi-1" {
+		t.Errorf("last_work_item_id = %q, want wi-1", got.LastWorkItemID.ValueString())
+	}
+}
