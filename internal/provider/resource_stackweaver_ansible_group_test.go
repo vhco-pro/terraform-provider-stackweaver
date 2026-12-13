@@ -306,3 +306,74 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleGroup_replacementLateParent proves the boundary R-18 F-03 states: moving a
+// group to another inventory replaces it; when its parent_id resolves to "" only at apply, the new
+// group is refused before any write, but in Terraform's default order the old group was destroyed
+// first, removing its host memberships and its children's parent links.
+func TestAccStackweaverAnsibleGroup_replacementLateParent(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv1, inv2 := testAccName("grp-repl-a"), testAccName("grp-repl-b")
+	addr := "stackweaver_ansible_group.g"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+`, org, inv1, inv2)
+	var oldID string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: base + `
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web"
+}
+`,
+				Check: func(s *terraform.State) error {
+					oldID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config: base + `
+resource "terraform_data" "parent" {
+  input = ""
+}
+
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "web"
+  parent_id    = terraform_data.parent.output
+}
+`,
+				ExpectError: regexp.MustCompile(`parent_id\s+must\s+name\s+a\s+group`),
+			},
+			{
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusNotFound {
+						t.Fatalf("the old group after the refused replacement answers %d, %v; want 404 (destroyed first)", status, err)
+					}
+				},
+				Config: base,
+			},
+		},
+	})
+}

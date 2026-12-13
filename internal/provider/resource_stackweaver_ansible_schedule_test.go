@@ -528,6 +528,15 @@ resource "stackweaver_ansible_schedule" "upper" {
 				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
 			},
 			{
+				// Eligibility (VCS, connection, applied sync) is checked only by Stackweaver's create, so
+				// the replacement onto the static inventory passed the plan: in Terraform's default order
+				// the original schedule was destroyed before the create was refused (R-18 F-02).
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusNotFound {
+						t.Fatalf("the original schedule after the refused replacement answers %d, %v; want 404", status, err)
+					}
+				},
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
 				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
 			},
