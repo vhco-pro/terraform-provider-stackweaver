@@ -199,7 +199,11 @@ func TestScheduleExampleUsesSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	block := src[strings.Index(src, `resource "stackweaver_ansible_schedule"`):]
+	start := strings.Index(src, `resource "stackweaver_ansible_schedule"`)
+	if start < 0 {
+		t.Fatal("the example has no stackweaver_ansible_schedule resource")
+	}
+	block := src[start:]
 	sch := scheduleSchema(1)
 	arg := regexp.MustCompile(`^\s+([a-z_]+)\s+=`)
 	n := 0

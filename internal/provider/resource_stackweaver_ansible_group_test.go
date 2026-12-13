@@ -165,8 +165,11 @@ resource "stackweaver_ansible_group" "child" {
 			// apply, which deletes it ...
 			{Config: withoutChild, Check: func(*terraform.State) error {
 				_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+childID, nil, os.Getenv("TFE_TOKEN"))
-				if err != nil || status != http.StatusNotFound {
-					return fmt.Errorf("reading the removed child group: status %d, %v; want 404", status, err)
+				if err != nil {
+					return fmt.Errorf("reading the removed child group: %w", err)
+				}
+				if status != http.StatusNotFound {
+					return fmt.Errorf("reading the removed child group: status %d, want 404", status)
 				}
 				return nil
 			}},
