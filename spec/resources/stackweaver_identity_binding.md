@@ -77,11 +77,17 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   binding is not moved to another pool before the workspaces that inherit it have moved: the API
   accepts it without checking their pools (`handlers/projects.go:147-153`,
   `handlers/organizations.go:223-232`) and refuses their runs (`handlers/terraform/runs.go:779-792`).
-- **Ansible consumers on another pool:** moving job templates, inventory sources and inventories,
-  including the file syncs of VCS inventories that inherit a binding, to a binding on another pool
-  follows Stackweaver's placement rules: newly queued work uses the new pool, and already queued work
-  may fail and need requesting again. Stackweaver's documentation owns that procedure; the provider
-  does not drive the placement.
+- **Ansible consumers on another pool:** moving job templates, inventory sources and inventories to
+  a binding on another pool depends on Stackweaver's placement of Ansible work, which differs by kind
+  of work and which the provider does not drive; the provider docs make no placement claim and point
+  to Stackweaver's documentation (michielvha/stackweaver#1328).
+- **ServiceAccount per launcher-managed binding:** a pool's launcher creates every launcher-managed
+  binding's (`reference = false`, or `per_job_sa`) ServiceAccount by its `service-account` name in
+  one namespace (`backend/internal/launcher/driver/kubernetes.go:708-751`,
+  `handlers/runner_agent_bindings.go:219-231` at `70610744d`), so a replacement that needs another
+  identity gives the new binding its own `service_account`, and its `object_present` is checked
+  `true` before consumers switch. Only the Kubernetes driver creates and reports these accounts;
+  `object_present` stays null otherwise.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

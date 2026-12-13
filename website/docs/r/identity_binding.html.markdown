@@ -96,7 +96,13 @@ To replace a binding with a new one on the same pool without the fallback:
      `stackweaver_effective_settings` data source (`object` of `workspace`, `job_template`,
      `inventory_source` or `inventory`), which covers only these objects, and note each one whose
      `settings.identity_binding_id.value` is the old binding, with its `level`.
-2. Add the new binding in its own resource block, with its own name, and apply.
+2. Add the new binding in its own resource block, with its own name, and apply. If both bindings
+   are launcher-managed (`reference = false`, or `per_job_sa = true`) and the new one needs another
+   identity, give it its own `service_account`: the pool's launcher creates each launcher-managed
+   binding's ServiceAccount by that name in one namespace, so two bindings with the same
+   `service_account` configure the same account. Before you switch any consumer, check that the new
+   binding's `object_present` is `true`, which the launcher reports once the account exists. It stays
+   null until a launcher on Kubernetes reports.
 3. Change each selection where it is made: a project's or organization's, and an object whose
    `level` is its own. An object whose `level` is `project` or `organization` inherits the binding:
    leave it alone, it follows the change of that level.
@@ -121,10 +127,9 @@ workspaces that inherit it have moved, or their runs are refused.
 
 ### Ansible consumers on another pool
 
-Moving job templates, inventory sources and inventories to a binding on another pool, including the
-file syncs of VCS inventories that inherit a binding, follows Stackweaver's placement rules: newly
-queued work uses the new binding's pool, and work already queued may fail and need requesting again.
-Stackweaver's documentation describes it; see [michielvha/stackweaver#1328](https://github.com/michielvha/stackweaver/issues/1328).
+Moving job templates, inventory sources and inventories to a binding on another pool depends on how
+Stackweaver places Ansible work, which this provider does not drive. Stackweaver's documentation
+describes it; see [michielvha/stackweaver#1328](https://github.com/michielvha/stackweaver/issues/1328).
 
 ## Import
 
