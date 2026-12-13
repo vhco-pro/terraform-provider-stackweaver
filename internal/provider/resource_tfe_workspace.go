@@ -950,6 +950,21 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 		_, err := config.Client.Workspaces.UpdateByID(ctx, id, options)
 		if err != nil {
 			d.Partial(true)
+			if moved {
+				// Stackweaver delta: the pool and binding moved before this update failed, so
+				// the saved state takes what Stackweaver now holds, and a refresh and retry
+				// apply the rest in place. Partial mode would keep the whole prior state, which
+				// no longer matches the server (SDKv2 ResourceData.State), so it is turned off
+				// and every attribute the read sets is saved as read.
+				d.Partial(false)
+				pool, binding := workspaceMoveTarget(d)
+				err = fmt.Errorf("Error updating workspace %s: %w. Stackweaver had already moved it to agent pool %s with identity binding %q; "+
+					"the state holds what Stackweaver has, and a retry applies the remaining changes", id, err, pool, binding)
+				if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+					return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
+				}
+				return err
+			}
 			return fmt.Errorf(
 				"Error updating workspace %s: %w", id, err)
 		}
@@ -1458,6 +1473,14 @@ func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, confi
 		return false, fmt.Errorf("moving workspace %s to agent pool %s with identity binding %q: %w", d.Id(), pool, binding, err)
 	}
 	return true, nil
+}
+
+// workspaceMoveTarget returns the configured pool and binding workspacePoolBindingMove sent.
+func workspaceMoveTarget(d *schema.ResourceData) (any, any) {
+	raw := d.GetRawConfig()
+	pool, _ := levelConfigured(raw, "agent_pool_id")
+	binding, _ := levelConfigured(raw, "identity_binding_id")
+	return pool, binding
 }
 
 // workspaceNativeUpdate applies the native settings whose configured value changed, leaving out

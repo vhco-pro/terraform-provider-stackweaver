@@ -4693,3 +4693,77 @@ func TestWorkspacePoolAndBindingMoveTogether(t *testing.T) {
 	}
 	levelCheckGolden(t, "workspace_gotfe_pool_move.golden", levelFormatWrites(levelWrites(reqs, true)))
 }
+
+// TestWorkspaceMoveThenUpdateFailure pins R-11 F-03: when the native move commits and the go-tfe
+// update after it fails (a pool policy changed between the two requests), the error says the pool
+// and binding were already moved, the saved state holds what Stackweaver has, and a refresh and a
+// retry converge: the retry plans an in-place update without a replacement, sends no second move,
+// and succeeds.
+func TestWorkspaceMoveThenUpdateFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	const refusal = "agent pool apool-b does not allow this workspace"
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.failWorkspaceUpdate = refusal
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the failed go-tfe update returned no error")
+	}
+	var msgs []string
+	for _, d := range diags {
+		msgs = append(msgs, d.Summary+" "+d.Detail)
+	}
+	msg := strings.Join(msgs, "\n")
+	for _, want := range []string{refusal, "already moved", "apool-b", "ib-b"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not name %q", msg, want)
+		}
+	}
+	if failed == nil || failed.ID != "ws-1" || failed.Attributes["agent_pool_id"] != "apool-b" || failed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("saved state = %+v, want ws-1 with the pool and binding Stackweaver holds (apool-b, ib-b)", failed)
+	}
+	if failed.Attributes["description"] != "network workspace" {
+		t.Errorf("saved description = %q, want the server's unchanged value", failed.Attributes["description"])
+	}
+
+	// A refresh reads the same, and the retry, with the policy fixed, updates in place.
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want apool-b and ib-b", refreshed.Attributes)
+	}
+	api.mu.Lock()
+	api.failWorkspaceUpdate = ""
+	api.mu.Unlock()
+	api.take()
+	plan, _, _ := levelSDKPlan(t, r, meta, refreshed, moved)
+	if plan == nil || plan.RequiresNew() {
+		t.Fatalf("retry plan = %+v, want an in-place update", plan)
+	}
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" || retried.Attributes["agent_pool_id"] != "apool-b" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none: the move already applied", native)
+	}
+}
