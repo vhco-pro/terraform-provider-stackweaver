@@ -51,9 +51,9 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
-| `status` | string | Optional+Computed | no | `enabled` | no | `enabled` \| `disabled`; manage via `type`-appropriate value or the enable/disable actions |
+| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, read only; Stackweaver creates a schedule enabled, and enabling or disabling it is not managed by this resource yet (feature document `plan/features/ansible-resources-api-parity.md`, Q1) |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
-| `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship (the work item an `inventory_sync` run requested); empty when absent |
+| `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last run requested no work; empty when absent |
 
 The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
@@ -87,7 +87,7 @@ upgrade with an error naming the schedule, rather than dropping a value.
   `POST /ansible/schedules/:schedule_id/actions/enable`,
   `POST /ansible/schedules/:schedule_id/actions/disable`,
   `POST /ansible/schedules/:schedule_id/actions/run-now` (fires the target immediately, out of band).
-  `enable`/`disable` flip `status` and may be reflected by setting the `status` attribute; `run-now`
+  `enable`/`disable` flip `status`, which the resource reads but does not set; `run-now`
   is a fire-once trigger with no Terraform analogue - document as an optional action, never a lifecycle
   step.
 - **Envelope:** JSON:API with hyphenated attribute keys. Native client owns marshalling.
@@ -99,7 +99,7 @@ upgrade with an error naming the schedule, rather than dropping a value.
    state.
 2. Re-`plan` after apply shows **no drift** - computed `next_run_at`/`last_*`/`run_count` fields must
    not produce a perpetual diff.
-3. `timezone` defaults to `UTC` and `status` to `enabled` when omitted.
+3. `timezone` defaults to `UTC` when omitted, and a new schedule reads `status = "enabled"`.
 4. Updating `cron_expression`/`description`/`extra_vars`/`limit`/`tags`/`skip_tags` applies in place; changing `type` or the matching
    target id (e.g. `job_template_id`) forces recreate.
 5. Exactly one target id may be set and it must correspond to `type`; a mismatch (e.g. `type =
@@ -126,6 +126,6 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 ## Divergences from upstream / TFE
 
 Native resource - no TFE equivalent. `run-now` is a Stackweaver action with no Terraform analogue
-(surfaced as an optional action, not a lifecycle requirement). `status` is manageable both as an
-attribute and via the enable/disable actions; the spec models it as an attribute and documents the
-actions as the imperative alternative.
+(surfaced as an optional action, not a lifecycle requirement). `status` is read only: the
+enable/disable actions change it outside this resource, and whether the resource manages it is an
+open owner question (Q1 of the feature document).

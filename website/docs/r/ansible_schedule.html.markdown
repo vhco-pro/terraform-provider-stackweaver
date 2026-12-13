@@ -111,8 +111,9 @@ In addition to all arguments above, the following attributes are exported:
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.
 * `last_job_id` - ID of the most recent job the schedule created.
-* `last_work_item_id` - ID of the work item the last run requested, for an `inventory_sync` schedule.
-  Empty otherwise.
+* `last_work_item_id` - ID of the work item recorded for the last run, when one exists. `inventory_sync`,
+  `inventory_source` and `playbook_sync` runs request a work item; a `job_template` run records a job
+  (`last_job_id`) and a `workflow` run neither, so it is empty for those.
 * `last_run_error` - Why the last run requested no work. Empty when it did.
 * `run_count` - Total number of executions.
 
