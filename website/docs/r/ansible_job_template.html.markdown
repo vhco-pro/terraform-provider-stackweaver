@@ -93,9 +93,8 @@ The following arguments are supported:
 * `timeout_seconds` - (Optional) Run timeout in seconds. `0` means no timeout. Defaults to `0`.
 * `allow_simultaneous` - (Optional) Allow simultaneous runs of this template (AWX concurrent-run semantics). Defaults to `false`.
 * `retention_days` - (Optional) Per-template job retention override in days. `0` keeps jobs forever.
-  Omit it, or remove it, to inherit the organization setting, which can delete old jobs. A negative
-  value is refused; a negative override an earlier provider stored also keeps jobs forever, so set `0`
-  to keep that history.
+  `-1` removes the override so the template inherits the organization setting, which can delete old
+  jobs. Left out, the provider keeps the value Stackweaver holds. Other negative values are refused.
 * `job_slice_count` - (Optional) Number of job slices. Defaults to `1`; a value greater than `1` slices the launch.
 * `schedule_enabled` - (Optional) Whether the template's schedule is enabled. Defaults to `false`.
 * `schedule_cron` - (Optional) Cron expression for the template's schedule.

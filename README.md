@@ -88,10 +88,11 @@ to 0. If you already set any of them through the Stackweaver UI or API, add the 
 configuration before your first apply with the new provider; the first plan then shows no change for
 them. Read the values from the plan, which shows each one being cleared, or from the UI.
 
-A job template whose `retention_days` an earlier provider set to a negative value keeps its jobs
-forever. The new provider refuses a negative value; to keep that history, set `retention_days = 0`,
-which also keeps jobs forever. Removing the argument instead makes the template inherit the
-organization's retention, which can delete old jobs.
+A job template's `retention_days` left out of the configuration keeps the value Stackweaver holds, so
+an upgrade with an unchanged configuration never changes it. `0` keeps jobs forever, and `-1` removes
+the override so the template inherits the organization's retention, which can delete old jobs. An
+earlier provider could store another negative value, which keeps jobs forever; the new provider
+refuses it, so set `0` to keep that history.
 
 ### Upgrading from 0.5.x and earlier: schedule launch values
 
