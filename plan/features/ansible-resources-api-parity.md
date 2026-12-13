@@ -561,6 +561,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-9 | spec | `42e24d5` | gpt-6.2-sol | procedural | scoped re-review of the R-8 revision: 4 blocking, 4 should-fix, mostly on the new `enabled` argument; revising |
 | 2026-12-13 | R-10 | spec | `5164323` | gpt-6.2-sol | procedural | scoped re-review of the R-9 revision: 6 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-11 | spec | `1c0cba3` | gpt-6.2-sol | procedural | scoped re-review of the R-10 revision: 6 blocking, 2 should-fix; four on the `enabled` argument, put to the owner |
+| 2026-12-13 | R-12 | spec | `3a6ef15` | gpt-6.2-sol | procedural | scoped re-review after `enabled` moved to a follow-up: 4 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1122,3 +1123,47 @@ SEVERITY: should-fix
 WHERE: Design D10, AC-10 and AC-11, Test Plan AC-10, schedule resource spec
 EVIDENCE: The per-resource spec says the provider calls the status action when the planned value differs from state (`spec/resources/stackweaver_ansible_schedule.md:54,91`). D10 requires comparison with the PATCH response when there is one. Those rules give opposite results when Terraform has `false` in both plan and state and the API reports `enabled` after PATCH. The AC-10 check can pass by finding the `enabled` attribute while the resource contract still describes the old behavior.
 PROPOSAL: Update the resource spec to describe the comparison with the PATCH response and the fallback to prior state. Make the AC-10 check verify that behavior as well as the attribute's presence.
+
+### R-12
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5, AC-06, Test Plan AC-06, Task T44, README upgrade section, schedule resource spec and registry page
+EVIDENCE: AC-06 requires a stored JSON literal `null` to upgrade successfully and also requires a `config` that is not a JSON object to fail. The R-11 revision added the success case while leaving the blanket failure rule in AC-06 and the upgrade docs (`README.md:87-91`, `spec/resources/stackweaver_ansible_schedule.md:59-66`, `website/docs/r/ansible_schedule.html.markdown:125-130`). The proof explicitly expects `null` to succeed (`internal/provider/resource_stackweaver_ansible_schedule_launch_test.go:232-247`).
+PROPOSAL: State that the four legacy empty forms are exceptions to the rejection rule. Use the same rule in AC-06, D5 and the upgrade docs.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D2, D3, D5 and D7, AC-02, AC-03 and AC-05, Test Plan AC-02, AC-03, AC-05 and AC-07, inventory, inventory source and schedule resource specs
+EVIDENCE: The plan-time guarantees are unconditional, but Terraform can receive values that resolve only during apply. A schedule whose `type` comes from a resource created in the same apply can resolve to either `job_template` or `playbook_sync`. With `limit` set, the same plan inputs can therefore produce a valid or invalid configuration. The schedule validator defers an unknown type, and the inventory validator defers an unknown type or binding (`internal/provider/resource_stackweaver_ansible_schedule.go:180-186,210-222`, `internal/provider/resource_stackweaver_ansible_inventory.go:127-136`). The Test Plan uses known values for the refusals. [HashiCorp validation documentation](https://developer.hashicorp.com/terraform/plugin/framework/validation)
+PROPOSAL: Require plan-time refusals when the relevant values are known and define how the provider refuses invalid values that resolve during apply. Add a check with a value that resolves only during apply and verify the refusal occurs before a write.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background, Design D7, AC-07, Test Plan AC-07, schedule schema, resource spec and registry page
+EVIDENCE: The `inventory_id` descriptions list a VCS inventory in the organization with a repository, path and a successful sync, but omit a VCS connection (`internal/provider/resource_stackweaver_ansible_schedule.go:381-385`, `spec/resources/stackweaver_ansible_schedule.md:45`, `website/docs/r/ansible_schedule.html.markdown:74-76`). Stackweaver explicitly rejects a nil `VCSConnectionID` at schedule creation, even when the repository and path are populated (`70610744d:core/services/ansible/scheduler.go:887-902`). D3 already describes VCS inventories without a connection, and the AC-07 refusal fixture covers only a static inventory.
+PROPOSAL: Define eligibility with all of the API's prerequisites. Add a refusal check for a VCS inventory with repository and path set but no connection.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, Test Plan AC-05, Tasks T10, T11 and T39
+EVIDENCE: The API-parity lens requires the API's refusal sentences. Stackweaver refuses nonempty launch config with `config is not accepted for playbook_sync schedules; send an empty config` (`70610744d:core/services/ansible/schedule_config.go:40-47,982-983` for the validation rule and `70610744d:core/services/ansible/scheduler.go:982-983` for its create caller). The AC-05 pattern instead requires the provider's separate sentence beginning `extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch` (`internal/provider/resource_stackweaver_ansible_schedule_test.go:124-143`). The proof rejects a diagnostic that preserves only the API sentence.
+PROPOSAL: Require the plan diagnostic to preserve the API sentence and append the Terraform argument names as the remedy. Align the passing and failing examples with that contract.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D6, AC-07, Test Plan AC-07, Task T23
+EVIDENCE: The refresh fixture requires Terraform to read both a nonempty `last-run-error` and a `last-work-item` for the same occurrence (`internal/provider/resource_stackweaver_ansible_schedule_read_test.go:20-33`). The pinned API clears the work item when it records a reason and sets a work item only on the success path. The fixture also uses the create-time refusal for an inventory that has never synced as the recorded run error (`70610744d:core/services/ansible/scheduler.go:484-488,548-587,875-880`). The live test checks work-item success and target deletion separately, so it can pass if Terraform retains a stale work-item ID after a run that requests no work (`internal/provider/resource_stackweaver_ansible_schedule_test.go:346-387`).
+PROPOSAL: Use separate API-shaped responses for the two outcomes. Extend the existing live test to run the schedule after deleting its target and verify that refresh reports `the inventory was deleted` and clears any prior work-item ID.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D7, AC-10, Test Plan AC-10, Task T16, schedule resource spec and spec index
+EVIDENCE: The schedule resource spec tells users to set a required `organization_id` and includes it in its first acceptance example, although the resource reads `organization` from provider configuration and exposes no `organization_id` argument. The spec also marks `timezone` required even though the provider defaults it to `UTC` (`spec/resources/stackweaver_ansible_schedule.md:34-47,99-106`, `internal/provider/resource_stackweaver_ansible_schedule.go:282-336,518-530`). The index still lists four schedule target types (`spec/README.md:216`). AC-10's attribute-presence checks can pass while the per-resource example fails Terraform validation.
+PROPOSAL: Correct the schedule schema table, acceptance example and index. Check the resource spec's example and required arguments against the actual provider schema.
