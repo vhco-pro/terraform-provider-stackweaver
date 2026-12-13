@@ -297,9 +297,10 @@ func groupParentRemovalError(state, plan types.String) string {
 }
 
 // groupParentDetachMessage says why a group cannot lose its parent in place and what to do instead.
-const groupParentDetachMessage = "Stackweaver cannot detach a group from its parent in place. Keep parent_id, set it to " +
-	"another group of the inventory, or replace the group with terraform apply -replace to " +
-	"recreate it without a parent (the new group starts without the old group's hosts and children)."
+const groupParentDetachMessage = "Stackweaver cannot detach a group from its parent in place. Keep parent_id, or set it to " +
+	"another group of the inventory. To make it a top-level group, remove its resource block and apply, which deletes the " +
+	"group (its host memberships are removed and its child groups become top-level groups), then add the block back " +
+	"without parent_id and apply again."
 
 // groupParentNotEmpty refuses parent_id = "" at plan on every group: "" names no group, so on an
 // attached group it would apply as a no-op that leaves the parent, and on a new group it would read
