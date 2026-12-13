@@ -51,16 +51,19 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
-| `enabled` | bool | Optional+Computed | no | - (the API's: a new schedule is enabled) | no | not a wire attribute: reconciled through `POST /ansible/schedules/:id/actions/enable` and `/actions/disable`, each answered with the schedule. Create with `false` calls disable right after the create; a failed disable deletes the schedule again and fails the create with the API's reason (or names the schedule when the delete fails too), saving no state. Update sends the PATCH only when a PATCH field changes and calls the action when the planned value differs from state; a refusal keeps the API's sentence and state holds what Stackweaver holds. Read takes it from `status`. No `UseStateForUnknown`: left out, it is unknown on an update and records the live status. Stackweaver cannot create a schedule disabled ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)) |
-| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; set `enabled` to change it |
+| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; read only, changed by the enable/disable actions; a new schedule is `enabled`. Managing it waits for Stackweaver to create a schedule disabled ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)) |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
 
 The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
 state upgrader from version 0 parses the stored `config` string and moves its `extra_vars`, `limit`, `tags`
-and `skip_tags` keys into the typed attributes. An unparseable string or any other key fails the
-upgrade with an error naming the schedule, rather than dropping a value.
+and `skip_tags` keys into the typed attributes. A null, empty or blank `config`, the JSON literal
+`null` and `{}` (all forms provider 0.4.1 could store for no launch values) upgrade to unset launch
+arguments; each `extra_vars` value becomes a string (a number or boolean its text, an object or array
+its JSON text, the string-map limit of D-03). Text that is not JSON, a JSON value that is not an
+object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
+is not a string fails the upgrade with an error naming the schedule, rather than dropping a value.
 
 ## Wire contract
 
@@ -88,7 +91,7 @@ upgrade with an error naming the schedule, rather than dropping a value.
   `POST /ansible/schedules/:schedule_id/actions/enable`,
   `POST /ansible/schedules/:schedule_id/actions/disable`,
   `POST /ansible/schedules/:schedule_id/actions/run-now` (fires the target immediately, out of band).
-  `enable`/`disable` flip `status`, and the resource calls them for a change of `enabled`; `run-now`
+  `enable`/`disable` flip `status`, which the resource reads but does not set; `run-now`
   is a fire-once trigger with no Terraform analogue - document as an optional action, never a lifecycle
   step.
 - **Envelope:** JSON:API with hyphenated attribute keys. Native client owns marshalling.
@@ -106,9 +109,6 @@ upgrade with an error naming the schedule, rather than dropping a value.
 5. Exactly one target id may be set and it must correspond to `type`; a mismatch (e.g. `type =
    inventory_source` with `job_template_id`) is rejected by the API and surfaced as a plan/apply error.
 6. `destroy` removes it; a subsequent `GET /ansible/schedules/:schedule_id` returns 404.
-7. A schedule created with `enabled = false` reads `status = "disabled"` from the API; setting
-   `enabled = true` and then `false` again changes the API's status in place, each with an empty plan
-   afterwards.
 
 ## Runtime criterion
 
@@ -130,5 +130,5 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 ## Divergences from upstream / TFE
 
 Native resource - no TFE equivalent. `run-now` is a Stackweaver action with no Terraform analogue
-(surfaced as an optional action, not a lifecycle requirement). `enabled` is the declarative form of
-the enable/disable actions; `status` reports the result.
+(surfaced as an optional action, not a lifecycle requirement). `status` is read only: the enable/disable actions change it outside this resource, and managing it
+waits for a Stackweaver create that accepts a disabled status (#1324).

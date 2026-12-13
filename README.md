@@ -84,7 +84,10 @@ inventory sync schedules and orders host and group edits against inventory syncs
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
 `config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
 first plan and moves the stored values into the new attributes, so the plan shows no change once your
-configuration matches. A stored `config` that is not a JSON object, or that holds any other key, fails
+configuration matches. A stored `config` that is empty, blank, the JSON literal `null` or `{}` upgrades to no launch values.
+Every `extra_vars` value becomes a string: a number or boolean its text, an object or array its JSON
+text. A stored `config` that is not JSON or not a JSON object, holds any other key, has an
+`extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that is not a string, fails
 the upgrade with an error naming the schedule. A 0.5.x or earlier provider cannot read the upgraded state, so keep
 the newer provider once you have applied with it.
 

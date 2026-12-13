@@ -90,17 +90,9 @@ The following arguments are supported:
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
-* `enabled` - (Optional) Whether the schedule runs. Stackweaver creates every schedule enabled; set
-  `false` to create it disabled or to pause it, and `true` to resume it. A change of `enabled` alone
-  sends only Stackweaver's enable or disable action. Left out, Terraform does not manage it and records
-  the schedule's current status. Stackweaver cannot create a schedule disabled
-  ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)), so a
-  schedule created with `enabled = false` is enabled until the disable that follows its create; if
-  that disable fails, the provider deletes the schedule and the apply fails with Stackweaver's reason.
-  Enabling an `inventory_sync` schedule whose inventory is no longer eligible fails with Stackweaver's
-  reason, such as "only a VCS inventory with a repository and path can be synced on a schedule".
 * `id` - The schedule ID.
-* `status` - `enabled` or `disabled`, as Stackweaver reports it. Set `enabled` to change it.
+* `status` - `enabled` or `disabled`, as Stackweaver reports it. Read only: Stackweaver's enable and
+  disable actions change it. Stackweaver creates every schedule enabled.
 * `next_run_at` - Next calculated run time.
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.
@@ -131,9 +123,11 @@ limit      = "webservers"
 ```
 
 The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches. A stored `config` that is not a
-JSON object, or that holds keys other than `extra_vars`, `limit`, `tags` and `skip_tags`, fails the
-upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
+attributes, so the plan shows no change once the configuration matches. A stored `config` that is empty, blank, the JSON literal `null` or `{}` upgrades to no launch values.
+Every `extra_vars` value becomes a string: a number or boolean its text, an object or array its JSON
+text. A stored `config` that is not JSON or not a JSON object, holds any other key, has an
+`extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that is not a string, fails
+the upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
 so keep the newer provider once you have applied with it.
 
 ## Import
