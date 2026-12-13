@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -183,7 +184,7 @@ func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
 	if !hasValues || typ.IsUnknown() || typ.IsNull() || typ.ValueString() == "job_template" {
 		return ""
 	}
-	return fmt.Sprintf("extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a %s schedule takes none", typ.ValueString())
+	return fmt.Sprintf("config is not accepted for %s schedules; send an empty config. Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch.", typ.ValueString())
 }
 
 // scheduleUpdateConfig returns the config an update sends: nil, which omits it, when the planned
@@ -220,6 +221,23 @@ func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) strin
 		}
 	}
 	return ""
+}
+
+// scheduleRefusalsAtApply repeats the plan-time refusals on the values known at apply: the launch
+// values outside a job_template schedule and another target on an inventory_sync schedule.
+func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if msg := scheduleLaunchValuesConfigError(plan.Type, plan.launchValues().any()); msg != "" {
+		diags.AddError("Invalid launch values", msg)
+	}
+	targets := scheduleTargets{
+		JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID,
+		PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID,
+	}
+	if msg := scheduleInventorySyncTargetError(plan.Type, targets); msg != "" {
+		diags.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
+	}
+	return diags
 }
 
 // upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
@@ -509,6 +527,12 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := scheduleRefusalsAtApply(plan); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	client, err := r.client()
 	if err != nil {
@@ -588,6 +612,12 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	var plan modelStackweaverAnsibleSchedule
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := scheduleRefusalsAtApply(plan); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 	var state modelStackweaverAnsibleSchedule

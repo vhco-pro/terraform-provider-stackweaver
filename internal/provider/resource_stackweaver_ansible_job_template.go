@@ -411,6 +411,12 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -523,6 +529,12 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	var plan modelStackweaverAnsibleJobTemplate
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 

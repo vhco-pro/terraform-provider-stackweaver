@@ -385,6 +385,16 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := inventoryIdentityConfigError(plan.Type, plan.IdentityBindingID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -476,6 +486,16 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	var plan modelStackweaverAnsibleInventory
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := inventoryIdentityConfigError(plan.Type, plan.IdentityBindingID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
 		return
 	}
 

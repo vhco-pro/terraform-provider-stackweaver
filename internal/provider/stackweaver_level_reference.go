@@ -5,6 +5,10 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 )
 
@@ -23,6 +27,22 @@ func (levelReference) ValidateString(_ context.Context, req validator.StringRequ
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != "" {
 		return
 	}
-	resp.Diagnostics.AddAttributeError(req.Path, "Empty selection",
-		req.Path.String()+" is empty. To inherit the selection of the next level, remove the argument instead of setting \"\".")
+	resp.Diagnostics.AddAttributeError(req.Path, "Empty selection", levelReferenceEmptyDetail(req.Path))
+}
+
+// levelReferenceEmptyDetail is the refusal of an explicit "" at p.
+func levelReferenceEmptyDetail(p path.Path) string {
+	return p.String() + " is empty. To inherit the selection of the next level, remove the argument instead of setting \"\"."
+}
+
+// levelReferencesAtApply repeats the plan-time refusal at apply, before any request, for a value
+// that was unknown at plan and resolved to "" (R-12 F-02).
+func levelReferencesAtApply(refs map[string]types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for name, v := range refs {
+		if !v.IsNull() && !v.IsUnknown() && v.ValueString() == "" {
+			diags.AddAttributeError(path.Root(name), "Empty selection", levelReferenceEmptyDetail(path.Root(name)))
+		}
+	}
+	return diags
 }

@@ -170,6 +170,11 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// parent_id unknown at plan and "" at apply is refused here before any request (R-12 F-02).
+	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -246,6 +251,17 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	var plan modelStackweaverAnsibleGroup
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A parent removal Terraform could not see at plan, because parent_id was unknown then, is
+	// refused here before any request (R-12 F-02).
+	var priorParent types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &priorParent)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupParentRemovalError(priorParent, plan.ParentID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Cannot remove the parent group", msg)
 		return
 	}
 
