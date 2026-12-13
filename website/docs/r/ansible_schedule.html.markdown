@@ -125,7 +125,15 @@ replaced anyway: the plan shows that replacement from the start, for example whe
 recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
 inventory that has synced at least once, and an inventory created in the same run has not, so a plan
 that would replace the schedule onto it fails. Create the inventory first (for example
-`terraform apply -target` on it), wait for its first sync, then apply again.
+`terraform apply -target` on it), wait for its first sync, then apply again. When the configuration
+still names a deleted target by a known id, for example from a variable, the plan reads that target and
+fails while it does not exist, so the schedule and its run record stay: set an existing target, or
+recreate the target first.
+
+Before any replacement the plan also reads the schedule's stored config: while it holds values
+Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
+the original, so the plan fails with the same guidance.
+
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
 matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
@@ -229,6 +237,8 @@ of the wrong type (such as a number for `limit`), keeps them on the server, and 
 launch it until they are fixed. Terraform cannot show such values: each refresh and import reads the
 valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
 that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
-provider refuses it before any write rather than drop or overwrite them; other edits apply. Remove or
+provider refuses it before any write rather than drop or overwrite them, and a plan that would replace
+the schedule, such as a change of `start_date_time`, fails for the same reason; other in-place edits
+apply. Remove or
 correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
 again.

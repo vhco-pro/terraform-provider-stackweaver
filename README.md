@@ -118,7 +118,8 @@ A schedule that an older Stackweaver stored with other `config` keys than the fo
 with one of them of the wrong type, for example one you import, keeps them on the server, and
 Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, naming the keys
 and fields, and an apply that changes a launch value is refused before any write rather than drop or
-overwrite them. Remove or correct them in Stackweaver, then apply again.
+overwrite them; a plan that would replace the schedule fails for the same reason. Remove or correct
+them in Stackweaver, then apply again.
 
 ## Documentation
 
