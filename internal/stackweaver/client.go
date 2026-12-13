@@ -42,8 +42,10 @@ var ErrNotFound = errors.New("stackweaver: resource not found")
 // carries the HTTP status plus the decoded JSON:API error envelope when present.
 type APIError struct {
 	StatusCode int
-	Title      string
-	Detail     string
+	// Code is the JSON:API error code, such as inventory-busy, when the API sends one.
+	Code   string
+	Title  string
+	Detail string
 	// Body is the raw response body, retained for diagnostics when the payload
 	// is not a recognizable JSON:API error envelope.
 	Body string
@@ -91,9 +93,10 @@ type Client struct {
 	AnsiblePlaybooks *AnsiblePlaybooksService
 }
 
-// inventoryBusyDetail is the detail of the 409 an inventory write gets when a sync holds the
-// inventory. The API guarantees nothing was saved, so the request is safe to send again.
-const inventoryBusyDetail = "this inventory is busy with a sync or another change; nothing was saved, try again"
+// inventoryBusyCode is the JSON:API error code of the 409 a hand write answers when a sync or another
+// change holds the inventory; the API guarantees nothing was saved, so the request is safe to send
+// again.
+const inventoryBusyCode = "inventory-busy"
 
 // busyRetryWaits are the waits between the attempts of a request the API answered with the
 // inventory busy 409: six attempts in all.
@@ -145,14 +148,16 @@ func NewClient(cfg Config) (*Client, error) {
 // mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
 // other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
-// A 409 whose detail is exactly the inventory busy sentence is sent again, with the same body,
-// after each wait in busyRetryWaits; any other 409 is returned at once.
+// A 409 with the JSON:API error code inventory-busy, the API's client contract for a hand write that
+// could not take the inventory's locks (CodeInventoryBusy in Stackweaver's hosts.go, #1165), is sent
+// again, with the same body, after each wait in busyRetryWaits; any other 409 is returned at once.
+// The final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
 		out, err := c.doOnce(ctx, method, path, body)
 		var apiErr *APIError
 		if attempt >= len(busyRetryWaits) || !errors.As(err, &apiErr) ||
-			apiErr.StatusCode != http.StatusConflict || apiErr.Detail != inventoryBusyDetail {
+			apiErr.StatusCode != http.StatusConflict || apiErr.Code != inventoryBusyCode {
 			return out, err
 		}
 		if serr := c.sleep(ctx, busyRetryWaits[attempt]); serr != nil {
@@ -210,11 +215,13 @@ func newAPIError(status int, body []byte) *APIError {
 
 	var env struct {
 		Errors []struct {
+			Code   string `json:"code"`
 			Title  string `json:"title"`
 			Detail string `json:"detail"`
 		} `json:"errors"`
 	}
 	if err := json.Unmarshal(body, &env); err == nil && len(env.Errors) > 0 {
+		apiErr.Code = env.Errors[0].Code
 		apiErr.Title = env.Errors[0].Title
 		apiErr.Detail = env.Errors[0].Detail
 	}
