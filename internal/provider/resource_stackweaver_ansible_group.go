@@ -356,9 +356,12 @@ func groupParentRemovalError(state, plan types.String) string {
 	return groupParentDetachMessage
 }
 
-// groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a changed or
-// unknown inventory; two spellings of one UUID are one inventory (R-24 F-02). The null-parent refusal is for in-place updates only, because a create takes an
-// omitted parent and makes a top-level group (R-20 F-02).
+// groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a known value
+// naming a different inventory UUID, or an unknown one; two spellings of one UUID are one inventory
+// (R-24 F-02). For an existing group ModifyPlan refuses an unknown value before this matters
+// (groupUnknownInventoryError, R-26 F-01), so a replacement happens only on a known move. The
+// null-parent refusal is for in-place updates only, because a create takes an omitted parent and
+// makes a top-level group (R-20 F-02).
 func groupReplaced(state, plan types.String) bool {
 	return plan.IsUnknown() || !keepIDSpelling(state, plan).Equal(state)
 }
