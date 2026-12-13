@@ -718,6 +718,8 @@ recorded.
       Evidence: `4b25767`; it passed on slot 4 (Stackweaver `70610744d`).
 - [x] T60 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/run_image.html.markdown`, `website/docs/r/agent_pool.html.markdown`, `website/docs/d/agent_pool.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/resources/stackweaver_run_image.md`, `spec/resources/tfe_agent_pool.md`, `spec/data-sources/tfe_agent_pool.md` - R-16 F-01 to F-03 in the docs (AC-12)
       Evidence: `8f1328f`.
+- [x] T61 full acceptance run after the R-16 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `2d7fed6` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables); the inherited inventory replacement test is the new one. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
