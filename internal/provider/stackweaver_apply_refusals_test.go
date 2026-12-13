@@ -1,0 +1,162 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// refusalAPI counts the requests a resource sends; a refusal at apply must send none.
+type refusalAPI struct {
+	mu       sync.Mutex
+	requests []string
+}
+
+func (a *refusalAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests = append(a.requests, r.Method+" "+r.URL.Path)
+	http.Error(w, `{"errors":[{"status":"500","title":"unexpected request"}]}`, http.StatusInternalServerError)
+}
+
+// configuredRefusalResource configures r against a refusalAPI and returns the API.
+func configuredRefusalResource(t *testing.T, r resource.Resource) *refusalAPI {
+	t.Helper()
+	api := &refusalAPI{}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.(resource.ResourceWithConfigure).Configure(context.Background(),
+		resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &resource.ConfigureResponse{})
+	return api
+}
+
+// objectWith returns the schema's object value with attrs set and every other attribute null.
+func objectWith(t *testing.T, r resource.Resource, attrs map[string]attr.Value) (tfsdk.Plan, tfsdk.State) {
+	t.Helper()
+	ctx := context.Background()
+	var sresp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sresp)
+	sch := sresp.Schema
+	null := tftypes.NewValue(sch.Type().TerraformType(ctx), nil)
+	plan, state := tfsdk.Plan{Schema: sch, Raw: null}, tfsdk.State{Schema: sch, Raw: null}
+	for name, v := range attrs {
+		if d := plan.SetAttribute(ctx, path.Root(name), v); d.HasError() {
+			t.Fatalf("setting %s: %v", name, d)
+		}
+		if d := state.SetAttribute(ctx, path.Root(name), v); d.HasError() {
+			t.Fatalf("setting %s: %v", name, d)
+		}
+	}
+	return plan, state
+}
+
+// assertRefusedBeforeWrite runs Create (state nil) or Update and requires an error containing want
+// and no request.
+func assertRefusedBeforeWrite(t *testing.T, name string, r resource.Resource, api *refusalAPI, plan tfsdk.Plan, state *tfsdk.State, want string) {
+	t.Helper()
+	ctx := context.Background()
+	var diags interface {
+		HasError() bool
+	}
+	var detail string
+	if state == nil {
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: plan.Schema}}
+		r.Create(ctx, resource.CreateRequest{Plan: plan}, resp)
+		diags = resp.Diagnostics
+		for _, d := range resp.Diagnostics.Errors() {
+			detail += d.Detail() + " "
+		}
+	} else {
+		resp := &resource.UpdateResponse{State: *state}
+		r.Update(ctx, resource.UpdateRequest{Plan: plan, State: *state}, resp)
+		diags = resp.Diagnostics
+		for _, d := range resp.Diagnostics.Errors() {
+			detail += d.Detail() + " "
+		}
+	}
+	if !diags.HasError() || !strings.Contains(detail, want) {
+		t.Errorf("%s: errors %q, want one containing %q", name, detail, want)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if len(api.requests) != 0 {
+		t.Errorf("%s: sent %v before refusing, want no request", name, api.requests)
+	}
+	api.requests = nil
+}
+
+// TestRefusalsAtApplyBeforeAnyWrite pins R-12 F-02: a refusal Terraform could not make at plan,
+// because a value was unknown then, is made at apply before any request, with the same diagnostic.
+func TestRefusalsAtApplyBeforeAnyWrite(t *testing.T) {
+	s := types.StringValue
+	t.Run("schedule launch values on a playbook_sync schedule", func(t *testing.T) {
+		r := NewAnsibleScheduleResource()
+		api := configuredRefusalResource(t, r)
+		plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": s("web")})
+		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "config is not accepted for playbook_sync schedules; send an empty config")
+	})
+	t.Run("schedule inventory_sync with another target", func(t *testing.T) {
+		r := NewAnsibleScheduleResource()
+		api := configuredRefusalResource(t, r)
+		plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("inventory_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *")})
+		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "an inventory_sync schedule takes only inventory-id")
+	})
+	t.Run("schedule launch values on update", func(t *testing.T) {
+		r := NewAnsibleScheduleResource()
+		api := configuredRefusalResource(t, r)
+		plan, state := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "tags": s("deploy")})
+		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "config is not accepted for playbook_sync schedules")
+	})
+	t.Run("inventory identity binding on a static inventory", func(t *testing.T) {
+		r := NewAnsibleInventoryResource()
+		api := configuredRefusalResource(t, r)
+		plan, state := objectWith(t, r, map[string]attr.Value{"id": s("inv-1"), "name": s("n"), "type": s("static"), "identity_binding_id": s("ib-1")})
+		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "identity-binding-id is set only on an inventory of type vcs")
+		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "identity-binding-id is set only on an inventory of type vcs")
+	})
+	t.Run("empty selections", func(t *testing.T) {
+		for _, c := range []struct {
+			r     resource.Resource
+			attrs map[string]attr.Value
+		}{
+			{NewAnsibleJobTemplateResource(), map[string]attr.Value{"id": s("jt-1"), "name": s("n"), "run_image_id": s("")}},
+			{NewAnsibleJobTemplateResource(), map[string]attr.Value{"id": s("jt-1"), "name": s("n"), "identity_binding_id": s("")}},
+			{NewAnsibleInventorySourceResource(), map[string]attr.Value{"id": s("src-1"), "name": s("n"), "run_image_id": s("")}},
+			{NewAnsibleInventorySourceResource(), map[string]attr.Value{"id": s("src-1"), "name": s("n"), "identity_binding_id": s("")}},
+			{NewAnsibleInventoryResource(), map[string]attr.Value{"id": s("inv-1"), "name": s("n"), "type": s("vcs"), "identity_binding_id": s("")}},
+		} {
+			api := configuredRefusalResource(t, c.r)
+			plan, state := objectWith(t, c.r, c.attrs)
+			assertRefusedBeforeWrite(t, "create", c.r, api, plan, nil, "remove the argument instead of setting")
+			assertRefusedBeforeWrite(t, "update", c.r, api, plan, &state, "remove the argument instead of setting")
+		}
+	})
+	t.Run("group parent", func(t *testing.T) {
+		r := NewAnsibleGroupResource()
+		api := configuredRefusalResource(t, r)
+		plan, _ := objectWith(t, r, map[string]attr.Value{"inventory_id": s("inv-1"), "name": s("child"), "parent_id": s("")})
+		assertRefusedBeforeWrite(t, "create with an empty parent", r, api, plan, nil, "parent_id must name a group")
+		_, state := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("child"), "parent_id": s("g-parent")})
+		for _, v := range []attr.Value{s(""), types.StringNull()} {
+			plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("child"), "parent_id": v})
+			assertRefusedBeforeWrite(t, "update removing the parent", r, api, plan, &state, "cannot detach a group from its parent in place")
+		}
+	})
+}

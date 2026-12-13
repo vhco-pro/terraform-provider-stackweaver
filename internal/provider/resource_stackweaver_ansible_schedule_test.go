@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -121,25 +122,27 @@ func testAccCheckScheduleConfig(addr string, want map[string]any) resource.TestC
 	}
 }
 
-// scheduleLaunchRefusalPattern matches the plan-time refusal of launch values on a playbook_sync
-// schedule as Terraform prints it, wrapped or not (R-10 F-08).
+// scheduleLaunchRefusalPattern matches the refusal of launch values on a playbook_sync schedule as
+// Terraform prints it, wrapped or not: the API's sentence, then the Terraform remedy (R-12 F-04).
 var scheduleLaunchRefusalPattern = strings.Join(strings.Fields(
-	"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a playbook_sync schedule takes none"), `\s+`)
+	`config is not accepted for playbook_sync schedules; send an empty config\. `+
+		`Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch\.`), `\s+`)
 
 // TestScheduleLaunchRefusalPattern lists the pattern's must-pass and must-fail examples (AC-05).
 func TestScheduleLaunchRefusalPattern(t *testing.T) {
 	re := regexp.MustCompile(scheduleLaunchRefusalPattern)
 	for _, v := range []string{
 		scheduleLaunchValuesConfigError(types.StringValue("playbook_sync"), true),
-		"Error: Invalid launch values\n\n  extra_vars, limit, tags and skip_tags apply only a job_template\n  schedule's launch; a playbook_sync schedule takes none",
+		"Error: Invalid launch values\n\n  config is not accepted for playbook_sync schedules; send an empty\n  config. Remove extra_vars, limit, tags and skip_tags: they apply only to a\n  job_template schedule's launch.",
 	} {
 		if !re.MatchString(v) {
 			t.Errorf("pattern does not match %q", v)
 		}
 	}
 	for _, v := range []string{
-		"only a job_template schedule",
-		"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a workflow schedule takes none",
+		"config is not accepted for playbook_sync schedules; send an empty config",
+		"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a playbook_sync schedule takes none",
+		"config is not accepted for workflow schedules; send an empty config. Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch.",
 	} {
 		if re.MatchString(v) {
 			t.Errorf("pattern matches %q", v)
@@ -536,5 +539,52 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 				Check:  launched(map[string]string{"tf_acc_keep": "template", "tf_acc_over": "template"}),
 			},
 		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_refusedAtApply proves R-12 F-02 through Terraform: the schedule's
+// type comes from terraform_data, so it is unknown at plan; at apply it resolves to playbook_sync,
+// and the launch value is refused with the plan-time diagnostic before any schedule is created.
+func TestAccStackweaverAnsibleSchedule_refusedAtApply(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	name := testAccName("sched-late")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		CheckDestroy: func(*terraform.State) error {
+			out, status, err := testAccAPIRaw(http.MethodGet, "/organizations/"+org+"/ansible/schedules?page%5Bsize%5D=100", nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("listing schedules: status %d: %w", status, err)
+			}
+			if b, _ := json.Marshal(out); strings.Contains(string(b), name) {
+				return fmt.Errorf("a schedule named %s exists, want none created", name)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "terraform_data" "type" {
+  input = "playbook_sync"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = terraform_data.type.output
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+  limit           = "web"
+}
+`, org, name),
+			ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+		}},
 	})
 }
