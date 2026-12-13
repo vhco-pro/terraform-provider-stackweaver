@@ -1425,6 +1425,9 @@ type levelAPI struct {
 	failVCSDetach string
 	// failWorkspaceRead makes every read of the workspace answer 503.
 	failWorkspaceRead bool
+	// dropNativeWorkspaceResponse applies the next native workspace PATCH and then closes the
+	// connection without answering, so the client cannot tell whether it applied.
+	dropNativeWorkspaceResponse bool
 }
 
 // levelNewOrgNative returns the native settings of a new organization.
@@ -1645,6 +1648,15 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		levelApplyNative(a.workspaceNative, in.Data.Attributes)
+		if a.dropNativeWorkspaceResponse {
+			a.dropNativeWorkspaceResponse = false
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 
 	default:

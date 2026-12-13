@@ -4882,3 +4882,65 @@ func workspaceDiagText(diags sdkdiag.Diagnostics) string {
 	}
 	return strings.Join(msgs, "\n")
 }
+
+// TestWorkspaceMoveLostResponseThenReadBackFailure pins R-13 F-03: the move commits but its response
+// is lost, so its outcome is unknown, and the read-back fails too. The error asks for a refresh
+// before a retry and claims nothing about the state, the saved state keeps the prior values, and a
+// refresh and retry with the API back converge.
+func TestWorkspaceMoveLostResponseThenReadBackFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.dropNativeWorkspaceResponse, api.failWorkspaceRead = true, true
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the lost move response returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{"apool-b", "ib-b", "may have", "the API is restarting", "refresh"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "the state holds what Stackweaver has") {
+		t.Errorf("error %q claims a state it could not read", msg)
+	}
+	if failed == nil || failed.Attributes["agent_pool_id"] != "apool-a" || failed.Attributes["identity_binding_id"] != "ib-a" || failed.Attributes["description"] == "moved" {
+		t.Fatalf("saved state = %+v, want the prior values and no unapplied planned value", failed)
+	}
+
+	api.mu.Lock()
+	api.failWorkspaceRead = false
+	api.mu.Unlock()
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want the committed apool-b and ib-b", refreshed.Attributes)
+	}
+	api.take()
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none", native)
+	}
+}

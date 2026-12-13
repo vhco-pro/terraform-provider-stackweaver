@@ -752,10 +752,7 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 	// never holds a binding its pool does not offer.
 	moved, err := workspacePoolBindingMove(ctx, d, config)
 	if err != nil {
-		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
-			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
-		}
-		return err
+		return workspaceMoveFailed(d, meta, err)
 	}
 	if err := resourceTFEWorkspaceUpdateRest(d, meta, moved); err != nil {
 		if moved {
@@ -1471,6 +1468,19 @@ func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, confi
 		return false, fmt.Errorf("moving workspace %s to agent pool %s with identity binding %q: %w", d.Id(), pool, binding, err)
 	}
 	return true, nil
+}
+
+// workspaceMoveFailed reports err, a failure of the move PATCH itself. Its outcome can be unknown:
+// the move may have committed and its response been lost. The workspace is read back, so the state
+// holds what Stackweaver has; when that read fails too, partial mode keeps the prior state, with no
+// planned value that was not applied, and the error asks for a refresh before a retry.
+func workspaceMoveFailed(d *schema.ResourceData, meta interface{}, err error) error {
+	if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+		d.Partial(true)
+		return fmt.Errorf("%w. The move may have been applied, and reading the workspace back failed (%w), so the state may not match Stackweaver: "+
+			"refresh it (terraform apply -refresh-only) before retrying", err, readErr)
+	}
+	return err
 }
 
 // workspaceFailedAfterMove reports err, a failure after workspacePoolBindingMove committed, with the
