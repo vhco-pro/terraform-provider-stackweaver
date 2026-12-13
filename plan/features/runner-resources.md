@@ -600,6 +600,8 @@ recorded.
       Evidence: `5107bcf`; the test passed on slot 4 (Stackweaver `70610744d`): with `limits_required = true`, clearing both limits failed with "limits-required needs a cpu-limit or a memory-limit", and the reset step that also sets `limits_required = false` applied.
 - [x] T39 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/run_image.html.markdown`, `website/docs/r/agent_pool.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/resources/stackweaver_run_image.md`, `spec/resources/tfe_agent_pool.md`, `spec/resources/tfe_workspace.md` - R-12 F-01, F-02, F-04, F-05: the workspace-level move first and the shared binding check, direct Ansible selections, the repeated pool check and failures after a move, the limits-required reset (AC-12)
       Evidence: `ff883a8`; the AC-12 written checks find the relationship specs' typed `data` and `[]` rules, the workspace spec's mode and pool rules and its move, `stackweaver_effective_settings` and the Ansible PATCH routes on the binding and run image pages and specs, "Do not move the shared binding first", and `limits_required = false` on the agent pool page and spec.
+- [x] T40 full acceptance run after the R-12 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `3d362fa` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 39 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables). The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
