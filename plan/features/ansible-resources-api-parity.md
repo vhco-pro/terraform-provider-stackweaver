@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Revised after review R-6: the inventory_sync target rule at plan (D7) and updates that keep stored launch values (D5); a scoped spec re-review, owner re-acceptance, the acceptance rerun and an implementation review remain."
+status: draft
+status_description: "Normative revision after implementation review R-6 and spec review R-7; criteria reset; revising, then scoped spec re-review and owner re-acceptance."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
@@ -282,43 +282,32 @@ schedules; the release notes say to keep the newer provider once applied.
 
 ## Acceptance Criteria
 
-- [x] AC-01: A job template and an inventory source can set, change and clear `run_image_id` and
+- [ ] AC-01: A job template and an inventory source can set, change and clear `run_image_id` and
       `identity_binding_id`; after clearing, the API reports both unset and a refresh plans no change.
-      Evidence: At `d198fa8` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, with a launcher and the VCS fixture) passed all 10 tests, none skipped. `TestAccStackweaverAnsibleJobTemplate_runSettings` and `TestAccStackweaverAnsibleInventorySource_runSettings` passed: set, change, clear with the API reading both ids null, then an empty plan.
-- [x] AC-02: An inventory source's `sync_timeout` can be set, changed and removed, removal returning
+- [ ] AC-02: An inventory source's `sync_timeout` can be set, changed and removed, removal returning
       it to 0; a value outside 0 to 86400 fails at plan.
-      Evidence: Same run: `TestAccStackweaverAnsibleInventorySource_syncTimeout` passed (600, 1200, removal reads 0, empty plan); the validator unit test `TestInventorySourceSyncTimeoutSchema` passes in `make test`.
-- [x] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
+- [ ] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
       that sets it fails at plan with the API's rule, and a static inventory without it applies
       with no `identity-binding-id` key in any request.
-      Evidence: Same run: `TestAccStackweaverAnsibleInventory_identityBinding` passed (VCS set, change and clear; static with the binding fails at plan; static without it applies).
-- [x] AC-04: A `registry` credential with a username and password applies and imports, and the
+- [ ] AC-04: A `registry` credential with a username and password applies and imports, and the
       documented type list matches the API's.
-      Evidence: Same run: `TestAccStackweaverAnsibleCredential_registry` passed (create, refresh with `has_password` true, import with `ImportStateVerify`).
-- [x] AC-05: A job template schedule can set, change and remove each of `extra_vars`, `limit`,
+- [ ] AC-05: A job template schedule can set, change and remove each of `extra_vars`, `limit`,
       `tags` and `skip_tags`, and removing the last one leaves the API's config empty; setting one
       on a schedule of another type fails at plan.
-      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_launchValues` passed (all four set, each changed, all removed with the API config empty, a playbook schedule with `limit` refused at plan).
-- [x] AC-06: State written by provider 0.4.1 with a `config` string upgrades to the typed attributes
+- [ ] AC-06: State written by provider 0.4.1 with a `config` string upgrades to the typed attributes
       with the same values, and a refresh plans no change once the configuration uses them.
-      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_upgradeFromConfig` passed (provider 0.4.1 from the registry applies `config`, the in-process provider with typed attributes plans no change).
-- [x] AC-07: An `inventory_sync` schedule on an eligible VCS inventory applies, reads back
+- [ ] AC-07: An `inventory_sync` schedule on an eligible VCS inventory applies, reads back
       `inventory_id`, and after a run exposes `last_work_item_id` or `last_run_error`; changing
       `inventory_id` replaces the schedule; an ineligible inventory fails apply with the API's
       sentence.
-      Evidence: Same run: `TestAccStackweaverAnsibleSchedule_inventorySync` passed against the slot's launcher and `michielvha/stackweaver-tests` (`inventory_id` read back, `last_work_item_id` set after a run-now, a changed inventory plans a replacement, a static inventory fails with the API's sentence).
-- [x] AC-08: A host or group write that meets the busy 409 succeeds on a later attempt without user
+- [ ] AC-08: A host or group write that meets the busy 409 succeeds on a later attempt without user
       action, and any other 409 fails at once with its detail.
-      Evidence: At `d198fa8` on 2026-12-09, `go test ./internal/stackweaver/ -run TestClient -count=1 -v` passed `TestClientRetriesBusyInventory`, `TestClientDoesNotRetryOtherConflicts`, `TestClientGivesUpAfterSixBusyAttempts` and `TestClientStopsRetryingWhenContextEnds`; no acceptance step, as the Test Plan states.
-- [x] AC-09: An update that changes only some of a host's or group's attributes sends only those
+- [ ] AC-09: An update that changes only some of a host's or group's attributes sends only those
       attributes and succeeds when another writer changed an unsent attribute after the plan, leaving
       that writer's value on the server.
-      Evidence: Same acceptance run as AC-01: `TestAccStackweaverAnsibleHost_changedOnly` passed (a description-only update applies after the hostname changed through the API between plan and apply, the API keeps that hostname, and the post-apply plan shows it as drift while staying empty).
-- [x] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
+- [ ] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
       above, the host and group spec files and registry pages state the busy retry and the
       changed-only update, and the README names the minimum Stackweaver version.
-      Evidence: R-5 at `0784004`: not met. The README names no Stackweaver version carrying #1112 and #1165; T16 adds it once that release is published.
-      Evidence: R-6 at `869d969`: met. The README compatibility section names Stackweaver 5.143.0 (API image 0.17.153), the first release carrying #1112 and #1165, and every attribute, busy and changed-only check passes.
 
 ## Test Plan
 
@@ -402,6 +391,7 @@ None.
 | 2026-12-09 | R-4 | spec | `c374b09` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-5 | implementation | `0784004` | claude-opus-5-5 | procedural | 9 of 10 criteria met; AC-10 not met (README minimum version waits for the API release); 2 nits |
 | 2026-12-13 | R-6 | implementation | `869d969` | gpt-6.2-sol | procedural | all 10 criteria met after merging provider main and adding the README release line; 1 should-fix (numeric extra_vars rewritten as strings on an unrelated update), 1 nit |
+| 2026-12-13 | R-7 | spec | `b662706` | gpt-6.2-sol | procedural | full pass of the revision after R-6: 6 blocking, 3 should-fix; revising as draft |
 
 ### R-1
 
@@ -631,3 +621,68 @@ SEVERITY: nit
 WHERE: `internal/provider/resource_stackweaver_ansible_host_test.go:145`, `internal/provider/resource_stackweaver_ansible_inventory_source_test.go:70`, `internal/provider/resource_stackweaver_ansible_job_template_test.go:86`, `internal/provider/resource_stackweaver_ansible_schedule_test.go:244`
 EVIDENCE: These acceptance fixtures still create inventories with fixed names. Stackweaver 5.143.0 enforces inventory name uniqueness within an organization in `core/models/ansible_inventory.go:49`. An interrupted run that leaves an inventory behind can prevent the next run from reaching its assertions.
 PROPOSAL: Generate these fixture names with the existing `testAccName` helper and reuse the generated names throughout each test.
+
+### R-7
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9, AC-09, Test Plan AC-09 and AC-10 rows, Task T15, `spec/resources/stackweaver_ansible_group.md` acceptance criterion 5
+EVIDENCE: Removing `parent_id` passes `""` to the client, which omits the parent relationship (`internal/provider/resource_stackweaver_ansible_group.go:283-291`, `internal/stackweaver/ansible_group.go:184-192`). Stackweaver 5.143.0 passes `clearParent=false` to `UpdateGroup` (`backend/internal/api/v2/handlers/ansible/groups.go:222-240`). D9 then records the planned null as if the group had been detached. Apply can report success, and the next refresh restores the parent. The group spec promises in-place detachment, and T15's check only proves that `""` reaches the client options.
+PROPOSAL: Require an actionable diagnostic when configuration removes an existing parent, and align the group spec with the API's supported in-place reparenting. Add an AC-09 check that catches a successful apply which leaves the parent attached.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `goal`, Owner summary, Scope schedule item, Design D7, `spec/resources/stackweaver_ansible_schedule.md` schema and actions, `website/docs/r/ansible_schedule.html.markdown` Attributes Reference
+EVIDENCE: The goal promises that every user-configurable schedule setting can be managed. Stackweaver 5.143.0 creates schedules enabled and exposes enable and disable actions (`core/services/ansible/scheduler.go:1004-1010`, `backend/internal/api/v2/routes/ansible_routes.go:529-530`). The provider makes `status` computed-only (`internal/provider/resource_stackweaver_ansible_schedule.go:347-350`), while the resource spec says users can configure it. A user can satisfy every criterion and still need to pause an inventory sync schedule outside Terraform.
+PROPOSAL: Resolve whether declarative enable and disable belong in this feature. If included, specify and test how the provider reconciles status through the API actions. If excluded, narrow the goal and make the resource spec agree with the registry docs.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, AC-05, Test Plan AC-05 and AC-10 rows, `website/docs/r/ansible_schedule.html.markdown` `extra_vars` argument, provider schema description for `extra_vars`
+EVIDENCE: The registry page and schema describe schedule `extra_vars` as replacing the template's variables. Stackweaver 5.143.0 merges overrides by key, retaining template keys that the schedule omits and preserving priority variable-set values (`core/services/ansible/job.go:1141-1149,1163-1179`, `core/services/variable/service_ansible.go:148-164`). A user who sets `{}` expecting to clear template variables still runs with them. The AC-05 proof reads the stored config and never inspects the launched job, so it can pass with the wrong contract documented.
+PROPOSAL: Specify the per-key merge and what `{}` does. Add a launch check with one overridden template key and one untouched template key, and align the schema and registry descriptions with that behavior.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background on inventory sync schedules, Design D7, Test Plan AC-07 row, Task T18, `spec/resources/stackweaver_ansible_schedule.md` `inventory_id` row
+EVIDENCE: The D7 revision requires the API's rule at plan time. Stackweaver 5.143.0 and `70610744d` both define the refusal as `an inventory_sync schedule takes only inventory-id` (`core/services/ansible/scheduler.go:880,989`). The new proof, task evidence and resource spec use `inventory_id`. The acceptance regex at `internal/provider/resource_stackweaver_ansible_schedule_test.go:380` would reject the exact API sentence and accepts the provider's different one.
+PROPOSAL: Use the exact API sentence in the diagnostic and its checks. Name the Terraform arguments separately in the remediation text.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1 and D3, AC-01 and AC-03, Test Plan AC-01 and AC-03 rows, the affected registry and resource specs
+EVIDENCE: The design permits optional strings and only describes null or removal as Terraform's inherit input. A module can pass `""` explicitly. Stackweaver interprets that as clearing the selection (`d3c04fd82`, `backend/internal/api/v2/levelrefs/levelrefs.go:29-40` and `backend/internal/api/v2/handlers/ansible/inventories.go:191-193`). The provider schemas accept `""`, while their state mappings turn the resulting unset reference into null. The distinction between a planned empty string and returned null can fail apply after the API has accepted the write. The proof only removes the argument.
+PROPOSAL: Define the Terraform contract for explicit empty IDs. If null is the supported inherit input, reject `""` at plan time with that instruction and add a check for it.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `status` and `status_description`, Design D5 and D7, Test Plan AC-05 and AC-07 rows, Acceptance Criteria AC-01 through AC-10, Review Log
+EVIDENCE: The frontmatter identifies D5 and D7 as revised after R-6. The export still says `in-progress` and carries all criterion ticks and prior evidence. The latest owner acceptance names R-4 at `c374b09`. The pinned `conventions/feature-documents.md:72-75,119-120` requires a move to `draft` before a normative revision, renewed acceptance and a reset of the criterion ticks and evidence.
+PROPOSAL: Record this revised baseline as `draft`, clear the criterion ticks and their attached evidence, and retain the prior results in review history. Record owner acceptance of the revised baseline before moving it to `planned`.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D6, AC-07, Test Plan AC-07 row
+EVIDENCE: D6 promises `last_run_error` in Terraform state. The live proof checks only the successful run's `last_work_item_id`. Its ineligible inventory case fails at schedule creation and never exercises a failed run (`internal/provider/resource_stackweaver_ansible_schedule_test.go:317-347`). `TestAnsibleScheduleDecodesTrackingAttributes` stops at the native client, so dropping the provider's state mapping for `last_run_error` would leave both checks green.
+PROPOSAL: Require separate proof that a failed run's `last-run-error` reaches Terraform state. A provider refresh check with a representative API response can cover the mapping.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `goal`, opening summary, Design D8, AC-08, Test Plan AC-08 row
+EVIDENCE: AC-08 promises that a write encountering the busy 409 succeeds on a later attempt. D8 correctly returns the final 409 after six busy responses and stops on cancellation. The proof itself expects a failure when all attempts are refused, so the criterion and its proof describe different guarantees.
+PROPOSAL: State that the provider retries the busy response within the defined budget and succeeds if the API accepts a retry. Make exhaustion, cancellation and immediate return of other conflicts explicit in AC-08.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, frontmatter `status_description`, Design Compatibility and rollback, Tasks T16, T18 and T19
+EVIDENCE: The owner summary says the API changes are still on branches and nothing has been executed. The local Stackweaver tag `5.143.0` resolves to `bbe361db5` and contains `6f96951fe`, and the document already records earlier acceptance runs and remaining verification. The summary also says existing configurations need only a rename, while D5 replaces one JSON argument with up to four typed arguments and defines upgrade error cases.
+PROPOSAL: Update the owner summary with the shipped API floor, distinguish prior runs from checks pending on this revision, and explain the configuration rewrite and state upgrade conditions before asking for acceptance.
