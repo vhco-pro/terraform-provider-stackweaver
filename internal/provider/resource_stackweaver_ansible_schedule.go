@@ -112,8 +112,12 @@ type scheduleLaunchValues struct {
 var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
 
 // any reports whether a launch value is set.
+//
+// Only a known, non-null value counts: an unknown one at plan may resolve to null, so it is judged
+// at apply, where every value is known (R-14 F-03).
 func (lv scheduleLaunchValues) any() bool {
-	return !lv.ExtraVars.IsNull() || !lv.Limit.IsNull() || !lv.Tags.IsNull() || !lv.SkipTags.IsNull()
+	set := func(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
+	return set(lv.ExtraVars) || set(lv.Limit) || set(lv.Tags) || set(lv.SkipTags)
 }
 
 // config builds the config object: an empty, non-nil map when no value is set, so an update

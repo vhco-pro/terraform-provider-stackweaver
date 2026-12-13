@@ -202,3 +202,36 @@ func TestSyncTimeoutRefusedAtPlan(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleLaunchValueUnknownAtPlan pins R-14 F-03: an unknown launch value is not present at
+// plan; at apply, a value that resolved to null passes and one that resolved to a value is refused
+// before any write.
+func TestScheduleLaunchValueUnknownAtPlan(t *testing.T) {
+	unknown := scheduleLaunchValues{ExtraVars: types.MapNull(types.StringType), Limit: types.StringUnknown(), Tags: types.StringNull(), SkipTags: types.StringNull()}
+	if msg := scheduleLaunchValuesConfigError(types.StringValue("playbook_sync"), unknown.any()); msg != "" {
+		t.Errorf("an unknown limit on a playbook_sync schedule refused at plan: %q", msg)
+	}
+
+	s := types.StringValue
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	// Resolved to null: no refusal, so the create reaches the API (which this fake answers 500).
+	plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": types.StringNull()})
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: plan.Schema}}
+	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, resp)
+	api.mu.Lock()
+	sent := len(api.requests)
+	api.requests = nil
+	api.mu.Unlock()
+	if sent != 1 {
+		t.Errorf("a late null limit: %d requests, want the create sent", sent)
+	}
+	for _, d := range resp.Diagnostics.Errors() {
+		if strings.Contains(d.Detail(), "config is not accepted") {
+			t.Errorf("a late null limit was refused: %q", d.Detail())
+		}
+	}
+	// Resolved to a value: refused before any write.
+	plan, _ = objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": s("web")})
+	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "config is not accepted for playbook_sync schedules")
+}
