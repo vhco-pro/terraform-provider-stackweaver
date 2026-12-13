@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -257,12 +258,14 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 			"run_image_id": schema.StringAttribute{
 				Description: "ID of an Ansible run image of the organization that this template's jobs run in. " +
 					"Leave unset to inherit the run image of the project, organization or deployment; removing it returns to inheriting.",
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
 			},
 			"identity_binding_id": schema.StringAttribute{
 				Description: "ID of the identity binding this template's jobs run as. The agent pool the template runs on must offer it. " +
 					"Leave unset to inherit the binding of the project, organization or deployment; removing it returns to inheriting.",
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
 			},
 			"name": schema.StringAttribute{
 				Description: "Name of the job template, unique within the project.",

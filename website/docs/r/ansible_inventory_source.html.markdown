@@ -83,10 +83,10 @@ The following arguments are supported:
   outside the range fails at plan.
 * `run_image_id` - (Optional) ID of an Ansible run image of the organization that this source's syncs run
   in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
-  returns the source to inheriting.
+  returns the source to inheriting. Setting it to `""` fails at plan; remove the argument to inherit.
 * `identity_binding_id` - (Optional) ID of the identity binding this source's syncs run as. Leave it unset
   to inherit the binding of the project, organization or deployment; removing it returns the source to
-  inheriting.
+  inheriting. Setting it to `""` fails at plan; remove the argument to inherit.
 * `enabled` - (Optional) Whether the source is enabled. Disabled sources reject sync. Defaults to
   `true`.
 

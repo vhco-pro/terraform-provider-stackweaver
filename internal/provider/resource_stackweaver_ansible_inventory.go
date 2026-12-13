@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -226,7 +227,8 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 			"identity_binding_id": schema.StringAttribute{
 				Description: "ID of the identity binding the inventory's file syncs run as. Only an inventory of type vcs accepts it; " +
 					"leave it unset to inherit the binding of the project or organization, and remove it to return to inheriting.",
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
 			},
 			"type": schema.StringAttribute{
 				Description: "Inventory type: \"static\" (default), \"dynamic\", \"vcs\", or \"constructed\". Changing this forces a new inventory.",

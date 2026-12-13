@@ -195,7 +195,10 @@ clears the level so it inherits. Read stores the API's id, or null. Because they
 a value set outside Terraform shows as drift, which is what a managed setting should do. A 422 from
 the API (another organization's image, a `tofu` image, or, for job templates only, a binding the
 template's pool does not offer) reaches the diagnostic unchanged. Reason for not Computed: the read value of an unset setting is null, so
-there is no server default to absorb.
+there is no server default to absorb. An explicit `""` fails at plan with "remove the argument
+instead of setting \"\"": the API reads `""` as clearing the selection (`levelrefs.go:29-40` at
+`d3c04fd82`) and the read stores the unset selection as null, so a configured `""` would fail the
+apply after the API accepted the write (R-7 F-05).
 
 ### D2. Inventory source sync timeout
 
@@ -207,7 +210,9 @@ configuration therefore sends 0 and returns to inheriting. A plan-time validator
 `identity_binding_id` is an Optional string. Because the API refuses the key on a non-VCS inventory
 even when null, the client sends it only when the inventory's `type` is `vcs`, and a configuration
 that sets it with another type is a plan-time error stating the API's rule. Update sends the value,
-or JSON null when the plan is null and the state holds a value. Read stores the id or null.
+or JSON null when the plan is null and the state holds a value. Read stores the id or null. An
+explicit `""` fails at plan, as in D1, because the API reads it as a clear
+(`inventories.go:191-193` at `d3c04fd82`) (R-7 F-05).
 
 ### D4. Credentials
 
@@ -325,9 +330,9 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit tests in `internal/stackweaver/` on the request documents: create with both ids, update with a new value, update sending `""` on clear. Acceptance `TestAccStackweaverAnsibleJobTemplate_runSettings` and `TestAccStackweaverAnsibleInventorySource_runSettings` on a slot: a `PreConfig` step creates two Ansible run images, an agent pool and two identity bindings on that pool through the Stackweaver API, so the change step has a valid second value of each; the job template runs on that pool (`agent_pool_id`) so the pool offers the binding; apply with both ids, change, remove from configuration, check the API reads null, then an empty plan |
+| AC-01 | Unit tests in `internal/stackweaver/` on the request documents: create with both ids, update with a new value, update sending `""` on clear. Acceptance `TestAccStackweaverAnsibleJobTemplate_runSettings` and `TestAccStackweaverAnsibleInventorySource_runSettings` on a slot: a `PreConfig` step creates two Ansible run images, an agent pool and two identity bindings on that pool through the Stackweaver API, so the change step has a valid second value of each; the job template runs on that pool (`agent_pool_id`) so the pool offers the binding; apply with both ids, change, remove from configuration, check the API reads null, then an empty plan Unit test `TestLevelReferenceRefusesEmpty`: `run_image_id` and `identity_binding_id` with `""` on both resources fail with a message telling the user to remove the argument; an id passes. |
 | AC-02 | Unit test: the validator rejects -1 and 86401 and accepts 0 and 86400. Acceptance `TestAccStackweaverAnsibleInventorySource_syncTimeout`: set 600, change to 1200, remove and read 0, empty plan. |
-| AC-03 | Unit tests: a VCS update with null sends `"identity-binding-id": null`; a static create and update omit the key. Acceptance `TestAccStackweaverAnsibleInventory_identityBinding`: a VCS inventory without a connection sets, changes and clears the binding; a static inventory with it gives the plan error (`ExpectError`); a static inventory without it applies. |
+| AC-03 | Unit tests: a VCS update with null sends `"identity-binding-id": null`; a static create and update omit the key. Acceptance `TestAccStackweaverAnsibleInventory_identityBinding`: a VCS inventory without a connection sets, changes and clears the binding; a static inventory with it gives the plan error (`ExpectError`); a static inventory without it applies. `TestLevelReferenceRefusesEmpty` also covers the inventory `identity_binding_id`. |
 | AC-04 | Acceptance `TestAccStackweaverAnsibleCredential_registry`: create, refresh, import with `ImportStateVerify` ignoring the password. Docs check: the type list in the schema description and registry doc equals the eight API types |
 | AC-05 | Unit tests: an update that removes the last launch value sends `"config": {}`, an update whose launch values match state sends no `config`, and values build the expected object. Acceptance `TestAccStackweaverAnsibleSchedule_launchValues`: set all four, change each, remove all and read an empty config through the API; a playbook schedule with `limit` gives the plan error. Acceptance `TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues`: a number written into `extra_vars` by provider 0.4.1 is still a number in the API after an update that changes only `description`. |
 | AC-06 | Unit test of the state upgrader: a 0.4.1 state with `config = "{\"limit\":\"web\",\"extra_vars\":{\"a\":\"1\"}}"` becomes `limit = "web"`, `extra_vars = {a = "1"}`; a string with an unknown key fails naming the schedule. Acceptance `TestAccStackweaverAnsibleSchedule_upgradeFromConfig`: step 1 applies with `ExternalProviders` `stackweaver = { source = "vhco-pro/stackweaver", version_constraint = "0.4.1" }`; step 2 uses the in-process factory under the same local name `stackweaver` with the typed configuration and expects an empty plan; the test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, so both steps use the source address `registry.terraform.io/vhco-pro/stackweaver` |

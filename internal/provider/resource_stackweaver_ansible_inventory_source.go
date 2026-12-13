@@ -250,11 +250,13 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 			"run_image_id": schema.StringAttribute{
 				Description: "ID of an Ansible run image of the organization that this source's syncs run in. " +
 					"Leave unset to inherit; removing it returns to inheriting.",
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
 			},
 			"identity_binding_id": schema.StringAttribute{
 				Description: "ID of the identity binding this source's syncs run as. Leave unset to inherit; removing it returns to inheriting.",
 				Optional:    true,
+				Validators:  []validator.String{levelReference{}},
 			},
 			"status": schema.StringAttribute{
 				Description: "Sync status: never_synced, syncing, successful, or failed.",
