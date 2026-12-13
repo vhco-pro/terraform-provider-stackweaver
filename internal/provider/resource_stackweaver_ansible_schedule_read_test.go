@@ -4,11 +4,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -190,5 +192,22 @@ func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 	got := refreshScheduleWith(t, doc, func(p *modelStackweaverAnsibleSchedule) { *p = upgraded })
 	if v := got.ExtraVars.Elements()["big"].(types.String).ValueString(); v != "9007199254740992" {
 		t.Errorf("refreshed extra_vars.big = %s, want the API's stored 9007199254740992, which differs from a configured 9007199254740993 and plans a correction", v)
+	}
+	// The correction sends the configured value as a JSON string, which the API stores as text, so
+	// the refresh after it reads the configured digits and the next plan is empty.
+	configured := scheduleLaunchValues{
+		ExtraVars: types.MapValueMust(types.StringType, map[string]attr.Value{"big": types.StringValue("9007199254740993")}),
+		Limit:     types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
+	}
+	cfg, err := configured.config(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"extra_vars":{"big":"9007199254740993"}}`; string(body) != want {
+		t.Errorf("corrective config = %s, want %s", body, want)
 	}
 }
