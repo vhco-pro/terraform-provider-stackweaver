@@ -312,6 +312,13 @@ func groupParentRemovalError(state, plan types.String) string {
 	return groupParentDetachMessage
 }
 
+// groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a changed or
+// unknown inventory. The null-parent refusal is for in-place updates only, because a create takes an
+// omitted parent and makes a top-level group (R-20 F-02).
+func groupReplaced(state, plan types.String) bool {
+	return plan.IsUnknown() || !plan.Equal(state)
+}
+
 // groupParentDetachMessage says why a group cannot lose its parent in place and what to do instead.
 const groupParentDetachMessage = "Stackweaver cannot detach a group from its parent in place. Keep parent_id, or set it to " +
 	"another group of the inventory. To make it a top-level group, remove its resource block and apply, which deletes the " +
@@ -340,7 +347,8 @@ func (groupParentNotEmpty) ValidateString(_ context.Context, req validator.Strin
 	resp.Diagnostics.AddAttributeError(req.Path, "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 }
 
-// ModifyPlan refuses removing an existing parent_id (groupParentRemovalError).
+// ModifyPlan refuses removing an existing parent_id on an in-place update (groupParentRemovalError);
+// a group moving to another inventory is replaced, so it is not refused (R-20 F-02).
 func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -349,6 +357,12 @@ func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req re
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &state)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("parent_id"), &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	var stateInventory, planInventory types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("inventory_id"), &stateInventory)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("inventory_id"), &planInventory)...)
+	if resp.Diagnostics.HasError() || groupReplaced(stateInventory, planInventory) {
 		return
 	}
 	if msg := groupParentRemovalError(state, plan); msg != "" {

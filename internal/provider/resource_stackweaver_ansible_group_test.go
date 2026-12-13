@@ -433,3 +433,83 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestGroupReplacedSkipsParentRemoval pins R-20 F-02: the null-parent refusal is for in-place
+// updates; a changed or unknown inventory_id replaces the group, whose create takes an omitted parent.
+func TestGroupReplacedSkipsParentRemoval(t *testing.T) {
+	a, b := types.StringValue("inv-a"), types.StringValue("inv-b")
+	for _, c := range []struct {
+		name        string
+		state, plan types.String
+		want        bool
+	}{
+		{"same inventory", a, a, false}, {"another inventory", a, b, true}, {"unknown inventory", a, types.StringUnknown(), true},
+	} {
+		if got := groupReplaced(c.state, c.plan); got != c.want {
+			t.Errorf("%s: replaced = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAccStackweaverAnsibleGroup_moveWithoutParent proves R-20 F-02: moving an attached group to
+// another inventory with parent_id left out replaces it with a top-level group there, the plan is not
+// refused, and the next plan is empty.
+func TestAccStackweaverAnsibleGroup_moveWithoutParent(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_group.g"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+
+resource "stackweaver_ansible_group" "parent" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "parent"
+}
+`, org, testAccName("grp-move-a"), testAccName("grp-move-b"))
+	moved := base + `
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "web"
+}
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: base + `
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web"
+  parent_id    = stackweaver_ansible_group.parent.id
+}
+`,
+			},
+			{
+				Config: moved,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckNoResourceAttr(addr, "parent_id"),
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.b", "id"),
+				),
+			},
+			{Config: moved, PlanOnly: true},
+		},
+	})
+}
