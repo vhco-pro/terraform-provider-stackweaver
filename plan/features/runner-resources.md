@@ -802,6 +802,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-17 | spec | `d32ef11` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-18 | spec | `8724575` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 3 blocking, 1 should-fix; revising, with the cross-pool guide for non-Terraform consumers narrowed to a stated limit |
 | 2026-12-13 | R-19 | spec | `bd16a28` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 2 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-20 | spec | `3a2deb3` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 3 blocking, 1 should-fix; identity readiness guidance narrowed to Stackweaver's guide |
 
 ### R-1
 
@@ -1744,3 +1745,33 @@ SEVERITY: should-fix
 WHERE: Design D1, direct Ansible selections in the same-pool replacement. Test Plan AC-12. Task T67. `website/docs/r/identity_binding.html.markdown:82-105`. `spec/resources/stackweaver_identity_binding.md:58-66`.
 EVIDENCE: The AC-12 row still asks both the identity binding and run image docs to give the route and attribute pairs for direct Ansible selections. The R-18 revision removed those pairs from the identity binding design and docs. The same row's identity-specific check now asks only for a generic UI or API reference. The two instructions give different pass conditions for the same-pool replacement docs.
 PROPOSAL: Give AC-12 one explicit pass condition for direct identity binding selections during a same-pool replacement. Apply that condition to both the registry page and the resource spec.
+
+### R-20
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, ServiceAccount replacement. Test Plan AC-12. Task T71. `website/docs/r/identity_binding.html.markdown:58-61,99-105`. `spec/resources/stackweaver_identity_binding.md:84-90`.
+EVIDENCE: The R-19 revision requires `object_present = true` before switching to a replacement with `per_job_sa = true`, including when `reference = true`. At Stackweaver `70610744d`, the launcher only reconciles named ServiceAccounts for bindings with `reference = false` and `declared_externally = false` (`core/repository/identity_binding.go:333-342,378-384`). It creates per-job accounts at placement under the job's name and excludes them from inventory reports (`backend/internal/launcher/driver/kubernetes.go:176-195,676-695`, `core/runnerdriver/kubernetes/render.go:375-387`). A valid reference binding with per-job accounts and a fresh `service_account` name can therefore report `false` indefinitely.
+PROPOSAL: Describe named ServiceAccount reconciliation and per-job account creation separately. Make AC-12 require a readiness check for the account the job actually uses in each mode.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, same-pool replacement. Test Plan AC-12. Task T71. `website/docs/r/identity_binding.html.markdown:99-110`. `spec/resources/stackweaver_identity_binding.md:84-90`.
+EVIDENCE: The R-19 revision limits its separate-account rule to two launcher-managed bindings. An old reference binding can still use a launcher-managed account. At Stackweaver `70610744d`, the create-time clash check only rejects accounts reported as externally managed, and the launcher can update a Stackweaver-managed account by namespace and name (`backend/internal/api/v2/handlers/identity_bindings.go:370-385`, `backend/internal/launcher/driver/kubernetes.go:708-751`). If a new create-mode Azure binding reuses that name with a different client ID, newly admitted pods still selecting the old reference binding can pick up the replacement identity before operators switch them (`docs/user-guides/launchers/identity-bindings-and-pull-secrets.md:103`).
+PROPOSAL: Require separate Kubernetes accounts whenever the old and new consumers must retain different identities during the overlap, including when either binding references an existing account. Check that staging the replacement leaves the old account's identity intact.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary. Design D1, replacement readiness. Test Plan AC-12. Task T71. `website/docs/r/identity_binding.html.markdown:99-105`. `spec/resources/stackweaver_identity_binding.md:84-90`.
+EVIDENCE: The R-19 readiness check can pass before the replacement can authenticate. At Stackweaver `70610744d`, `object-present` records whether inventory contains the named Kubernetes account (`core/repository/identity_binding.go:312-342`). The Azure setup guide requires a federated credential whose subject includes the exact namespace and ServiceAccount name (`docs/user-guides/launchers/identity-bindings-and-pull-secrets.md:92-103`). The new account can therefore report present while Azure still trusts only the old account. AC-12 checks the wording, and the same-pool acceptance test checks selected binding IDs using two reference bindings (`internal/provider/resource_stackweaver_identity_binding_test.go:546-585`).
+PROPOSAL: Require operators to establish cloud trust for the replacement account and verify that a job using the replacement authenticates as the intended identity before switching existing consumers. Include that pass condition in AC-12.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1 and D3, workspace pool move. Test Plan AC-12 and AC-13. Task T34. `website/docs/r/workspace.html.markdown:155`.
+EVIDENCE: The workspace registry page tells users to change `agent_pool_id` and `identity_binding_id` in one apply. For a workspace that inherits agent execution while its stored mode is `remote`, those two changes alone are refused. D3 and `TestAccStackweaverIdentityBinding_inheritedAgentMove` include the required `execution_mode = "agent"` change (`internal/provider/resource_stackweaver_identity_binding_test.go:808-832`). The written AC-12 check can pass because it checks this prerequisite on the identity binding page and in the specs, while the workspace page gives its own incomplete procedure.
+PROPOSAL: Add the stored-mode prerequisite to the workspace registry page and check it there in AC-12.
