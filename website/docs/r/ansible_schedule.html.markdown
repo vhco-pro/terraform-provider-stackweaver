@@ -158,7 +158,10 @@ attributes, so the plan shows no change once the configuration matches. A stored
 values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
 its JSON text. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
-`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
+`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
+schedule takes launch values, leave them out of the configuration, and the first apply clears them in
+place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. State upgraded this way cannot be read by a 0.5.x or earlier provider,
 so keep the newer provider once you have applied with it.
 
 ## Import

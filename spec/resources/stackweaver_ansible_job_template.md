@@ -55,7 +55,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `forks` | int | Optional+Computed | no | `5` | no | 0 is coerced to 5 on create |
 | `credential_id` | string (uuid) | Optional | no | - | no | `relationships.credential`; the legacy single machine credential (multi-cred is `stackweaver_ansible_job_template_credential`) |
 | `agent_pool_id` | string (uuid) | Optional | no | - | no | `relationships.agent-pool`; validated in-org |
-| `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the template's own Ansible run image. Not Computed: null inherits from the project, organization or deployment, and a value set outside Terraform shows as drift. The API refuses another organization's image or a `tofu` image (422) An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
+| `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the template's own Ansible run image. Not Computed: null inherits from the project, organization or deployment, and a value set outside Terraform shows as drift. The API refuses another organization's image or a `tofu` image (422) An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the template's own identity binding. Not Computed: null inherits. The template's agent pool must offer it, else the API's 422 reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
 | `become_enabled` | bool | Optional | no | `false` | no | `become-enabled`; sudo escalation |
 | `diff_mode` | bool | Optional | no | `false` | no | `diff-mode` |
@@ -63,7 +63,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = no timeout |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
 | `job_slice_count` | int | Optional+Computed | no | `1` | no | `job-slice-count`; normalized (>1 slices the launch) |
-| `retention_days` | int | Optional | no | - (inherit org) | no | `retention-days`; nil=inherit, 0=keep forever, negative clears override |
+| `retention_days` | int | Optional | no | - (inherit org) | no | `retention-days`; null=inherit, 0=keep forever; removing it from configuration sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and the API then reads null; a configured negative value is refused at plan, or at apply before any request when late |
 | `schedule_enabled` | bool | Optional | no | `false` | no | `schedule-enabled` |
 | `schedule_cron` | string | Optional | no | `""` | no | `schedule-cron`; cron expression |
 | `allow_callbacks` | bool | Optional+Computed | no | `false` | no | `allow-callbacks`; **update-only input** (not settable on create) |

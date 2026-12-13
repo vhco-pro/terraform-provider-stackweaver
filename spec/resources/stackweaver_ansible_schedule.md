@@ -41,7 +41,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |
 | `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow` |
-| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a VCS connection, a repository and a path that has synced successfully once (`inventoryEligible`, `core/services/ansible/scheduler.go:887-902` at `70610744d`), else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails, at plan when known, otherwise at apply before any request, with the API's own sentence "an inventory_sync schedule takes only inventory-id" |
+| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a VCS connection, a repository and a path that has synced successfully once (`inventoryEligible`, `core/services/ansible/scheduler.go:887-902` at `70610744d`), else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails, at plan when known, otherwise at apply before any request, with the API's own sentence "an inventory_sync schedule takes only inventory-id"; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
 | `timezone` | string | Optional+Computed | no | `UTC` | no | IANA tz (e.g. `America/New_York`); defaults to `UTC` |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
@@ -62,7 +62,7 @@ and `skip_tags` keys into the typed attributes. A null, empty or blank `config`,
 arguments; each `extra_vars` value becomes a string (a number or boolean its text, an object or array
 its JSON text, the string-map limit of D-03). Apart from those empty forms, text that is not JSON, a
 JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
-is not a string fails the upgrade with an error naming the schedule, rather than dropping a value.
+is not a string fails the upgrade with an error naming the schedule, rather than dropping a value. A schedule of another type than `job_template` whose stored config holds launch values (an older API stored them without checking the type) upgrades with them in state; a configuration without launch values then updates it in place with `config: {}`, keeping its id, which Stackweaver needs before it runs the schedule (`scheduleLaunchOverrides`, `core/services/ansible/schedule_config.go` at `70610744d`).
 
 ## Wire contract
 
