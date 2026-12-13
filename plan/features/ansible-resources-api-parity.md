@@ -936,7 +936,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T116 the group schema descriptions, the group and schedule pages and specs - R-24 F-02, F-03, F-06, F-07 (D7, D9, AC-10)
       Evidence (pre-acceptance): `24bcf00`, `25f01bf`.
 - [x] T117 this document - R-24 F-04, F-05: `covers` names `stackweaver_name_length.go`; the AC-05 proof uses the shared diagnostic
-- [ ] T118 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T118 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `25f01bf` (head `289de97`): 32 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
