@@ -488,6 +488,18 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 
 None.
 
+## Deferred
+
+The owner deferred these R-8 findings to follow-ups on 2026-12-13, in their words: "those providers
+things can be defered to follow ups but fix them sooner then later thanks" (relayed by the
+orchestrating session). Each has its own issue, marked as next up.
+
+- D-01: A schedule update can undo a write made between the API's read and its save, because the API rewrites the whole row, and the provider should send only the changed fields; tracked in [michielvha/stackweaver#1322](https://github.com/michielvha/stackweaver/issues/1322) with #1112's D-05. From: R-8 F-02, deferred at acceptance. Verdict: pending.
+- D-02: The changed-only host and group updates protect a concurrent writer's unsent fields only on an API with #1165 (Stackweaver 5.143.0 and later); the compatibility statement and docs should say so. From: R-8 F-04, deferred at acceptance. Verdict: pending.
+- D-03: Inventory, host and group `variables` are string maps, so a number, boolean or object an Ansible variable holds becomes a string when Terraform writes it. From: R-8 F-06, deferred at acceptance. Verdict: pending.
+- D-04: The state upgrade from provider 0.4.1 refuses a stored `config` with keys other than the four launch values, and no recovery path is documented or tested. From: R-8 F-07, deferred at acceptance. Verdict: pending.
+- D-05: No pre-merge check builds the signed provider packages through the release configuration without publishing. From: R-8 F-12, deferred at acceptance. Verdict: pending.
+
 ## Review Log
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
