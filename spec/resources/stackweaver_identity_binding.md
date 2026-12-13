@@ -81,13 +81,10 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   a binding on another pool depends on Stackweaver's placement of Ansible work, which differs by kind
   of work and which the provider does not drive; the provider docs make no placement claim and point
   to Stackweaver's documentation (michielvha/stackweaver#1328).
-- **ServiceAccount per launcher-managed binding:** a pool's launcher creates every launcher-managed
-  binding's (`reference = false`, or `per_job_sa`) ServiceAccount by its `service-account` name in
-  one namespace (`backend/internal/launcher/driver/kubernetes.go:708-751`,
-  `handlers/runner_agent_bindings.go:219-231` at `70610744d`), so a replacement that needs another
-  identity gives the new binding its own `service_account`, and its `object_present` is checked
-  `true` before consumers switch. Only the Kubernetes driver creates and reports these accounts;
-  `object_present` stays null otherwise.
+- **Replacement identity:** the replacement binding's ServiceAccount and cloud trust are prepared as
+  Stackweaver's identity bindings guide describes (https://stackweaver.sh/docs/user-guides/launchers/identity-bindings-and-pull-secrets),
+  and a job using it is confirmed to authenticate as intended before consumers switch. The provider
+  docs leave those mechanics to that guide.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

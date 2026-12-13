@@ -96,13 +96,10 @@ To replace a binding with a new one on the same pool without the fallback:
      `stackweaver_effective_settings` data source (`object` of `workspace`, `job_template`,
      `inventory_source` or `inventory`), which covers only these objects, and note each one whose
      `settings.identity_binding_id.value` is the old binding, with its `level`.
-2. Add the new binding in its own resource block, with its own name, and apply. If both bindings
-   are launcher-managed (`reference = false`, or `per_job_sa = true`) and the new one needs another
-   identity, give it its own `service_account`: the pool's launcher creates each launcher-managed
-   binding's ServiceAccount by that name in one namespace, so two bindings with the same
-   `service_account` configure the same account. Before you switch any consumer, check that the new
-   binding's `object_present` is `true`, which the launcher reports once the account exists. It stays
-   null until a launcher on Kubernetes reports.
+2. Add the new binding in its own resource block, with its own name, and apply. Prepare its
+   identity, its ServiceAccount and the cloud trust for it, as Stackweaver's
+   [identity bindings guide](https://stackweaver.sh/docs/user-guides/launchers/identity-bindings-and-pull-secrets) describes, and confirm that a job using the new binding
+   authenticates as intended before you switch any consumer.
 3. Change each selection where it is made: a project's or organization's, and an object whose
    `level` is its own. An object whose `level` is `project` or `organization` inherits the binding:
    leave it alone, it follows the change of that level.

@@ -152,7 +152,7 @@ reset value.
 
 * `run_timeout` - (Optional) The run timeout of the workspace's runs in seconds, from `0` to `86400`. Reset value: `0`.
 * `run_image_id` - (Optional) The ID of the OpenTofu run image the workspace's runs run in. Reset value: `""`.
-* `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. To move the workspace to another pool, change `agent_pool_id` and `identity_binding_id` in the same apply. Reset value: `""`.
+* `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. To move the workspace to another pool, change `agent_pool_id` and `identity_binding_id` in the same apply, and set `execution_mode = "agent"` in that apply when the workspace's own `execution_mode` is `remote`, as it is for a workspace that runs on an agent pool through its project's or organization's default execution settings. Reset value: `""`.
 
 When Stackweaver refuses one of these settings while the workspace is created, the apply still
 creates the workspace and reports the refusal as a warning; the next plan shows the setting as an
