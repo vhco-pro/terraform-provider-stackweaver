@@ -60,9 +60,15 @@ with this resource in static or dynamic inventories.
 
 The following arguments are supported:
 
-* `inventory_id` - (Required) ID of the owning inventory. Changing it to another
+* `inventory_id` - (Required) ID of the owning inventory, a UUID. A malformed value
+  fails at plan with Stackweaver's `Invalid inventory ID`. Changing it to another
   inventory forces a new group to be created; another spelling of the same
-  inventory UUID, such as uppercase, does not, and state keeps your spelling. Stackweaver creates it only in an inventory that accepts
+  inventory UUID, such as uppercase, does not when it is known at plan, and state
+  keeps your spelling. A value only known during apply, such as one taken from a
+  resource created in the same run, always forces a new group, even when it
+  resolves to the same inventory: Terraform cannot compare it at plan. Make the
+  inventory id known at plan (apply its source first, for example with
+  `-target`) to keep the group, its host memberships and its child groups. Stackweaver creates it only in an inventory that accepts
   manual groups (static or dynamic, not VCS or constructed), only under a parent
   of that inventory, and only when no group of that inventory has the same name.
   The plan checks none of these: like the VCS refusal above, the API refuses the
@@ -75,9 +81,11 @@ The following arguments are supported:
   new group starts without hosts or children. Record the memberships and child
   groups before you move it, and add them again for the destination.
 * `name` - (Required) Name of the group, unique within the inventory, 1 to 255
-  characters (Unicode code points). Another length fails at plan, or at apply
-  before any request when it is only known then: Stackweaver refuses an empty
-  name and stores at most 255 characters.
+  characters (Unicode code points). Stackweaver refuses an empty name and stores
+  at most 255 characters. A known name of another length fails at plan and keeps
+  the group. A name only known during apply is checked before the provider sends
+  the create or update, but in a move Terraform's default order has already
+  destroyed the source group by then.
 * `description` - (Optional) Human-readable description of the group.
 * `variables` - (Optional) Map of group-specific variables. May carry secret
   values (not encrypted at rest).
@@ -87,7 +95,10 @@ The following arguments are supported:
   value is only known then, because Stackweaver cannot detach a group from its
   parent in place, and the group stays under its parent. `""` names no group and
   fails on every create and update, at plan or at apply before any request,
-  top-level groups included. State keeps your spelling of the parent's UUID.
+  top-level groups included. A malformed value fails at plan with Stackweaver's
+  `Invalid parent group ID`. State keeps your spelling of the parent's UUID, and
+  changing only its spelling sends no parent, so it cannot move back a group
+  another writer moved.
   Changing `inventory_id` to another inventory replaces the group,
   so leaving `parent_id` out then creates a top-level group in the new inventory
   (see `inventory_id` for the inventories that accept it).
