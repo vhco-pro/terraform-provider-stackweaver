@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -504,19 +505,53 @@ func TestAgentPoolCreateReadBackFailureKeepsPool(t *testing.T) {
 		}
 	}
 
-	// The next refresh, with the API back, reads the server value, so the configured value plans
-	// an in-place update of the same pool, never a replacement.
+	// The next refresh, with the API back, reads the server's value into the state the create
+	// saved; the real plan then updates the same pool in place, and the apply sends only the
+	// native PATCH.
 	api.mu.Lock()
 	api.refuseNative, api.failNativeRead = "", false
 	api.mu.Unlock()
 	api.take()
-	refreshed, diags := agentPoolApply(t, meta, agentPoolPrior(map[string]string{"cpu_limit": state.Attributes["cpu_limit"]}),
-		map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "20m"})
+	ctx := context.Background()
+	r := resourceTFEAgentPool()
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, state, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed == nil || refreshed.ID != "apool-1" || refreshed.Attributes["cpu_limit"] != "" {
+		t.Fatalf("refreshed state = %+v, want pool apool-1 with the server's cpu_limit \"\"", refreshed)
+	}
+	block := r.CoreConfigSchema()
+	config := map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "20m"}
+	configVal := ctyConfigOf(t, block.ImpliedType(), config)
+	proposed := configVal.AsValueMap()
+	priorState := &sdkterraform.InstanceState{ID: refreshed.ID, Attributes: refreshed.Attributes, RawConfig: configVal}
+	priorVal, err := priorState.AttrsAsObjectValue(block.ImpliedType())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, attr := range block.Attributes {
+		if proposed[name].IsNull() && attr.Computed {
+			proposed[name] = priorVal.GetAttr(name)
+		}
+	}
+	plan, err := r.SimpleDiff(ctx, priorState, sdkterraform.NewResourceConfigShimmed(cty.ObjectVal(proposed), block), meta)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if plan == nil || plan.RequiresNew() || plan.Attributes["cpu_limit"] == nil {
+		t.Fatalf("plan = %+v, want an in-place update of cpu_limit", plan)
+	}
+	updated, diags := agentPoolApply(t, meta, refreshed.Attributes, config)
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
-	if refreshed == nil || refreshed.ID != "apool-1" || refreshed.Attributes["cpu_limit"] != "20m" {
-		t.Fatalf("state after the update = %+v, want pool apool-1 with cpu_limit 20m", refreshed)
+	if updated == nil || updated.ID != "apool-1" || updated.Attributes["cpu_limit"] != "20m" {
+		t.Fatalf("state after the update = %+v, want pool apool-1 with cpu_limit 20m", updated)
+	}
+	w := writes(api.take())
+	if len(w) != 1 || w[0].goTFE || w[0].body != `{"data":{"attributes":{"cpu-limit":"20m"},"type":"agent-pools"}}` {
+		t.Fatalf("update writes = %+v, want one native PATCH of cpu-limit", w)
 	}
 }
 
@@ -683,6 +718,35 @@ func TestAccStackweaverAgentPool_nativeSettings(t *testing.T) {
 				}),
 			},
 			{
+				// A whitespace-only limit, Unicode whitespace included, fails at plan (R-9 F-03).
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 7200
+  cpu_limit            = " \u00a0"
+  memory_limit         = "512Mi"
+  limits_required      = false
+  local_readthrough    = true
+`),
+				ExpectError: regexp.MustCompile(`cpu_limit\s+must\s+not\s+start\s+or\s+end\s+with\s+whitespace`),
+			},
+			{
+				// The limit the API holds is unchanged, and the configuration converges: no change
+				// is planned after the refresh.
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 7200
+  cpu_limit            = "250m"
+  memory_limit         = "512Mi"
+  limits_required      = false
+  local_readthrough    = true
+`),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: testAccCheckAgentPoolNative(t, name, map[string]any{
+					"keep-failed-jobs-for": 7200, "cpu-limit": "250m", "memory-limit": "512Mi",
+					"limits-required": false, "local-readthrough": true,
+				}),
+			},
+			{
 				ResourceName:      name,
 				ImportState:       true,
 				ImportStateVerify: true,
@@ -761,4 +825,28 @@ func TestAccStackweaverAgentPool_createNativeRefused(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestAgentPoolLimitsRefuseTrimmedValues pins R-9 F-03: the API trims cpu-limit and memory-limit, so
+// a whitespace-only value or one with surrounding whitespace, Unicode included, fails at plan; ""
+// stays the reset value.
+func TestAgentPoolLimitsRefuseTrimmedValues(t *testing.T) {
+	s := resourceTFEAgentPool().Schema
+	for _, k := range []string{"cpu_limit", "memory_limit"} {
+		f := s[k].ValidateFunc
+		if f == nil {
+			t.Errorf("%s has no ValidateFunc", k)
+			continue
+		}
+		for _, bad := range []string{" ", " 500m", "500m ", " ", "1Gi "} {
+			if _, errs := f(bad, k); len(errs) == 0 {
+				t.Errorf("%s accepts %q", k, bad)
+			}
+		}
+		for _, good := range []string{"", "500m", "1Gi"} {
+			if _, errs := f(good, k); len(errs) != 0 {
+				t.Errorf("%s refuses %q: %v", k, good, errs)
+			}
+		}
+	}
 }

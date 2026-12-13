@@ -78,14 +78,16 @@ func resourceTFEAgentPool() *schema.Resource {
 				Computed: true,
 			},
 			"cpu_limit": {
-				Type:     schema.TypeString,
-				Optional: true,
-				Computed: true,
+				Type:         schema.TypeString,
+				Optional:     true,
+				Computed:     true,
+				ValidateFunc: validateAgentPoolLimit,
 			},
 			"memory_limit": {
-				Type:     schema.TypeString,
-				Optional: true,
-				Computed: true,
+				Type:         schema.TypeString,
+				Optional:     true,
+				Computed:     true,
+				ValidateFunc: validateAgentPoolLimit,
 			},
 			"limits_required": {
 				Type:     schema.TypeBool,
@@ -99,6 +101,16 @@ func resourceTFEAgentPool() *schema.Resource {
 			},
 		},
 	}
+}
+
+// validateAgentPoolLimit refuses a limit the API would trim: a whitespace-only value would clear a
+// stored limit, and a padded one would never match the stored, trimmed value. "" stays the reset
+// value (Stackweaver delta).
+func validateAgentPoolLimit(v any, k string) ([]string, []error) {
+	if s, _ := v.(string); !trimmedLimit(s) {
+		return nil, []error{fmt.Errorf("%s must not start or end with whitespace, because Stackweaver trims it; set \"\" to reset it", k)}
+	}
+	return nil, nil
 }
 
 func resourceTFEAgentPoolCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
