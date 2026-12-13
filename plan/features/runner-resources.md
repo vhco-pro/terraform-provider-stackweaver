@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "All tasks done on feat/runner-resources; provider main merged and the README names Stackweaver 5.142.1 (#1261); completion acceptance against Stackweaver main and a fresh implementation review remain."
+status_description: "All tasks done on feat/runner-resources; provider main merged and the README names Stackweaver 5.142.1 (#1261); completion acceptance passed against Stackweaver main 2026-12-13; a fresh implementation review remains."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
@@ -446,6 +446,7 @@ recorded.
       Evidence: Stackweaver `b7c4fccfc` on main (docs-only, 2026-12-09): in `terraform-provider-stackweaver-plan.md` the `stackweaver_agent_pool` resource row no longer lists `max_concurrent_jobs` or `placement_group`, and the `stackweaver_hosted_capacity` row reads as a member, lists `pool_id` and the other attributes of D6, and names the follow-up resource and #1285; `git show b7c4fccfc` shows the three changed rows.
 - [x] T17 acceptance run - every acceptance test above on a slot running the #1261 API behind a TLS terminator, with a launcher for AC-09; all pass, and the command, Stackweaver commit and result are recorded under each criterion (AC-01 to AC-11)
       Evidence: `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `d890f6f` against slot 11 (Stackweaver `f55ab24b2`, TLS terminator on localhost:9411, slot launchers, launcher binary for AC-09) on 2026-12-09: 16 passed, 0 failed, 0 skipped; recorded under AC-01 to AC-11. The first full run failed two tests on test defects (missing provider organization block, a step order that left a failed step before destroy) and skipped the hosted capacity test for want of an other-organization token; fixed in `5110f8b`, `c7dadcf` and `d890f6f`.
+      Evidence (completion, 2026-12-13): `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `dbe14eb` (provider main merged) against worktree slot 4 built from Stackweaver main `70610744d`, which contains #1261 as merged (`e4bbfbd59`, release 5.142.1, API image 0.17.150), behind a TLS terminator with the slot's launchers and the launcher binary for AC-09: 35 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, a released platform test from main that needs mirror variables). Every runner test passed, including `TestAccStackweaverAgentPoolPolicy_relationships`, `TestAccStackweaverWorkspace_remoteClearsPool` and `TestAccStackweaverAgentPoolJITToken_basic`.
 
 ## Open Questions
 
