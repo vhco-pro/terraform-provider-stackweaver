@@ -122,6 +122,32 @@ func testAccCheckScheduleConfig(addr string, want map[string]any) resource.TestC
 	}
 }
 
+// scheduleLaunchRefusalPattern matches the plan-time refusal of launch values on a playbook_sync
+// schedule as Terraform prints it, wrapped or not (R-10 F-08).
+var scheduleLaunchRefusalPattern = strings.Join(strings.Fields(
+	"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a playbook_sync schedule takes none"), `\s+`)
+
+// TestScheduleLaunchRefusalPattern lists the pattern's must-pass and must-fail examples (AC-05).
+func TestScheduleLaunchRefusalPattern(t *testing.T) {
+	re := regexp.MustCompile(scheduleLaunchRefusalPattern)
+	for _, v := range []string{
+		scheduleLaunchValuesConfigError(types.StringValue("playbook_sync"), true),
+		"Error: Invalid launch values\n\n  extra_vars, limit, tags and skip_tags apply only a job_template\n  schedule's launch; a playbook_sync schedule takes none",
+	} {
+		if !re.MatchString(v) {
+			t.Errorf("pattern does not match %q", v)
+		}
+	}
+	for _, v := range []string{
+		"only a job_template schedule",
+		"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a workflow schedule takes none",
+	} {
+		if re.MatchString(v) {
+			t.Errorf("pattern matches %q", v)
+		}
+	}
+}
+
 // TestAccStackweaverAnsibleSchedule_launchValues proves AC-05.
 func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
@@ -161,7 +187,8 @@ resource "stackweaver_ansible_schedule" "bad" {
   limit           = "web"
 }
 `, org),
-				ExpectError: regexp.MustCompile(`only\s+a\s+job_template\s+schedule`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},
 			{
 				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], all),
@@ -572,8 +599,9 @@ func TestAccStackweaverAnsibleSchedule_enabled(t *testing.T) {
 }
 
 // testAccScheduleDisableThroughAPI is a PreApply plan check that disables the schedule through the
-// API after the plan is saved and before it is applied, as another operator would.
-type testAccScheduleDisableThroughAPI struct{ addr string }
+// API after the plan is saved and before it is applied, as another operator would; action "enable"
+// enables it instead.
+type testAccScheduleDisableThroughAPI struct{ addr, action string }
 
 func (c testAccScheduleDisableThroughAPI) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
 	for _, rc := range req.Plan.ResourceChanges {
@@ -582,7 +610,11 @@ func (c testAccScheduleDisableThroughAPI) CheckPlan(_ context.Context, req planc
 		}
 		before, _ := rc.Change.Before.(map[string]any)
 		id, _ := before["id"].(string)
-		_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/disable", nil, os.Getenv("TFE_TOKEN"))
+		action := c.action
+		if action == "" {
+			action = "disable"
+		}
+		_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/"+action, nil, os.Getenv("TFE_TOKEN"))
 		if err != nil {
 			resp.Error = fmt.Errorf("disabling the schedule: %w", err)
 		} else if status != http.StatusOK {
@@ -616,7 +648,7 @@ func TestAccStackweaverAnsibleSchedule_externalDisableKept(t *testing.T) {
 			{
 				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "  description = \"edited\"\n"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{testAccScheduleDisableThroughAPI{addr}},
+					PreApply: []plancheck.PlanCheck{testAccScheduleDisableThroughAPI{addr: addr}},
 				},
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr(addr, "description", "edited"),
@@ -715,6 +747,41 @@ resource "stackweaver_ansible_schedule" "s" {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: testAccCheckScheduleStatus(addr, "disabled"),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_externalEnableReconciled proves R-10 F-05 against a live API:
+// with enabled = false configured, someone enables the schedule between the plan and the apply of a
+// description edit; the apply disables it again, so the result matches the plan.
+func TestAccStackweaverAnsibleSchedule_externalEnableReconciled(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-reen")
+	addr := "stackweaver_ansible_schedule.s"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "  enabled = false\n"),
+				Check:  testAccCheckScheduleStatus(addr, "disabled"),
+			},
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "  enabled     = false\n  description = \"edited\"\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccScheduleDisableThroughAPI{addr: addr, action: "enable"}},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "enabled", "false"),
+					resource.TestCheckResourceAttr(addr, "description", "edited"),
+					testAccCheckScheduleStatus(addr, "disabled"),
+				),
 			},
 		},
 	})

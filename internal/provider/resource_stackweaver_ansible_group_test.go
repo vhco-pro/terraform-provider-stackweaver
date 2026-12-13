@@ -27,7 +27,7 @@ import (
 // keeping and changing a parent pass.
 func TestGroupParentRemovalRefused(t *testing.T) {
 	set, other, null := types.StringValue("grp-parent"), types.StringValue("grp-other"), types.StringNull()
-	if msg := groupParentRemovalError(set, null); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "-replace") {
+	if msg := groupParentRemovalError(set, null); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "remove its resource block") {
 		t.Errorf("removing a parent: %q, want the refusal with its alternatives", msg)
 	}
 	if msg := groupParentRemovalError(set, types.StringValue("")); !strings.Contains(msg, "cannot detach") {
@@ -64,11 +64,37 @@ func TestGroupParentEmptyRefused(t *testing.T) {
 		}
 		return strings.Join(msgs, " ")
 	}
-	if msg := check(""); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "leave parent_id out") {
+	if msg := check(""); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "leave parent_id out") || !strings.Contains(msg, "remove its resource block") {
 		t.Errorf("parent_id = \"\": %q, want the refusal with its alternatives", msg)
 	}
 	if msg := check("grp-parent"); msg != "" {
 		t.Errorf("parent_id = grp-parent: %q, want no error", msg)
+	}
+}
+
+// groupDetachRefusalPattern matches the plan-time refusal as Terraform prints it, wrapped or not.
+var groupDetachRefusalPattern = strings.Join(strings.Fields(
+	`Stackweaver cannot detach a group from its parent in place\. Keep parent_id, or set it to another group of the inventory\. `+
+		`To make it a top-level group, remove its resource block and apply`), `\s+`)
+
+// TestGroupDetachRefusalPattern lists the pattern's must-pass and must-fail examples (AC-09).
+func TestGroupDetachRefusalPattern(t *testing.T) {
+	re := regexp.MustCompile(groupDetachRefusalPattern)
+	for _, v := range []string{
+		groupParentDetachMessage,
+		"Error: Cannot remove the parent group\n\n  Stackweaver cannot detach a group from its parent in place. Keep\n  parent_id, or set it to another group of the inventory. To make it a\n  top-level group, remove its resource block and apply, which deletes ...",
+	} {
+		if !re.MatchString(v) {
+			t.Errorf("pattern does not match %q", v)
+		}
+	}
+	for _, v := range []string{
+		"Stackweaver cannot detach a group from its parent in place",
+		"Stackweaver cannot detach a group from its parent in place. Keep parent_id, set it to another group of the inventory, or replace the group with terraform apply -replace",
+	} {
+		if re.MatchString(v) {
+			t.Errorf("pattern matches %q", v)
+		}
 	}
 }
 
@@ -105,6 +131,8 @@ resource "stackweaver_ansible_group" "child" {
 `, org, inv, parent)
 	}
 	withParent := config(`parent_id = stackweaver_ansible_group.parent.id`)
+	withoutChild := strings.SplitN(withParent, `resource "stackweaver_ansible_group" "child"`, 2)[0]
+	var childID string
 	stillUnderParent := func(s *terraform.State) error {
 		child, parent := s.RootModule().Resources["stackweaver_ansible_group.child"], s.RootModule().Resources["stackweaver_ansible_group.parent"]
 		if child == nil || parent == nil {
@@ -123,12 +151,40 @@ resource "stackweaver_ansible_group" "child" {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
-			{Config: withParent, Check: stillUnderParent},
-			{Config: config(""), ExpectError: regexp.MustCompile(`cannot\s+detach\s+a\s+group\s+from\s+its\s+parent\s+in\s+place`)},
-			// An explicit "" fails the same way and leaves the parent (R-8 F-05).
-			{Config: config(`parent_id = ""`), ExpectError: regexp.MustCompile(`cannot\s+detach\s+a\s+group\s+from\s+its\s+parent\s+in\s+place`)},
+			{Config: withParent, Check: resource.ComposeTestCheckFunc(stillUnderParent, func(s *terraform.State) error {
+				childID = s.RootModule().Resources["stackweaver_ansible_group.child"].Primary.ID
+				return nil
+			})},
+			// Plan-time refusals (PlanOnly fails if they moved to apply) (R-10 F-08).
+			{Config: config(""), PlanOnly: true, ExpectError: regexp.MustCompile(groupDetachRefusalPattern)},
+			// An explicit "" fails the same way (R-8 F-05).
+			{Config: config(`parent_id = ""`), PlanOnly: true, ExpectError: regexp.MustCompile(groupDetachRefusalPattern)},
 			{Config: withParent, PlanOnly: true},
 			{Config: withParent, Check: stillUnderParent},
+			// The documented way to make it a top-level group (R-10 F-04): remove its block and
+			// apply, which deletes it ...
+			{Config: withoutChild, Check: func(*terraform.State) error {
+				_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+childID, nil, os.Getenv("TFE_TOKEN"))
+				if err != nil || status != http.StatusNotFound {
+					return fmt.Errorf("reading the removed child group: status %d, %v; want 404", status, err)
+				}
+				return nil
+			}},
+			// ... then add it back without parent_id and apply again: a top-level group of that name.
+			{Config: config(""), Check: func(s *terraform.State) error {
+				child := s.RootModule().Resources["stackweaver_ansible_group.child"]
+				out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+child.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+				if err != nil || status != http.StatusOK {
+					return fmt.Errorf("reading the new child group: status %d: %w", status, err)
+				}
+				if got := testAccRelationshipID(out, "parent"); got != "" {
+					return fmt.Errorf("new child group parent = %q, want none", got)
+				}
+				if got := testAccAttribute(out, "name"); got != "child" {
+					return fmt.Errorf("new child group name = %v, want child", got)
+				}
+				return nil
+			}},
 		},
 	})
 }

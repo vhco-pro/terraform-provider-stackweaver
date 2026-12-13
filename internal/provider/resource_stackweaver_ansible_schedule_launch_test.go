@@ -165,3 +165,26 @@ func TestScheduleUpdateConfig(t *testing.T) {
 		t.Errorf("last value removed: config = %#v, %v, want an empty, non-nil map", got, err)
 	}
 }
+
+// TestScheduleConfigUpgradeV0ValueTypes pins R-10 F-02: the upgrader converts every extra_vars value
+// to a string (a number or boolean to its text, an object or array to its JSON text), as reads do
+// (D-03), and rejects, naming the schedule, extra_vars that is not an object and a limit, tags or
+// skip_tags that is not a string.
+func TestScheduleConfigUpgradeV0ValueTypes(t *testing.T) {
+	ctx := context.Background()
+	lv, err := upgradeScheduleConfigV0(ctx, "sch-1", `{"extra_vars":{"retries":3,"debug":true,"nested":{"a":1},"list":[1,2]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"retries": "3", "debug": "true", "nested": `{"a":1}`, "list": "[1,2]"}
+	for k, v := range want {
+		if got := lv.ExtraVars.Elements()[k].(types.String).ValueString(); got != v {
+			t.Errorf("extra_vars.%s = %q, want %q", k, got, v)
+		}
+	}
+	for _, raw := range []string{`{"extra_vars":"x"}`, `{"extra_vars":[1]}`, `{"limit":3}`, `{"tags":["a"]}`, `{"skip_tags":true}`} {
+		if _, err := upgradeScheduleConfigV0(ctx, "sch-1", raw); err == nil || !strings.Contains(err.Error(), "sch-1") {
+			t.Errorf("config %s: err = %v, want a rejection naming the schedule", raw, err)
+		}
+	}
+}
