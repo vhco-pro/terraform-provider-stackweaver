@@ -64,11 +64,14 @@ The following arguments are supported:
   fails at plan with Stackweaver's `Invalid inventory ID`. Changing it to another
   inventory forces a new group to be created; another spelling of the same
   inventory UUID, such as uppercase, does not when it is known at plan, and state
-  keeps your spelling. A value only known during apply, such as one taken from a
-  resource created in the same run, always forces a new group, even when it
-  resolves to the same inventory: Terraform cannot compare it at plan. Make the
-  inventory id known at plan (apply its source first, for example with
-  `-target`) to keep the group, its host memberships and its child groups. Stackweaver creates it only in an inventory that accepts
+  keeps your spelling. For an existing group, a value unknown at plan, such as
+  one taken from a resource created in the same run, fails at plan: Terraform
+  could not compare it with the current inventory and would replace the group,
+  dropping its host memberships and child groups, even when it resolves to the
+  same inventory. Make the inventory id known at plan (apply its source first,
+  for example with `-target`); a move needs the destination's id as a known
+  value. A new group may take its inventory id from a resource created in the
+  same run. Stackweaver creates it only in an inventory that accepts
   manual groups (static or dynamic, not VCS or constructed), only under a parent
   of that inventory, and only when no group of that inventory has the same name.
   The plan checks none of these: like the VCS refusal above, the API refuses the
@@ -90,7 +93,9 @@ The following arguments are supported:
 * `variables` - (Optional) Map of group-specific variables. May carry secret
   values (not encrypted at rest).
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
-  moves the group under the other parent in place. On an in-place update, removing
+  moves the group under the other parent in place. Never choose the group itself
+  or one of its descendants: Stackweaver accepts that and the rendered inventory
+  gets a cycle ([michielvha/stackweaver#1332](https://github.com/michielvha/stackweaver/issues/1332)). On an in-place update, removing
   it from an existing group fails at plan, or at apply before any request when a
   value is only known then, because Stackweaver cannot detach a group from its
   parent in place, and the group stays under its parent. `""` names no group and
