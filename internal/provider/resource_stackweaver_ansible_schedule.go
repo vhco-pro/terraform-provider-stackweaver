@@ -205,14 +205,59 @@ func scheduleLegacyConfigKeys(cfg map[string]any) []string {
 	return keys
 }
 
-// scheduleLegacyConfigDetail is the diagnostic for a stored config holding keys the provider does not
-// manage: a warning on refresh and import, and the refusal of an update that would rewrite the config.
-func scheduleLegacyConfigDetail(id string, keys []string) string {
-	return fmt.Sprintf("Schedule %s stores config keys Terraform does not manage (%s), which an older Stackweaver "+
+// scheduleLaunchValuesLenient reads each launch key on its own: a value of the right type is kept, and a
+// recognized key of the wrong type (an older Stackweaver accepted {"limit":42}) reads as unset and is
+// returned, sorted, so the others still read (R-29 F-02).
+func scheduleLaunchValuesLenient(ctx context.Context, cfg map[string]any) (scheduleLaunchValues, []string) {
+	lv, _ := scheduleLaunchValuesFromConfig(ctx, map[string]any{})
+	var invalid []string
+	for _, key := range scheduleLaunchKeys {
+		raw, ok := cfg[key]
+		if !ok {
+			continue
+		}
+		one, err := scheduleLaunchValuesFromConfig(ctx, map[string]any{key: raw})
+		if err != nil {
+			invalid = append(invalid, key)
+			continue
+		}
+		switch key {
+		case "extra_vars":
+			lv.ExtraVars = one.ExtraVars
+		case "limit":
+			lv.Limit = one.Limit
+		case "tags":
+			lv.Tags = one.Tags
+		case "skip_tags":
+			lv.SkipTags = one.SkipTags
+		}
+	}
+	sort.Strings(invalid)
+	return lv, invalid
+}
+
+// scheduleConfigIssues describes what a stored config holds that the provider cannot manage: keys other
+// than the four launch values, and launch values of the wrong type; "" when there is none.
+func scheduleConfigIssues(ctx context.Context, cfg map[string]any) string {
+	var parts []string
+	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
+		parts = append(parts, "keys Terraform does not manage ("+strings.Join(keys, ", ")+")")
+	}
+	if _, invalid := scheduleLaunchValuesLenient(ctx, cfg); len(invalid) > 0 {
+		parts = append(parts, "launch values of the wrong type ("+strings.Join(invalid, ", ")+": extra_vars must be an object, "+
+			"limit, tags and skip_tags strings), which Terraform reads as unset")
+	}
+	return strings.Join(parts, " and ")
+}
+
+// scheduleLegacyConfigDetail is the diagnostic for a stored config the provider cannot manage whole: a
+// warning on refresh and import, and the refusal of an update that would rewrite the config.
+func scheduleLegacyConfigDetail(id, issues string) string {
+	return fmt.Sprintf("Schedule %s stores config %s, which an older Stackweaver "+
 		"accepted. Stackweaver refuses to launch the schedule while they are present. An update that changes "+
 		"extra_vars, limit, tags or skip_tags rewrites the whole config, so the provider refuses it rather than "+
-		"drop them: remove the keys in Stackweaver, keeping any launch values you need in this configuration, "+
-		"then apply again.", id, strings.Join(keys, ", "))
+		"drop or overwrite them: remove or correct them in Stackweaver, keeping any launch values you need in this "+
+		"configuration, then apply again.", id, issues)
 }
 
 // scheduleLaunchValuesConfigError returns the rule a configuration breaks when it sets launch
@@ -886,8 +931,8 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 
 	// A legacy config key cannot show in state, so the refresh says so instead of looking clean
 	// (R-28 F-02).
-	if keys := scheduleLegacyConfigKeys(schedule.Config); len(keys) > 0 {
-		resp.Diagnostics.AddWarning("Schedule config holds unmanaged keys", scheduleLegacyConfigDetail(id, keys))
+	if issues := scheduleConfigIssues(ctx, schedule.Config); issues != "" {
+		resp.Diagnostics.AddWarning("Schedule config holds values Terraform cannot manage", scheduleLegacyConfigDetail(id, issues))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, state, false))...)
 }
@@ -933,8 +978,8 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 			resp.Diagnostics.AddError("Error reading ansible schedule", err.Error())
 			return
 		}
-		if keys := scheduleLegacyConfigKeys(current.Config); len(keys) > 0 {
-			resp.Diagnostics.AddError("Schedule config holds unmanaged keys", scheduleLegacyConfigDetail(id, keys))
+		if issues := scheduleConfigIssues(ctx, current.Config); issues != "" {
+			resp.Diagnostics.AddError("Schedule config holds values Terraform cannot manage", scheduleLegacyConfigDetail(id, issues))
 			return
 		}
 	}
@@ -1032,11 +1077,10 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 	if echoPlan {
 		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
 	} else {
-		if lv, err := scheduleLaunchValuesFromConfig(context.Background(), s.Config); err == nil {
-			m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
-		} else {
-			m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
-		}
+		// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
+		// of it (R-29 F-02).
+		lv, _ := scheduleLaunchValuesLenient(context.Background(), s.Config)
+		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
 		// The API echoes inventory-id while the inventory exists and omits it once the
 		// inventory is deleted (the foreign key clears it), so a refresh reads it: a
 		// configuration still naming the deleted inventory then plans a replacement.

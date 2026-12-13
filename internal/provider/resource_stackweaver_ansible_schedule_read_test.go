@@ -251,3 +251,30 @@ func TestScheduleRefreshWarnsOfLegacyConfigKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleRefreshWarnsOfMistypedLaunchValues pins R-29 F-02: a stored config with a recognized key
+// of the wrong type (an older Stackweaver accepted {"limit":42}) keeps the other values it can read,
+// reads the mistyped one as unset, and warns naming it.
+func TestScheduleRefreshWarnsOfMistypedLaunchValues(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{"limit":42,"tags":"nightly"}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+	got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+		p.Type, p.InventoryID, p.JobTemplateID = types.StringValue("job_template"), types.StringNull(), types.StringValue("jt-1")
+		p.Limit = types.StringValue("web")
+	})
+	if diags.HasError() {
+		t.Fatalf("refresh failed: %v", diags)
+	}
+	if got.Tags.ValueString() != "nightly" {
+		t.Errorf("tags = %v, want the valid nightly", got.Tags)
+	}
+	if !got.Limit.IsNull() {
+		t.Errorf("limit = %v, want unset: the stored value is not a string", got.Limit)
+	}
+	if diags.WarningsCount() != 1 || !strings.Contains(diags.Warnings()[0].Detail(), "limit") {
+		t.Fatalf("warnings = %v, want one naming limit", diags.Warnings())
+	}
+}

@@ -289,3 +289,24 @@ func TestScheduleUpdateRefusesLegacyConfigRewrite(t *testing.T) {
 		t.Error("a cron edit sent config, want none")
 	}
 }
+
+// TestScheduleUpdateRefusesMistypedConfigRewrite pins R-29 F-02: an update that would rewrite the
+// config is refused before any write while a recognized key holds the wrong type.
+func TestScheduleUpdateRefusesMistypedConfigRewrite(t *testing.T) {
+	api := &scheduleUpdateAPI{cron: "0 4 * * *", config: `{"limit":42,"tags":"nightly"}`}
+	r := newScheduleUpdateResource(t, api)
+	state := scheduleStoredState("")
+	state.Tags = types.StringValue("nightly")
+	plan := state
+	plan.Tags = types.StringValue("deploy")
+	plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
+	_, resp := scheduleUpdate(t, r, state, plan)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "limit") {
+		t.Fatalf("diagnostics = %v, want a refusal naming limit", resp.Diagnostics)
+	}
+	for _, req := range api.requests {
+		if strings.HasPrefix(req, "PATCH") {
+			t.Errorf("sent %s, want no write", req)
+		}
+	}
+}
