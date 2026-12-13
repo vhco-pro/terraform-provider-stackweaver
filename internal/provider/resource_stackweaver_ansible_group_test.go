@@ -307,10 +307,12 @@ resource "stackweaver_ansible_group" "g" {
 	})
 }
 
-// TestAccStackweaverAnsibleGroup_replacementLateParent proves the boundary R-18 F-03 states: moving a
-// group to another inventory replaces it; when its parent_id resolves to "" only at apply, the new
-// group is refused before any write, but in Terraform's default order the old group was destroyed
-// first, removing its host memberships and its children's parent links.
+// TestAccStackweaverAnsibleGroup_replacementLateParent proves the boundary R-18 F-03 and R-19 F-02
+// state: the refused parent removal keeps a group under its parent only on an in-place update. Moving
+// an attached group to another inventory replaces it; when its parent_id resolves to "" only at
+// apply, the new group is refused before any write, but in Terraform's default order the old group was
+// destroyed first: its host keeps existing without the membership, its child group becomes
+// top-level, and its own parent is untouched.
 func TestAccStackweaverAnsibleGroup_replacementLateParent(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -333,26 +335,67 @@ resource "stackweaver_ansible_inventory" "b" {
   organization = %[1]q
   name         = %[3]q
 }
+
+resource "stackweaver_ansible_group" "parent" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "parent"
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web1"
+}
 `, org, inv1, inv2)
-	var oldID string
+	child := `
+resource "stackweaver_ansible_group" "child" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "child"
+  parent_id    = stackweaver_ansible_group.g.id
+}
+`
+	token := os.Getenv("TFE_TOKEN")
+	var oldID, parentID, hostID, childID string
+	get := func(kind, id string) (map[string]any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/"+kind+"/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading %s %s: %v", kind, id, err)
+		}
+		return doc, status
+	}
+	rel := func(doc map[string]any, name string) any {
+		data, _ := doc["data"].(map[string]any)
+		rels, _ := data["relationships"].(map[string]any)
+		r, _ := rels[name].(map[string]any)
+		if r == nil {
+			return nil
+		}
+		return r["data"]
+	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
 		Steps: []resource.TestStep{
 			{
-				Config: base + `
+				Config: base + child + `
 resource "stackweaver_ansible_group" "g" {
   inventory_id = stackweaver_ansible_inventory.a.id
   name         = "web"
+  parent_id    = stackweaver_ansible_group.parent.id
 }
 `,
 				Check: func(s *terraform.State) error {
-					oldID = s.RootModule().Resources[addr].Primary.ID
+					res := s.RootModule().Resources
+					oldID, parentID = res[addr].Primary.ID, res["stackweaver_ansible_group.parent"].Primary.ID
+					hostID, childID = res["stackweaver_ansible_host.h"].Primary.ID, res["stackweaver_ansible_group.child"].Primary.ID
+					_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+oldID, nil, token)
+					if err != nil || status >= 300 {
+						return fmt.Errorf("adding the host to the group: status %d, %v", status, err)
+					}
 					return nil
 				},
 			},
 			{
-				Config: base + `
+				Config: base + child + `
 resource "terraform_data" "parent" {
   input = ""
 }
@@ -367,9 +410,22 @@ resource "stackweaver_ansible_group" "g" {
 			},
 			{
 				PreConfig: func() {
-					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, os.Getenv("TFE_TOKEN"))
-					if err != nil || status != http.StatusNotFound {
-						t.Fatalf("the old group after the refused replacement answers %d, %v; want 404 (destroyed first)", status, err)
+					if _, status := get("groups", oldID); status != http.StatusNotFound {
+						t.Fatalf("the old group after the refused replacement answers %d; want 404 (destroyed first)", status)
+					}
+					host, status := get("hosts", hostID)
+					if status != http.StatusOK {
+						t.Fatalf("the host answers %d; want 200 (only its membership goes)", status)
+					}
+					if groups, _ := rel(host, "groups").([]any); len(groups) != 0 {
+						t.Fatalf("the host's groups = %v; want none", groups)
+					}
+					c, status := get("groups", childID)
+					if status != http.StatusOK || rel(c, "parent") != nil {
+						t.Fatalf("the child group answers %d with parent %v; want 200 and no parent (top-level)", status, rel(c, "parent"))
+					}
+					if _, status := get("groups", parentID); status != http.StatusOK {
+						t.Fatalf("the old group's parent answers %d; want 200", status)
 					}
 				},
 				Config: base,
