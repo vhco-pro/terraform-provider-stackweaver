@@ -114,9 +114,13 @@ Stackweaver's sentence, such as `Invalid inventory-id`), and the launch argument
 configuration breaks one of these rules and its values are known at plan, the plan fails and the
 schedule stays.
 
-Two cases pass the plan and are refused only when the provider creates the new schedule:
+The plan checks a target's syntax only. Three cases pass the plan and are refused only when the
+provider creates the new schedule:
 
 * A value that resolves during apply, such as a `type` taken from a resource created in the same run.
+* A target that does not exist or belongs to another organization, for every target type: Stackweaver
+  checks this only on create, for example with `job template not found` for a well-formed id that
+  names no job template.
 * An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
   VCS inventory with a connection, a repository and a path that has synced once.
 
@@ -126,9 +130,10 @@ schedule in Stackweaver, and Terraform records it as deposed. That is not a last
 next plan includes deleting the deposed schedule, and applying it removes it, whether or not the new
 schedule was created. Check the next plan for that deletion before you apply it.
 
-To keep the schedule, avoid both cases before you plan the replacement: apply the resources the values
-come from first (for example with `-target`), so they are known at plan, and read the new inventory of
-an `inventory_sync` schedule (its type, its VCS connection and its last sync).
+To keep the schedule, avoid these cases before you plan the replacement: apply the resources the
+values come from first (for example with `-target`), so they are known at plan; check that the new
+target exists in your organization; and read the new inventory of an `inventory_sync` schedule (its
+type, its VCS connection and its last sync).
 
 ## Attributes Reference
 
@@ -149,7 +154,7 @@ In addition to all arguments above, the following attributes are exported:
   Needs Stackweaver 5.143.0 or later.
 * `run_count` - Total number of executions.
 
-## Upgrading from 0.5.x and earlier
+## Upgrading from 0.6.x and earlier
 
 The `config` argument is replaced by `extra_vars`, `limit`, `tags` and `skip_tags`. Replace `config` in
 your configuration with those arguments before you plan:
@@ -175,7 +180,7 @@ object, holds any other key, has an `extra_vars` that is not an object, or a `li
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
-place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. State upgraded this way cannot be read by a 0.5.x or earlier provider,
+place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. State upgraded this way cannot be read by a 0.6.x or earlier provider,
 so keep the newer provider once you have applied with it.
 
 ## Import

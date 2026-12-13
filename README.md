@@ -78,7 +78,7 @@ values and tracking attributes of `stackweaver_ansible_schedule` and its `invent
 the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
 inventory sync schedules and orders host and group edits against inventory syncs.
 
-### Upgrading from 0.5.x and earlier: settings set outside Terraform
+### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
 `identity_binding_id`, `stackweaver_ansible_inventory_source` gains `sync_timeout`, and
@@ -88,16 +88,17 @@ to 0. If you already set any of them through the Stackweaver UI or API, add the 
 configuration before your first apply with the new provider; the first plan then shows no change for
 them. Read the values from the plan, which shows each one being cleared, or from the UI.
 
-A job template's `retention_days` left out of the configuration is never sent, so the value
-Stackweaver holds stays as it is, whatever another writer set, and an upgrade with an unchanged
-configuration never changes it. `0` keeps jobs forever, and `-1` removes
+A job template's `retention_days` left out of the configuration is never sent, so an upgrade with an
+unchanged configuration does not change the value Stackweaver holds. Stackweaver can still write back
+a retention it read before another writer changed it, when an unrelated edit of the template is saved
+at the same time ([michielvha/stackweaver#1330](https://github.com/michielvha/stackweaver/issues/1330)). `0` keeps jobs forever, and `-1` removes
 the override so the template inherits the organization's retention, which can delete old jobs. An
 earlier provider could store another negative value, which keeps jobs forever; the new provider
 refuses it, so set `0` to keep that history. A template an earlier provider created with `-1` also
 keeps jobs forever, and with `-1` still configured the plan shows no change. Set `0` to keep that
 history. To inherit, apply `0` first and then `-1`.
 
-### Upgrading from 0.5.x and earlier: schedule launch values
+### Upgrading from 0.6.x and earlier: schedule launch values
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
@@ -110,7 +111,7 @@ object, holds any other key, has an `extra_vars` that is not an object, or a `li
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
-place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A 0.5.x or earlier provider cannot read the upgraded state, so keep
+place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. A 0.6.x or earlier provider cannot read the upgraded state, so keep
 the newer provider once you have applied with it.
 
 ## Documentation

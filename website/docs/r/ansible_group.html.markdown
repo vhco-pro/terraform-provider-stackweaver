@@ -66,10 +66,13 @@ The following arguments are supported:
 * `variables` - (Optional) Map of group-specific variables. May carry secret
   values (not encrypted at rest).
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
-  moves the group under the other parent in place. Removing it from an existing
-  group, or setting it to `""`, fails at plan, or at apply before any request when a value is only known then, because Stackweaver cannot detach a
-  group from its parent in place. On an in-place update the group stays under its parent; a
-  replacement is the exception described below. To make the group top-level:
+  moves the group under the other parent in place. On an in-place update, removing
+  it from an existing group fails at plan, or at apply before any request when a
+  value is only known then, because Stackweaver cannot detach a group from its
+  parent in place, and the group stays under its parent. `""` names no group and
+  fails on every create and update. Changing `inventory_id` replaces the group,
+  so leaving `parent_id` out then creates a top-level group in the new inventory.
+  To make a group top-level in the same inventory:
 
   1. Remove the group's resource block, and apply. Stackweaver deletes the group:
      its host memberships are removed, and its child groups become top-level
@@ -77,8 +80,8 @@ The following arguments are supported:
   2. Add the block back without `parent_id`, and apply. Stackweaver creates a
      top-level group of that name, without the old group's hosts or children.
 
-  Changing `inventory_id` replaces the group. When the same change sets
-  `parent_id` from a value that is only known during apply and resolves to `""`,
+  When a change of `inventory_id` sets `parent_id` from a value that is only known
+  during apply and resolves to `""`,
   the provider refuses the new group before any request, but in the default order
   Terraform has already destroyed the old group: its host memberships are removed
   and its child groups become top-level groups. To keep the old group, make

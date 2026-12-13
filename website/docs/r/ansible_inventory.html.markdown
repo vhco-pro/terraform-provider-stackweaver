@@ -116,7 +116,7 @@ In addition to all arguments above, the following attributes are exported:
 * `created_at` - Timestamp the inventory was created.
 * `updated_at` - Timestamp the inventory was last updated.
 
-## Upgrading from provider 0.5.x and earlier
+## Upgrading from provider 0.6.x and earlier
 
 Earlier providers had no `identity_binding_id`. If you set any of them through the Stackweaver UI or API, add the
 same values to the configuration before your first apply with this provider: left out, they are

@@ -94,8 +94,10 @@ The following arguments are supported:
 * `allow_simultaneous` - (Optional) Allow simultaneous runs of this template (AWX concurrent-run semantics). Defaults to `false`.
 * `retention_days` - (Optional) Per-template job retention override in days. `0` keeps jobs forever.
   `-1` removes the override so the template inherits the organization setting, which can delete old
-  jobs. Left out, the provider never sends it, so the value Stackweaver holds stays as it is, even
-  when another writer changes it after the plan. Other negative values are refused.
+  jobs. Left out, the provider never sends it, so the provider does not change the value Stackweaver
+  holds. Stackweaver can still write back a retention it read before another writer changed it, when
+  an unrelated edit is saved at the same time
+  ([michielvha/stackweaver#1330](https://github.com/michielvha/stackweaver/issues/1330)). Other negative values are refused.
   A template an earlier provider created with `-1` keeps jobs forever while `-1` stays configured;
   set `0` to keep that history, or apply `0` and then `-1` to inherit.
 * `job_slice_count` - (Optional) Number of job slices. Defaults to `1`; a value greater than `1` slices the launch.
@@ -116,7 +118,7 @@ In addition to all arguments above, the following attributes are exported:
 * `created_at` - Timestamp when the job template was created.
 * `updated_at` - Timestamp when the job template was last updated.
 
-## Upgrading from provider 0.5.x and earlier
+## Upgrading from provider 0.6.x and earlier
 
 Earlier providers had no `run_image_id` and `identity_binding_id`. If you set any of them through the Stackweaver UI or API, add the
 same values to the configuration before your first apply with this provider: left out, they are
