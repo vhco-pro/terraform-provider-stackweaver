@@ -153,3 +153,26 @@ data "stackweaver_agent_pool" "test" {
 		},
 	})
 }
+
+// TestAgentPoolDataSourceQueueDepthRefusalReason pins R-10 F-06: a queue-depth read refused for
+// another reason than the scope keeps the API's reason, and the warning states the whole rule
+// instead of naming the runner:register scope as what is missing.
+func TestAgentPoolDataSourceQueueDepthRefusalReason(t *testing.T) {
+	const reason = "the key owner may not manage the organization's agent pools"
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, queueDepthStatus: http.StatusForbidden, queueDepthDetail: reason, native: newPoolNative()}
+	meta := startAgentPoolAPI(t, api)
+
+	_, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"})
+	if diags.HasError() || len(diags) != 1 {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary + " " + diags[0].Detail
+	for _, want := range []string{reason, "may manage the organization's agent pools", "runner:register", "must belong to the pool"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("warning %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "Reading it needs the runner:register scope on an organization API key;") {
+		t.Errorf("warning %q names the scope as the only requirement", msg)
+	}
+}

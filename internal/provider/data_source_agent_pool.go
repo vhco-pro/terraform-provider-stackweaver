@@ -147,8 +147,9 @@ func dataSourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error 
 //
 // After the upstream read, the data source reads the pool's native settings with a native GET of
 // the pool and its queue depth from GET /agent-pools/:id/queue-depth. The queue-depth route
-// authorizes differently from the pool read: an organization-scoped API key needs the
-// runner:register scope there. When it is refused, the queue-depth attributes stay null and the
+// authorizes differently from the pool read: a user's credential must manage the organization's
+// agent pools, a scoped organization API key needs runner:register and an owner who may manage
+// them, and an agent token must belong to the pool. When it is refused, the queue-depth attributes stay null and the
 // lookup returns a warning, so a lookup that works without the scope keeps working.
 
 func dataSourceTFEAgentPoolReadContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -173,7 +174,9 @@ func dataSourceTFEAgentPoolReadContext(ctx context.Context, d *schema.ResourceDa
 				Severity: diag.Warning,
 				Summary:  "Agent pool queue depth not read",
 				Detail: fmt.Sprintf("Stackweaver refused the queue depth of agent pool %s: %s. "+
-					"Reading it needs the runner:register scope on an organization API key; "+
+					"Reading it needs a user's credential that may manage the organization's agent pools, "+
+					"a scoped organization API key with the runner:register scope whose owner may manage them, "+
+					"or an agent token, which must belong to the pool. "+
 					"pending_by_engine, capacity, in_flight and headroom are left null.", d.Id(), err),
 			}}
 		}

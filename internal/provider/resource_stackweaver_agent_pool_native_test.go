@@ -49,7 +49,16 @@ type agentPoolAPI struct {
 	native           map[string]any
 	refuseNative     string
 	failNativeRead   bool
+	queueDepthDetail string
 	queueDepthStatus int
+}
+
+// queueDepthRefusal is the detail of a refused queue-depth read.
+func (a *agentPoolAPI) queueDepthRefusal() string {
+	if a.queueDepthDetail != "" {
+		return a.queueDepthDetail
+	}
+	return "This API key lacks the runner:register scope"
 }
 
 // newPoolNative returns the native settings of a new pool.
@@ -140,7 +149,7 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.queueDepthStatus != 0 {
 			write(a.queueDepthStatus, map[string]any{"errors": []any{map[string]any{
 				"status": fmt.Sprint(a.queueDepthStatus), "title": "Forbidden",
-				"detail": "This API key lacks the runner:register scope",
+				"detail": a.queueDepthRefusal(),
 			}}})
 			return
 		}
