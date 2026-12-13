@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Normative revision after implementation review R-6 and spec review R-7; criteria reset; revising, then scoped spec re-review and owner re-acceptance."
+status_description: "Normative revision after spec reviews R-7 and R-8, with the schedule enabled argument (D10); criteria reset; a scoped spec re-review and owner re-acceptance remain."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
@@ -58,7 +58,10 @@ setting inherits from the next level, removing it returns to inheriting, and an 
 at plan. A credential's vault label stays out: the API neither returns nor accepts it
 ([michielvha/stackweaver#1284](https://github.com/michielvha/stackweaver/issues/1284)). Schedules get
 typed `extra_vars`, `limit`, `tags` and `skip_tags`, which the API merges over the template's at
-launch, plus `last_work_item_id`, `last_run_error` and the `inventory_sync` type with `inventory_id`.
+launch, plus `last_work_item_id`, `last_run_error`, the `inventory_sync` type with `inventory_id`, and an
+optional `enabled` that pauses or resumes a schedule through Stackweaver's enable and disable
+actions. Stackweaver creates schedules enabled, so a schedule configured disabled is enabled for the
+moment before the provider disables it.
 
 Host and group writes retry, within six attempts, a write the API refused only because a sync held
 the inventory, and an update sends only the attributes the plan changed. Removing a group's parent, or
@@ -76,8 +79,9 @@ The API changes this needs shipped in Stackweaver 5.143.0 (API image 0.17.153), 
 names. An earlier revision passed every acceptance test on a slot built from Stackweaver main at
 `70610744d` on 2026-12-13. The R-7 and R-8 revisions add plan-time checks, a merge proof, a deleted
 target refresh, a concurrent group edit proof and new tests; their targeted runs passed on that slot,
-and the full acceptance run and an implementation review follow acceptance. One owner decision is
-open: whether schedules gain an `enabled` argument in this feature (Q1). Further R-8 findings about
+and the full acceptance run and an implementation review follow acceptance. The owner's recorded
+rules settled the enablement question in favour of the `enabled` argument (D10), so no owner question
+is open. Further R-8 findings about
 pre-existing limits (variable types, concurrent schedule writes, the pre-#1165 API, the 0.4.1 state
 upgrade's unknown keys and a release-package check) wait for the owner's direction on deferral. Acceptance authorizes implementing this revision on the feature branch. Merging
 follows the repository's contract-verified merge rules or the owner.
@@ -167,7 +171,8 @@ In scope, on the existing resources:
 - `stackweaver_ansible_credential`: the `registry` type documented and tested.
 - `stackweaver_ansible_schedule`: `extra_vars`, `limit`, `tags`, `skip_tags` replacing `config`,
   with a state upgrader; computed `last_work_item_id`; type `inventory_sync` with `inventory_id` and
-  computed `last_run_error`.
+  computed `last_run_error`; an optional `enabled`, reconciled through the schedule's enable and
+  disable actions.
 - `stackweaver_ansible_host` and `stackweaver_ansible_group`, and every other client call: a 409
   whose detail is the busy sentence is retried; host and group updates send only changed attributes.
 - Registry docs, the per-resource `spec/` files and the README compatibility section.
@@ -316,6 +321,33 @@ apply as a no-op and the parent would return on the next refresh (R-7 F-01). An 
 attached group it would be the same silent no-op, and on a new group it would read back null (R-8
 F-05).
 
+### D10. Schedule enablement
+
+`enabled` is an Optional and Computed bool with `UseStateForUnknown`, and `status` stays Computed.
+Stackweaver creates every schedule enabled and changes it only through
+`POST /ansible/schedules/:id/actions/enable` and `/actions/disable`, each answered with the schedule
+(`backend/internal/api/v2/routes/ansible_routes.go:529-530`,
+`backend/internal/api/v2/handlers/ansible/schedules.go`, `Enable` and `Disable`, at `70610744d`).
+The client gains `Enable` and `Disable`, each a POST without a body.
+
+- Create: when the configuration sets `enabled = false`, the provider calls disable right after the
+  create. A failed disable is a warning, not an error, for the same reason as a failed native PATCH
+  after an agent pool create: an error would taint a schedule Stackweaver created and replace it on
+  the next apply. State keeps the configured `false` (Terraform refuses a result that differs from a
+  known planned value), `status` reads the API's `enabled`, and the next refresh reads it enabled, so
+  the next plan disables it. Between the create and the disable the schedule is enabled, and fires
+  only if a run falls due in that moment.
+- Update: when the planned value differs from state, the provider calls the matching action after
+  the PATCH. A refusal is an error that keeps the API's sentence, such as "the inventory must sync
+  successfully once before it can be synced on a schedule" when enabling an `inventory_sync`
+  schedule whose inventory is no longer eligible; state keeps the PATCH's changes and the old
+  `enabled`.
+- Read: `enabled` is true for `status = "enabled"`, false for `"disabled"`. Left out of the
+  configuration, `enabled` keeps the read value and nothing is sent, so a change made elsewhere is
+  not undone. The version 0 upgrader sets it from the stored `status`.
+
+This answers R-7 F-02 and R-8 F-03 (the owner's recorded rules settle the option: no capability cut).
+
 ### Compatibility and rollback
 
 A provider with this feature against an older Stackweaver: D1 to D6 and D9 work against the current
@@ -354,6 +386,9 @@ schedules; the release notes say to keep the newer provider once applied.
 - [ ] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
       above, the host and group spec files and registry pages state the busy retry and the
       changed-only update, and the README names the minimum Stackweaver version.
+- [ ] AC-11: A schedule configured with `enabled = false` is disabled in Stackweaver after apply;
+      changing `enabled` enables or disables it in place, and a refusal reaches the diagnostic with
+      the API's sentence.
 
 ## Test Plan
 
@@ -378,7 +413,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | AC-07 | Unit test: the create document carries `inventory-id` and no other target key; update carries neither type nor target; `TestScheduleInventorySyncTargetRule` refuses an `inventory_sync` configuration with any other target with the API's sentence "an inventory_sync schedule takes only inventory-id" (must pass: that sentence with the remedy appended; must fail: the same sentence with `inventory_id`). Acceptance `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule`: a plan of an `inventory_sync` schedule with `playbook_id` fails with that sentence. Acceptance `TestAccStackweaverAnsibleSchedule_inventorySync` against a slot running the #1112 API with a launcher, a VCS connection and the fixture repository (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, `STACKWEAVER_ACC_VCS_REPOSITORY`, skipped with a message when unset, run when recording evidence): a VCS inventory on `ansible-examples/inventory/test.ini` syncs once, the schedule applies and reads `inventory_id`, a run-now through the API sets `last_work_item_id`, a changed `inventory_id` plans a replacement, a static inventory fails with "only a VCS inventory with a repository and path can be synced on a schedule". Unit test `TestScheduleRefreshMapsLastRunError`: a provider refresh against an `httptest` API whose schedule answers `last-run-error` and a `last-work-item` relationship stores both in `last_run_error` and `last_work_item_id` (removing the state mapping fails it). Unit test `TestScheduleRefreshClearsDeletedInventory`: a refresh whose API document omits `inventory-id` stores a null `inventory_id`. In `TestAccStackweaverAnsibleSchedule_inventorySync`, the target inventory is deleted through the API, a refresh reads no `inventory_id`, and configuring the eligible inventory `a` plans and applies the schedule's replacement (keeping the prior id on refresh fails this step). |
 | AC-08 | Unit tests with `httptest` (`internal/stackweaver/client_test.go`): a server answering the busy 409 twice then 200 sees three identical requests and the call succeeds (success once a retry is accepted); a 409 with the duplicate-name detail is returned after one request; a server answering busy every time sees six requests with waits of 1, 2, 4, 8 and 16 seconds (clock injected) and the error carries the busy detail (exhaustion); a cancelled context stops retries (cancellation). No acceptance step: the API answers busy only after a 10-second lock wait during a sync's apply, which a test cannot make deterministic |
 | AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`, with a configuration that leaves `hostname` out: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and a `ConfigPlanChecks.PostApplyPostRefresh` check finds that hostname change in the plan's `resource_drift` while the plan stays empty Unit test `TestGroupParentRemovalRefused`: removing a set parent returns the refusal naming the alternatives; setting, keeping, changing or an unknown parent pass. Acceptance `TestAccStackweaverAnsibleGroup_parentRemovalRefused`: a child group under a parent; removing `parent_id` fails with "cannot detach a group from its parent in place", the next plan with the parent is empty, and the API still reads the parent (a removal that applied as a no-op fails this test on the non-empty refresh plan); `parent_id = ""` fails the same way. Unit test `TestGroupParentEmptyRefused`: the `parent_id` validator refuses `""` with the alternatives and accepts a group id. Unit test `TestGroupStateAfterUpdateKeepsPlan`: the state after an update keeps the planned description when the response carries another writer's, and takes the response for an unknown planned `variables`. Acceptance `TestAccStackweaverAnsibleGroup_changedOnly`: another writer changes the group's description between plan and apply; the name-only apply is accepted and the API keeps the other writer's description (storing the full response fails it with Terraform's inconsistent-result error). |
-| AC-10 | Written check: each attribute named in D1 to D7 appears in its `website/docs/r/` page and its `spec/resources/` file (`grep` per attribute); `spec/resources/stackweaver_ansible_host.md`, `stackweaver_ansible_group.md`, `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` contain the busy sentence and state that updates send only changed attributes; the README compatibility section names the Stackweaver version that carries #1112 and #1165; the schedule's schema description, `website/docs/r/ansible_schedule.html.markdown` and `spec/resources/stackweaver_ansible_schedule.md` name `inventory_sync`, `inventory_source` and `playbook_sync` as the types whose runs fill `last_work_item_id`, and the spec no longer describes `status` as configurable |
+| AC-10 | Written check: each attribute named in D1 to D7 and D10 (`enabled`) appears in its `website/docs/r/` page and its `spec/resources/` file (`grep` per attribute); `spec/resources/stackweaver_ansible_host.md`, `stackweaver_ansible_group.md`, `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` contain the busy sentence and state that updates send only changed attributes; the README compatibility section names the Stackweaver version that carries #1112 and #1165; the schedule's schema description, `website/docs/r/ansible_schedule.html.markdown` and `spec/resources/stackweaver_ansible_schedule.md` name `inventory_sync`, `inventory_source` and `playbook_sync` as the types whose runs fill `last_work_item_id`, and the spec no longer describes `status` as configurable |
+| AC-11 | Client test `TestAnsibleScheduleEnableDisable`: each action is a POST without a body to `/ansible/schedules/:id/actions/{enable,disable}`, the response decodes, and a refused enable keeps the API's sentence. Unit tests against a fake API: `TestScheduleCreateDisabled` (a create with `false` sends the create then disable, state reads disabled; without `enabled` only the create is sent and state reads true), `TestScheduleCreateDisableRefusedWarns` (a failed disable is one warning with the API's reason, no error, the schedule kept with `enabled` false and `status` enabled), `TestScheduleUpdateEnabled` (a changed value sends the PATCH then the action, an unchanged one only the PATCH, a refused enable is an error with "the inventory must sync successfully once before it can be synced on a schedule"), `TestScheduleRefreshReadsEnabled` (a refresh of a disabled schedule reads false). Acceptance `TestAccStackweaverAnsibleSchedule_enabled`: create with `enabled = false`, then `true`, then `false`, each step reading the API's `status` (`disabled`, `enabled`, `disabled`) and planning an in-place update for the two changes. |
 
 ## Tasks
 
@@ -441,27 +477,16 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence: `TestInventoryIdentityRuleSentence` failed (the refusal opened with `identity_binding_id`), then passed after `c481142`; `TestAccStackweaverAnsibleInventory_identityBinding` passed on slot 4 with the API sentence regex.
 - [x] T29 `internal/provider/resource_stackweaver_ansible_schedule.go`, `website/docs/r/ansible_schedule.html.markdown`, `spec/resources/stackweaver_ansible_schedule.md`, this document - R-8 F-03, F-09 and F-10: `last_work_item_id` described for the run types that fill it, the spec's `status` read only, Q1 in the required format, and the level reference files in `covers` (D6, AC-10)
       Evidence: `94f3ea4` and `fa4dfbf`; `vh-adlc gate planned` lists "Open Questions holds 1 unanswered question(s)"; the AC-10 checks find `inventory_source` and `playbook_sync` in the schema description, the registry page and the spec, and no configurable `status` in the spec.
+- [x] T30 `internal/stackweaver/ansible_schedule_test.go`, `internal/stackweaver/ansible_schedule.go`, `internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go`, `internal/provider/resource_stackweaver_ansible_schedule.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go` - D10: failing client and provider tests for the actions and the read mapping, then `Enable`, `Disable` and the `enabled` argument, and `TestAccStackweaverAnsibleSchedule_enabled` (AC-11)
+      Evidence: `TestAnsibleScheduleEnableDisable` failed to build ("NewAnsibleSchedulesService(c).Enable undefined") and the provider tests failed to build ("unknown field Enabled in struct literal"), then passed after `18b901c`. `TestAccStackweaverAnsibleSchedule_enabled` passed on slot 4 (Stackweaver `70610744d`), the API reading `disabled`, `enabled`, `disabled`. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass.
+- [x] T31 `website/docs/r/ansible_schedule.html.markdown`, `spec/resources/stackweaver_ansible_schedule.md`, this document - D10 in the registry page, the spec file, Scope, Design, AC-11 and its Test Plan row, the owner summary, and Open Questions back to none (AC-10, AC-11)
+      Evidence: the docs commit after `18b901c` and this document; `grep -n 'enabled'` finds the argument in the registry page and the spec; `vh-adlc lint` passes and `vh-adlc gate planned` no longer reports an open question.
+- [x] T32 completion acceptance for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-11)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1` on slot 4 (Stackweaver `70610744d`), 2026-12-13: 16 passed, 0 failed, 0 skipped. Criteria stay unticked until the revised baseline is accepted.
 
 ## Open Questions
 
-### Q1: Should `stackweaver_ansible_schedule` manage whether a schedule is enabled?
-
-The goal promises every user-configurable schedule setting, but `status` is read only here.
-Stackweaver creates every schedule enabled and changes it only through
-`POST /ansible/schedules/:id/actions/enable` and `/actions/disable`
-(`backend/internal/api/v2/routes/ansible_routes.go:529-530` at `70610744d`), so pausing a schedule,
-an inventory sync one included, happens outside Terraform today (R-7 F-02, R-8 F-03).
-
-**Recommendation:** A. An optional `enabled` argument, because the API already has both actions and a
-paused schedule is a setting an organization owns.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. `enabled` argument** | `enabled` (optional, default true) reconciled through the two actions: create, which Stackweaver answers enabled, then calls disable when the configuration says false, so a schedule configured disabled is briefly enabled and can fire only if a run falls due in that window; update calls the action for a change; a read takes it from `status`, so a change made elsewhere shows as drift | One more attribute, its unit and acceptance tests, and docs; a failed disable after create leaves an enabled schedule that the next plan reports |
-| **B. Narrow the goal** | The goal and Scope exclude enabling and disabling; a provider follow-up issue tracks it | Users keep pausing schedules outside Terraform until the follow-up ships |
-
-**Why this is yours:** it sets the feature's scope and a public provider contract, and A adds a short
-window in which a schedule configured disabled exists enabled.
+None.
 
 ## Review Log
 
