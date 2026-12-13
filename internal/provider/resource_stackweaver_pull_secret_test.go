@@ -6,6 +6,10 @@ package provider
 import (
 	"context"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -173,6 +177,69 @@ resource "stackweaver_pull_secret" "reference" {
 					tfresource.TestCheckNoResourceAttr("stackweaver_pull_secret.reference", "registry_credential_id"),
 				),
 			},
+			{
+				// Removing the credential of a Secret Stackweaver creates fails at plan with the
+				// API's rule (R-9 F-08).
+				Config: fmt.Sprintf(`
+resource "stackweaver_pull_secret" "test" {
+  agent_pool_id = %q
+  name          = "tf-acc-pull"
+  secret_name   = "sw-acc-pull"
+  registry      = "registry.example:5000"
+}
+`, pool),
+				ExpectError: regexp.MustCompile(`a\s+pull\s+Secret\s+Stackweaver\s+creates\s+needs\s+registry-credential-id`),
+			},
+			{
+				// With reference = true the same removal applies, and the API holds no credential.
+				Config: fmt.Sprintf(`
+resource "stackweaver_pull_secret" "test" {
+  agent_pool_id = %q
+  name          = "tf-acc-pull"
+  secret_name   = "sw-acc-pull"
+  registry      = "registry.example:5000"
+  reference     = true
+}
+`, pool),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
+					tfresource.TestCheckNoResourceAttr(name, "registry_credential_id"),
+					func(s *terraform.State) error {
+						id, err := testAccStateID(s, name)
+						if err != nil {
+							return err
+						}
+						doc := testAccAPI(t, http.MethodGet, "/pull-secrets/"+id, nil)
+						if c, _ := testAccAttribute(doc, "registry-credential-id").(string); c != "" {
+							return fmt.Errorf("the API still holds registry credential %q", c)
+						}
+						return nil
+					},
+				),
+			},
 		},
 	})
+}
+
+// TestPullSecretCredentialRule pins R-9 F-08: a pull Secret Stackweaver creates (reference false or
+// unset) needs registry_credential_id, the API's rule, checked at plan; a reference Secret does not.
+func TestPullSecretCredentialRule(t *testing.T) {
+	const want = "a pull Secret Stackweaver creates needs registry-credential-id"
+	for _, c := range []struct {
+		name       string
+		reference  types.Bool
+		credential types.String
+		refused    bool
+	}{
+		{"created without credential", types.BoolValue(false), types.StringNull(), true},
+		{"reference unset without credential", types.BoolNull(), types.StringNull(), true},
+		{"created with credential", types.BoolValue(false), types.StringValue("cred-1"), false},
+		{"reference without credential", types.BoolValue(true), types.StringNull(), false},
+		{"unknown credential", types.BoolValue(false), types.StringUnknown(), false},
+		{"unknown reference", types.BoolUnknown(), types.StringNull(), false},
+	} {
+		got := pullSecretCredentialError(c.reference, c.credential)
+		if c.refused != strings.Contains(got, want) {
+			t.Errorf("%s: %q, refused=%v", c.name, got, c.refused)
+		}
+	}
 }

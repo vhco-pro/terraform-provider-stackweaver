@@ -171,6 +171,35 @@ func (r *resourceStackweaverPullSecret) Schema(_ context.Context, _ resource.Sch
 	}
 }
 
+var _ resource.ResourceWithValidateConfig = &resourceStackweaverPullSecret{}
+
+// createdWithoutRegistryRefusal is the API's refusal of a created pull Secret without a registry credential.
+const createdWithoutRegistryRefusal = "a pull Secret Stackweaver creates needs registry-credential-id, a registry credential; set reference to use a Secret declared elsewhere"
+
+// pullSecretCredentialError states the API's rule that a pull Secret Stackweaver creates (reference
+// false or unset) needs registry_credential_id, or returns "". Unknown values are not judged.
+func pullSecretCredentialError(reference types.Bool, credential types.String) string {
+	if reference.IsUnknown() || credential.IsUnknown() || reference.ValueBool() || !credential.IsNull() {
+		return ""
+	}
+	return createdWithoutRegistryRefusal + ". Set registry_credential_id, or set reference = true to remove it."
+}
+
+// ValidateConfig refuses at plan a created pull Secret without a registry credential, which the API
+// would refuse on create, and on an update that removes the credential (R-9 F-08).
+func (r *resourceStackweaverPullSecret) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var reference types.Bool
+	var credential types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("reference"), &reference)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("registry_credential_id"), &credential)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := pullSecretCredentialError(reference, credential); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("registry_credential_id"), "Missing registry credential", msg)
+	}
+}
+
 func (r *resourceStackweaverPullSecret) service() (*stackweaver.PullSecretsService, error) {
 	if r.config.Stackweaver == nil {
 		return nil, errors.New("the provider must be configured with a hostname and token to manage stackweaver_pull_secret resources")
