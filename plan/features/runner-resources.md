@@ -637,6 +637,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-10 | spec | `d051f91` | gpt-6.2-sol | procedural | re-review of the R-9 revision: 6 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-11 | spec | `b9ebd6b` | gpt-6.2-sol | procedural | re-review of the R-10 revision: 3 blocking, 3 should-fix; F-01 and F-02 are pre-existing workspace sequencing limits put to the owner for deferral |
 | 2026-12-13 | R-12 | spec | `78592b3` | gpt-6.2-sol | procedural | scoped re-review of the R-11 revision: 5 blocking, 2 should-fix, 1 nit; revising |
+| 2026-12-13 | R-13 | spec | `12e58c6` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 3 should-fix; revising |
 
 ### R-1
 
@@ -1334,3 +1335,40 @@ SEVERITY: nit
 WHERE: Frontmatter `status_description`. Context Owner summary, proof. Tasks T17, T35 and T36.
 EVIDENCE: The frontmatter still describes revision after R-8 and R-9. The summary says “every `TestAccStackweaver` test passed” while T17 and T35 each record one skip. T36 records a later targeted workspace and identity binding run on a different commit.
 PROPOSAL: Update the status description for this revision. Give the two suite runs with their pass and skip counts, and identify T36 as the later targeted run.
+
+### R-13
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, pull Secrets. Design D1. Acceptance Criteria AC-02 and AC-12. Test Plan AC-02 and AC-12. `spec/resources/stackweaver_pull_secret.md:17-19,52-70`. `website/docs/r/pull_secret.html.markdown:11-13,45-67`.
+EVIDENCE: The per-resource spec defines the resource as the Kubernetes registry Secret and says `destroy` removes it. At Stackweaver `70610744d`, `core/repository/pull_secret.go:55-58` deletes the Stackweaver record and explicitly leaves the Kubernetes Secret for the operator to remove. The AC-02 proof checks only the API record's 404, so it passes while the cluster still holds the registry credential.
+PROPOSAL: State that Terraform destroys the Stackweaver record and document the operator's responsibility for any launcher-created Secret left in Kubernetes. Make the AC-02 assertion explicit and include the deletion behavior in AC-12's documentation check.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, direct Ansible selections. Test Plan AC-12. Task T39.
+EVIDENCE: The AC-12 check asks the run image and identity binding documentation to give all three Ansible PATCH routes, including `/ansible/inventories/:id`. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/ansible/inventories.go:174-194` accepts `identity-binding-id` and has no `run-image-id` field. The run image page and spec correctly give only the job template and inventory source routes (`website/docs/r/run_image.html.markdown:62-68`, `spec/resources/stackweaver_run_image.md:57-62`).
+PROPOSAL: Spell out the route and attribute pairs in D1 and AC-12. Check all three routes for identity bindings and the two image-capable routes for run images.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, move recovery. Design D3. Test Plan AC-13. `spec/resources/tfe_workspace.md:153-160`.
+EVIDENCE: The recovery rules cover a confirmed move followed by another failure. The first PATCH can commit and then lose its response, including when the HTTP client fails reading the response body (`internal/stackweaver/client.go:160-168`). If read-back also fails, `internal/provider/resource_tfe_workspace.go:753-758,1469-1473` returns both errors without enabling partial mode or asking for a refresh. SDKv2 2.41.1 `helper/schema/resource_data.go:298-307,453-468` can then save proposed values even though the later writes never ran. The AC-13 tests let the first PATCH return success before injecting a failure.
+PROPOSAL: Define recovery when the first PATCH has an unknown outcome. If read-back fails, preserve prior state and ask for a refresh before retrying. Add an AC-13 case where the server commits the move, the response is lost, and read-back is unavailable.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan, acceptance fixture rules and AC-11. Tasks T1 and T13.
+EVIDENCE: The pinned `conventions/testing.md`, Isolate tests, requires each test to create the shared state it asserts on. AC-11 changes the fixture organization's run timeout and identity binding. `internal/provider/data_source_stackweaver_effective_settings_test.go:140-181` snapshots those values and restores them in cleanup. A timed-out process can leave the organization defaults changed, and a concurrent run can overwrite another run's settings when it restores its snapshot.
+PROPOSAL: Give the organization-level test an organization exclusive to that run. Use test-owned projects for inheritance checks that do not require the organization level.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope, agent pool `kind` and the Stackweaver provider plan table. Acceptance Criteria AC-12. Test Plan AC-12. Task T16.
+EVIDENCE: Scope excludes `kind` from the provider. The Stackweaver plan table at the commit cited by T16, `b7c4fccfc`, advertises a read-only `kind` on `stackweaver_agent_pool` at `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251-252`. AC-12 checks the hosted fields but allows this conflicting attribute claim to pass.
+PROPOSAL: Include removal of the `kind` claim in T16's table correction and check the published pool attributes against Scope in AC-12.
