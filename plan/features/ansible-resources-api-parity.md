@@ -1037,6 +1037,7 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-08: The credential registry page still calls `ssh_private_key`, `vault_password`, `become_password` and the cloud secrets write-only, although Terraform keeps them in state; pre-existing wording outside this feature's changes; tracked in [vhco-pro/terraform-provider-stackweaver#62](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/62). From: R-18 F-05, deferred at acceptance. Verdict: pending.
 - D-09: Job template and inventory updates resend every Optional and Computed attribute from the plan (description, limit, tags, verbosity, forks and others), as provider 0.4.1 did, so a value another writer sets between plan and apply is overwritten by an unrelated edit; pre-existing behaviour outside the attributes this feature adds; tracked in [vhco-pro/terraform-provider-stackweaver#63](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/63). From: R-19 F-01, deferred at acceptance. Verdict: pending.
 - D-10: An existing `stackweaver_ansible_host` whose `inventory_id` is unknown at plan, or changes only in spelling, is replaced (losing its group memberships) even when the id resolves to the same inventory; pre-existing behaviour outside the attributes this feature adds, the same rule R-25 to R-27 applied to groups and schedules; tracked in [vhco-pro/terraform-provider-stackweaver#69](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/69). From: R-27 F-01, deferred at acceptance. Verdict: pending.
+- D-11: An existing schedule whose `type` is unknown at plan is replaced (Stackweaver creates the replacement enabled) even when it resolves to its current type; a late-value edge case on the existing schedule resource. From: R-28 F-03, deferred at acceptance. Verdict: pending.
 
 The owner bounded this feature's spec reviews on 2026-12-13, in their words: "bound G1 as suggested"
 (relayed by the orchestrating session). After the R-27 fixes, one more scoped spec review runs. Its
@@ -1076,6 +1077,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-13 | R-25 | spec | `c51aa6d` | gpt-6.2-sol | procedural | scoped re-review of the R-24 revision: 5 blocking; revising |
 | 2026-12-13 | R-26 | spec | `507367a` | gpt-6.2-sol | procedural | scoped re-review of the R-25 revision: 3 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-27 | spec | `5a78af9` | gpt-6.2-sol | procedural | scoped re-review of the R-26 revision: 3 blocking; revising |
+| 2026-12-13 | R-28 | spec | `0febc3f` | gpt-6.2-sol | procedural | bounded final scoped review: 3 blocking; F-01 and F-02 are regressions this feature introduces and are fixed, F-03 is a late-value edge case on the existing schedule resource, deferred under the owner's bound |
 
 ### R-1
 
@@ -2229,3 +2231,26 @@ SEVERITY: blocking
 WHERE: AC-10 and its Test Plan, host resource spec Client approach and Wire contract, group resource spec Client approach and Wire contract
 EVIDENCE: The host spec omits `data.type` from the create example and describes an envelope with snake_case keys and no relationships (`spec/resources/stackweaver_ansible_host.md:26-31,49-55,70-71`). The client sends `ansible-hosts` on create and update, and the API response includes `created-at`, `updated-at`, and the `inventory` and `groups` relationships (`internal/stackweaver/ansible_host.go:78-94,141,196`, `70610744d:backend/internal/api/v2/handlers/ansible/hosts.go:384-407` and `job_types.go:439-455`). The group spec still describes snake_case keys and omits the parent relationship type in its Client approach example even though its Wire contract records both correctly (`spec/resources/stackweaver_ansible_group.md:26-31,48-72`). The AC-10 proof checks the group's wire contract and can pass with both discrepancies.
 PROPOSAL: Describe the request and response envelopes separately for both resources. Check their resource types, relationship types and exact attribute keys in AC-10 against the pinned API and native clients.
+
+### R-28
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, T137, schedule spec Schema, schedule registry page Replacing a schedule
+EVIDENCE: The R-27 follow-up in `7fef8c6` lets an unknown target pass validation when the previous target was deleted. `scheduleTargetReplaces` still returns false for every unknown target of a known type (`internal/provider/resource_stackweaver_ansible_schedule.go:337-363,518-523`). A schedule whose inventory is recreated in the same apply can therefore plan an update, then require replacement when the new ID resolves. Terraform rejects that action change. The acceptance test checks for a nonempty plan after deleting inventory `b`, then switches to the already-existing inventory `a` for the step that asserts replacement (`internal/provider/resource_stackweaver_ansible_schedule_test.go:441-474`). [Terraform final-plan check](https://github.com/hashicorp/terraform/blob/v1.17.2/internal/terraform/node_resource_apply_instance.go#L396)
+PROPOSAL: Require replacement in the initial plan when an existing schedule has a cleared target and its new target is unknown. Add an AC-07 case that keeps the reference to inventory `b`, recreates it in the same apply, and verifies that the replacement schedule targets the newly created inventory.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, AC-05 and AC-06 and their Test Plan rows, schedule spec Wire contract and upgrade guidance, schedule registry page Import and upgrade guidance
+EVIDENCE: The state upgrader refuses unknown `config` keys, but import and refresh bypass that check (`internal/provider/resource_stackweaver_ansible_schedule.go:151-190,470-484,937-942,973-980`). Stackweaver before `3eec74173` stored arbitrary config keys (`be102f244:core/services/ansible/scheduler.go:643-654,701-703`). The current API still returns those keys and refuses to launch a schedule that holds them (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:319-333`, `core/services/ansible/schedule_config.go:31-46,77-86`). An imported legacy schedule can therefore look clean in Terraform while its runs fail. Editing a supported launch value then replaces the whole config and silently drops the hidden keys.
+PROPOSAL: Validate the API's stored config on import and refresh, and report unsupported keys before allowing a whole-config rewrite. Add a read-path test for a legacy schedule with both a supported value and an unknown key.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule spec `type` row, schedule registry page Replacing a schedule
+EVIDENCE: The same-target protection added after R-27 only applies when `type` is known. The `type` attribute uses unconditional `RequiresReplace`, and `scheduleUnknownTargetError` returns without a diagnostic when the type is unknown (`internal/provider/resource_stackweaver_ansible_schedule.go:354-363,517,549-555`). Changing only where the type is derived can replace a disabled schedule even when the expression resolves to its original type and the target UUID stays the same. Stackweaver creates the replacement enabled (`70610744d:core/services/ansible/scheduler.go:1004-1014`). The existing disabled-schedule test holds `type` constant (`internal/provider/resource_stackweaver_ansible_schedule_test.go:1458-1462,1481-1497`).
+PROPOSAL: Require the schedule type to be known at plan for an existing schedule, while allowing it to resolve during a first create. Test a disabled schedule whose type resolves to its current value and verify that the original ID and disabled status are preserved.
