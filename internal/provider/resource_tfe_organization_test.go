@@ -1416,6 +1416,18 @@ type levelAPI struct {
 
 	refuseStatus int
 	refuseDetail string
+
+	// failWorkspaceUpdate, when set, refuses go-tfe's workspace update (a PATCH carrying
+	// attributes) with this detail, as the API does when a pool policy changed meanwhile.
+	failWorkspaceUpdate string
+	// failVCSDetach, when set, refuses go-tfe's removal of the workspace's VCS connection with
+	// this detail.
+	failVCSDetach string
+	// failWorkspaceRead makes every read of the workspace answer 503.
+	failWorkspaceRead bool
+	// dropNativeWorkspaceResponse applies the next native workspace PATCH and then closes the
+	// connection without answering, so the client cannot tell whether it applied.
+	dropNativeWorkspaceResponse bool
 }
 
 // levelNewOrgNative returns the native settings of a new organization.
@@ -1490,13 +1502,17 @@ func (a *levelAPI) workspaceDoc() map[string]any {
 		}
 		attrs[k] = v
 	}
-	return map[string]any{
-		"id": "ws-1", "type": "workspaces", "attributes": attrs,
-		"relationships": map[string]any{
-			"organization": map[string]any{"data": map[string]any{"id": a.orgName, "type": "organizations"}},
-			"project":      map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
-		},
+	rels := map[string]any{
+		"organization": map[string]any{"data": map[string]any{"id": a.orgName, "type": "organizations"}},
+		"project":      map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
 	}
+	// The workspace's pool, set by go-tfe or by a native PATCH, reads back as the agent-pool
+	// relationship, as the API answers it.
+	if pool, _ := attrs["agent-pool-id"].(string); pool != "" {
+		rels["agent-pool"] = map[string]any{"data": map[string]any{"id": pool, "type": "agent-pools"}}
+	}
+	delete(attrs, "agent-pool-id")
+	return map[string]any{"id": "ws-1", "type": "workspaces", "attributes": attrs, "relationships": rels}
 }
 
 // levelApplyNative applies a native PATCH's attributes to native the way the API does: numbers are
@@ -1600,6 +1616,12 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.workspaceNative = levelNewWorkspaceNative()
 		write(http.StatusCreated, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/workspaces/ws-1":
+		if a.failWorkspaceRead {
+			write(http.StatusServiceUnavailable, map[string]any{"errors": []any{map[string]any{
+				"status": "503", "title": "Service Unavailable", "detail": "the API is restarting",
+			}}})
+			return
+		}
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/workspaces/ws-1/relationships/remote-state-consumers":
 		write(http.StatusOK, map[string]any{
@@ -1607,6 +1629,18 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 0}},
 		})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/workspaces/ws-1" && goTFE:
+		if v, ok := in.Data.Attributes["vcs-repo"]; ok && v == nil && a.failVCSDetach != "" {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "title": "Unprocessable Entity", "detail": a.failVCSDetach,
+			}}})
+			return
+		}
+		if a.failWorkspaceUpdate != "" && len(in.Data.Attributes) > 0 {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "title": "Unprocessable Entity", "detail": a.failWorkspaceUpdate,
+			}}})
+			return
+		}
 		levelMerge(a.workspaceTFE, in.Data.Attributes)
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/workspaces/ws-1":
@@ -1614,6 +1648,15 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		levelApplyNative(a.workspaceNative, in.Data.Attributes)
+		if a.dropNativeWorkspaceResponse {
+			a.dropNativeWorkspaceResponse = false
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 
 	default:

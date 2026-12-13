@@ -29,3 +29,11 @@ func setIfNotEmpty(m map[string]any, key, val string) {
 		m[key] = val
 	}
 }
+
+// derefString returns *p, or "" for a nil pointer (a JSON null).
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

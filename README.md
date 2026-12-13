@@ -2,9 +2,9 @@
 # Terraform Provider for Stackweaver
 
 The official Terraform provider for the [Stackweaver](https://stackweaver.io) platform - manage
-workspaces, projects, teams, variables, runs, agent pools, run tasks, the registry, and the full
-Ansible/AWX surface (playbooks, inventories, credentials, job templates, schedules, notifications) as
-code.
+workspaces, projects, teams, variables, runs, agent pools, run tasks, the registry, the runner setup
+(identity bindings, pull Secrets, run images, launcher registration tokens), and the full Ansible/AWX
+surface (playbooks, inventories, credentials, job templates, schedules, notifications) as code.
 
 It is a standalone provider **derived from** [`hashicorp/terraform-provider-tfe`](https://github.com/hashicorp/terraform-provider-tfe)
 (MPL-2.0); see [`FORK-NOTICE.md`](./FORK-NOTICE.md). It is **not** an official HashiCorp product and is
@@ -69,6 +69,15 @@ The platform administration and discovery surfaces work with Stackweaver 5.137.1
 `can_create_organizations` attributes of `stackweaver_current_user`, and the `placement` attribute
 of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
 need a user token minted with the platform administrator checkbox.
+
+The runner surfaces work with Stackweaver 5.142.1 and later, whose API image is 0.17.150:
+`stackweaver_identity_binding`, `stackweaver_pull_secret` and `stackweaver_run_image` with their
+data sources, `stackweaver_hosted_capacity`, `stackweaver_effective_settings`, the
+`stackweaver_agent_pool_jit_token` ephemeral resource, and the native settings and queue depth of
+`stackweaver_agent_pool`. From that release the server applies the same agent pool rules to
+`stackweaver_agent_pool_allowed_workspaces`, `stackweaver_agent_pool_allowed_projects`,
+`stackweaver_agent_pool_excluded_workspaces` and the pool assignment of `stackweaver_workspace`,
+which the provider relies on.
 
 ## Documentation
 
