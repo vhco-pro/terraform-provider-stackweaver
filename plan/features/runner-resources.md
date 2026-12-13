@@ -732,6 +732,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-13 | spec | `12e58c6` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-14 | spec | `c961f1e` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-15 | spec | `08be726` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 4 should-fix; revising |
+| 2026-12-13 | R-16 | spec | `4dae9fa` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 1 blocking, 3 should-fix; revising |
 
 ### R-1
 
@@ -1547,3 +1548,33 @@ SEVERITY: should-fix
 WHERE: Scope, Stackweaver provider plan table. Design D4 and D7. Acceptance Criteria AC-12. Test Plan AC-12. Task T16.
 EVIDENCE: The provider plan table at Stackweaver `5b366d531`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:248-249`, lists the identity binding data source without its organization-wide lookup route and lists effective settings without the inventory route. D4, D7 and the pinned API routes include both. The AC-12 table check can pass while the table still sends a reader to the pool-scoped list for the organization-wide lookup and omits one of the four supported effective-settings object kinds.
 PROPOSAL: Update the table with the organization-wide identity binding route and the inventory effective-settings route. Include both routes in the AC-12 table check.
+
+### R-16
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, binding replacement and shared binding moves. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:91-107,127-133`. `spec/resources/stackweaver_identity_binding.md:75-87`.
+EVIDENCE: The procedure records every inventory that resolves the old binding, then tells the operator to point each recorded inventory at the replacement. Stackweaver `70610744d` returns inherited bindings for any readable inventory (`backend/internal/api/v2/handlers/effective_settings.go:283-327`), but rejects `identity-binding-id` writes on non-VCS inventories with 422 (`backend/internal/api/v2/handlers/ansible/inventories.go:47-53,595-603`). An ordinary inventory can therefore appear in the procedure's list with no supported way to perform its prescribed update. On objects that do allow a direct selection, writing an override for an inherited value also changes how future project or organization updates propagate. The AC-12 proof checks the route and replacement ID without checking this distinction.
+PROPOSAL: Use the reported `level` to distinguish a direct selection that must be changed from an inherited selection that must be verified after updating its parent. Document the VCS-only write rule and check the procedure with a non-VCS inventory that inherits the old binding.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary. Design D2, pool reads and lookup recovery. Acceptance Criteria AC-04 and AC-05. Test Plan AC-04 and AC-05. `spec/resources/tfe_agent_pool.md:74-79`. `spec/data-sources/tfe_agent_pool.md`, Wire contract and Divergences from upstream / TFE. `website/docs/d/agent_pool.html.markdown`, final paragraph.
+EVIDENCE: D2 makes the added native settings GET fatal during refresh and lookup even when the stock request already returned the pool. At Stackweaver `70610744d`, both the list and the single-pool response use `formatAgentPoolResponse`, which includes all five settings (`backend/internal/api/v2/handlers/agent_pools.go:224-264,322-339,447-453`). The provider's second read uses the configured host and a fixed `/api/v2` prefix, while go-tfe uses the discovered service URL and retries server errors (`internal/provider/provider.go:208-220`, `internal/stackweaver/client.go:139-162`, `internal/client/client.go:119-177`). A transient failure on the added read can now block an existing configuration that only needs the pool ID. The AC-05 outage proof fails the queue-depth request only.
+PROPOSAL: Preserve the successful stock lookup and refresh when the additional settings read is unavailable, with explicit behavior for unconfirmed settings. Add a check where the stock read succeeds and the native settings read fails.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary, pool create recovery. Design D2, create read-back. Acceptance Criteria AC-04. Test Plan AC-04. Tasks T19 and T54. `spec/resources/tfe_agent_pool.md:80-89`. `website/docs/r/agent_pool.html.markdown:81-88`.
+EVIDENCE: D2 promises to retain the pool ID and warn when read-back fails after a successful create. Create calls the ordinary refresh handler, which clears the ID and returns nil on a go-tfe 404 (`internal/provider/resource_tfe_agent_pool.go:141-166`). The create diagnostics then see a successful read-back. If the native PATCH succeeded, they produce no warning. If it failed, the warning claims the pool was saved with the server's values and receives the now-empty ID. The AC-04 recovery proof uses a 503 from the native read, so it misses this path.
+PROPOSAL: Define how a 404 immediately after a confirmed create differs from a 404 on an ordinary refresh. Test that the resulting diagnostic and saved state agree in both cases.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4. Test Plan AC-12, Stackweaver provider plan table. Task T16.
+EVIDENCE: The Stackweaver table revision cited by T16 (`47c79e0a9`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:349`) documents `agent_pool_id` or `hosted = true` and says ambiguity always asks for either argument. D4, AC-07's proof and `spec/data-sources/stackweaver_identity_binding.md` also support `hosted = false`. When several customer pools still match, the diagnostic asks the user to replace `hosted` with `agent_pool_id`, since the arguments conflict. The AC-12 table check can pass once the route appears while leaving the filter and recovery instructions incomplete.
+PROPOSAL: Update the table and its AC-12 check to cover the omitted, true and false forms of `hosted` and the diagnostic when customer matches remain ambiguous.
