@@ -1018,6 +1018,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-23 | spec | `42166b4` | gpt-6.2-sol | procedural | scoped re-review of the R-22 revision: 3 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-24 | spec | `148723f` | gpt-6.2-sol | procedural | scoped re-review of the R-23 revision: 5 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-25 | spec | `c51aa6d` | gpt-6.2-sol | procedural | scoped re-review of the R-24 revision: 5 blocking; revising |
+| 2026-12-13 | R-26 | spec | `507367a` | gpt-6.2-sol | procedural | scoped re-review of the R-25 revision: 3 blocking, 1 should-fix; revising |
 
 ### R-1
 
@@ -2118,3 +2119,33 @@ SEVERITY: blocking
 WHERE: Design D7, AC-05, Test Plan AC-05, T113 and T115, schedule resource spec
 EVIDENCE: The R-24 revision requires the provider to refuse `timezone = ""` at plan and, for late values, before sending a create or update. The AC-05 proof covers those paths, but AC-05 itself only requires the invalid cron and name checks. The schedule resource spec also says in its `type` row that timezone validation is performed only by the API, while its `timezone` row describes the provider check (`spec/resources/stackweaver_ansible_schedule.md:39,46`). The criterion can be met even if the empty-timezone guard disappears.
 PROPOSAL: Put the empty-timezone refusal and the omitted-timezone UTC default in AC-05. Make D7 and both schema rows agree on which checks run in the provider and which run in Stackweaver.
+
+### R-26
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, T120 to T122, group schema, group resource spec and registry page
+EVIDENCE: R-25 makes an unknown `inventory_id` sufficient to replace an existing group, even when it resolves to the same UUID. The acceptance case changes only how the existing inventory ID is obtained and requires a destroy-before-create plan, followed by loss of the host membership and child link (`internal/provider/resource_stackweaver_ansible_group_test.go:1100-1137`). Those links can be managed outside Terraform and are absent from the replacement request (`internal/stackweaver/ansible_group.go:109-141`). The apply can succeed while deleting relationships the operator had no reason to recreate.
+PROPOSAL: Require a known `inventory_id` when planning changes to an existing group. Allow unknown IDs for first creates and replace the same-inventory acceptance case with a plan refusal that checks the original group and both links remain intact.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D7, AC-05, Test Plan AC-05, schedule schema, schedule resource spec and registry page
+EVIDENCE: The replacement guide names a `type` that resolves during apply as a value the provider rejects before sending the new create. The five-value validator runs on configuration, but the Create guard checks name, timezone, launch values and targets without checking the resolved type (`internal/provider/resource_stackweaver_ansible_schedule.go:361-386,488-495,692-750`). With one valid target UUID and no launch overrides, a resolved `inventory-sync` passes that guard and reaches the API's `oneof` binding (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:86-105`). `TestScheduleTypeOneOf` checks known configuration values only.
+PROPOSAL: Use the same type check at plan and in Create. Add a late invalid type to AC-05 and verify that the resolved typo sends no create request, while preserving the documented replacement order.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D9 parent-change guidance, AC-09 and its Test Plan, group detach diagnostic, group schema, group resource spec and registry page
+EVIDENCE: The detach guidance offers another group in the same inventory as a parent without qualifying that choice. Stackweaver checks only existence and inventory membership before saving the link (`70610744d:core/services/ansible/inventory.go:544-551,609-617`, `core/repository/ansible_inventory.go:688-694`). An operator who selects a descendant by ID can get a successful apply and refresh even though the rendered inventory contains a cycle (`core/services/ansible/inventory.go:887-896`). Stackweaver's inventory parser identifies cycles as invalid Ansible inventory (`core/services/ansible/inventory_output.go:119`).
+PROPOSAL: Qualify the reparenting guidance and track cycle rejection in Stackweaver, where the parent chain can be checked under the inventory write lock. Cover reparenting under a descendant and verify a refusal leaves the original hierarchy intact.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Group resource spec, Wire contract, and Test Plan AC-10
+EVIDENCE: The API-parity lens requires the JSON:API type and attribute keys in the resource contract. The group's create envelope omits both type members, the read contract gives only a route, and the envelope summary says the keys are snake_case (`spec/resources/stackweaver_ansible_group.md:48-70`). The native client sends `ansible-groups` as both the resource type and the parent relationship type, and decodes `created-at` and `updated-at`. The API emits those types and timestamp keys (`internal/stackweaver/ansible_group.go:14-15,73-87,125-132`, `70610744d:backend/internal/api/v2/handlers/ansible/groups.go:283-303`). The AC-10 attribute-name search can pass with the incorrect wire contract.
+PROPOSAL: Record the request and response types, relationship types and exact timestamp keys in the group spec. Include those fields in the AC-10 wire-contract check.
