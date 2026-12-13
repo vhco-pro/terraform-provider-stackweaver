@@ -585,6 +585,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-8 | spec | `46a3b67` | gpt-6.2-sol | procedural | full pass of the R-7 revision: 10 blocking, 2 should-fix; owner direction requested on scope |
 | 2026-12-13 | R-9 | spec | `42e24d5` | gpt-6.2-sol | procedural | scoped re-review of the R-8 revision: 4 blocking, 4 should-fix, mostly on the new `enabled` argument; revising |
 | 2026-12-13 | R-10 | spec | `5164323` | gpt-6.2-sol | procedural | scoped re-review of the R-9 revision: 6 blocking, 3 should-fix; revising |
+| 2026-12-13 | R-11 | spec | `1c0cba3` | gpt-6.2-sol | procedural | scoped re-review of the R-10 revision: 6 blocking, 2 should-fix; four on the `enabled` argument, put to the owner |
 
 ### R-1
 
@@ -1088,3 +1089,61 @@ SEVERITY: should-fix
 WHERE: Frontmatter `covers`, Scope schedule item, Design D5 and D7, Task T16, schedule resource spec example
 EVIDENCE: The branch changes `examples/resources/stackweaver_ansible_schedule/resource.tf:8-20` to use the typed launch values and to list `inventory_id`, and the resource spec points readers to it. The example is absent from `covers` and from the task that updates the public examples and docs. A later change can restore `config` in this example without changing a covered path.
 PROPOSAL: Add the schedule example to `covers` and name its verification in the documentation task.
+
+### R-11
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Scope disabled-create limit, Design D10, AC-11, Test Plan AC-11, schedule resource spec and registry page
+EVIDENCE: The Scope limit says a schedule configured `enabled = false` is enabled “from its create until the disable that follows.” Stackweaver inserts the enabled schedule before writing the 201 response (`70610744d:core/services/ansible/scheduler.go:1004-1039`, `70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:286-307`). If the connection drops after insertion, the client can lose the response and schedule ID. The provider returns a generic create error before reaching disable or cleanup, leaving an enabled schedule outside Terraform state (`internal/stackweaver/ansible_schedule.go:266-272`, `internal/provider/resource_stackweaver_ansible_schedule.go:558-575`). AC-11 tests cancellation during disable, after the provider has received the ID.
+PROPOSAL: Specify how an operator locates and recovers a possibly committed create before retrying. Add a check that saves the schedule on the server and loses the create response, and require the diagnostic to report the uncertain outcome.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D10, AC-11, Test Plan AC-11
+EVIDENCE: AC-11 promises that a schedule configured `enabled = false` is disabled after a successful apply even if someone enabled it between plan and apply. A saved plan with no action for that schedule never calls its Update method, so it cannot reconcile the later change. D10 places reconciliation inside Update, and `TestAccStackweaverAnsibleSchedule_externalEnableReconciled` forces an update by changing `description` (`internal/provider/resource_stackweaver_ansible_schedule_test.go:770-784`). That proof can pass while the criterion's no-op case remains impossible.
+PROPOSAL: Limit the saved-plan guarantee to applies that write the schedule. State what a fresh plan does when it observes a configured schedule enabled outside Terraform.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D10, AC-11, Test Plan AC-11, Task T37, schedule schema and resource spec
+EVIDENCE: With `description` omitted, `UseStateForUnknown` copies its prior value into the saved plan. If someone edits the description after a toggle-only plan, the action can succeed and return the new description. The provider then writes that description into the apply result, where it conflicts with the known value in the saved plan (`internal/provider/resource_stackweaver_ansible_schedule.go:299-304,683-709,744-749`). `TestScheduleToggleKeepsUnknownDescription` injects an unknown description and gives the server the same value as prior state, so it cannot expose this failure (`internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go:364-383`). This case sends only the action and has no PATCH.
+PROPOSAL: Define how the action-only apply preserves the saved plan's known description while leaving the concurrent server edit intact. Exercise a real saved plan with `description` omitted, change the description through the API before apply, and check that the toggle succeeds and the edit survives.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope disabled-create limit, Design D10, AC-11, Test Plan AC-11, schedule create diagnostic and registry page
+EVIDENCE: D10 says a confirmed deletion means “nothing runs,” and the provider tells the operator exactly that (`internal/provider/resource_stackweaver_ansible_schedule.go:586-587`). The Scope limit explicitly says the schedule “can fire if a run falls due in that moment.” Stackweaver can already have launched a job by then, and its delete operation only deletes the schedule row (`70610744d:core/services/ansible/scheduler.go:343-354,408-420,1139-1142`, `70610744d:core/repository/ansible_schedule.go:274-277`). The registry page also says the provider deletes the schedule after a failed disable without mentioning that cleanup can be unconfirmed (`website/docs/r/ansible_schedule.html.markdown:93-101`).
+PROPOSAL: Make the diagnostic and registry page distinguish confirmed schedule removal from unconfirmed cleanup. Explain that a job or sync already started can continue, and check that the confirmed-deletion diagnostic makes no guarantee about prior runs.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D4, Test Plan AC-04, Task T40
+EVIDENCE: The R-10 revision corrected the public credential documentation and updated the AC-04 proof, but D4 still says Stackweaver “never returns it through the API” (`plan/features/ansible-resources-api-parity.md:249-254`). The pinned API decrypts and returns the registry password to authorized launchers (`70610744d:backend/internal/api/v2/handlers/runner_agent_images.go:114-172`). The AC-04 proof explicitly requires D4 to describe that launcher access, so the current document fails its own written check.
+PROPOSAL: Limit the no-readback guarantee to credential CRUD responses and record the authorized launcher access in D4.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5, AC-06, Test Plan AC-06, README upgrade section, schedule resource spec and registry page
+EVIDENCE: AC-06 and the upgrade docs say every stored `config` that is not a JSON object fails upgrade. Provider 0.4.1 accepted blank strings and the JSON literal `null` as empty configuration and could echo either string into state (`v0.4.1:internal/provider/stackweaver_json.go:21-32,60-68`, `v0.4.1:internal/provider/resource_stackweaver_ansible_schedule.go:216-220,383-386`). The new upgrader still treats both as empty. Its test expressly requires a blank string to succeed (`internal/provider/resource_stackweaver_ansible_schedule.go:230-252`, `internal/provider/resource_stackweaver_ansible_schedule_launch_test.go:94-103`).
+PROPOSAL: State which legacy empty forms migrate to unset launch arguments and which malformed values fail. Align the upgrade docs and test omitted, blank and literal `null` state separately.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5, AC-06, Test Plan AC-06, Tasks T10, T11 and T39
+EVIDENCE: The unit tests call `upgradeScheduleConfigV0` directly, and the acceptance step checks an empty plan after normal refresh (`internal/provider/resource_stackweaver_ansible_schedule_launch_test.go:85-104,175-191`, `internal/provider/resource_stackweaver_ansible_schedule_test.go:225-243`). Refresh independently fills all four launch fields from the API (`internal/provider/resource_stackweaver_ansible_schedule.go:772-779`). Both checks can pass if the state upgrader stops carrying a parsed field into Terraform state.
+PROPOSAL: Check the registered state upgrader's returned state before refresh. Seed all four supported keys and assert that each arrives in its schema-version-1 attribute.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D10, AC-10 and AC-11, Test Plan AC-10, schedule resource spec
+EVIDENCE: The per-resource spec says the provider calls the status action when the planned value differs from state (`spec/resources/stackweaver_ansible_schedule.md:54,91`). D10 requires comparison with the PATCH response when there is one. Those rules give opposite results when Terraform has `false` in both plan and state and the API reports `enabled` after PATCH. The AC-10 check can pass by finding the `enabled` attribute while the resource contract still describes the old behavior.
+PROPOSAL: Update the resource spec to describe the comparison with the PATCH response and the fallback to prior state. Make the AC-10 check verify that behavior as well as the attribute's presence.
