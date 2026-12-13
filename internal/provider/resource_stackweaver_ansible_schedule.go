@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -296,9 +297,10 @@ func scheduleSchema(version int64) schema.Schema {
 				Required:    true,
 			},
 			"description": schema.StringAttribute{
-				Description: "Human-readable description of the schedule.",
-				Optional:    true,
-				Computed:    true,
+				Description:   "Human-readable description of the schedule. Left out, the provider does not manage it and keeps the value Stackweaver holds.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"type": schema.StringAttribute{
 				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
@@ -568,15 +570,21 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
 		disabled, err := svc.Disable(ctx, schedule.ID)
 		if err != nil {
-			if delErr := svc.Delete(ctx, schedule.ID); delErr != nil {
-				resp.Diagnostics.AddError("Schedule created enabled and not removed",
-					fmt.Sprintf("Stackweaver created schedule %s enabled, disabling it failed: %s, and deleting it failed too: %s. "+
-						"Schedule %s exists in Stackweaver and is enabled; delete it, or import it, before applying again.",
-						schedule.ID, err, delErr, schedule.ID))
+			// The cleanup runs on its own bounded context, so it still runs when the apply was
+			// cancelled (R-10 F-03).
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleCleanupTimeout)
+			delErr := svc.Delete(cleanupCtx, schedule.ID)
+			cancel()
+			if delErr != nil && !errors.Is(delErr, stackweaver.ErrNotFound) {
+				resp.Diagnostics.AddError("Schedule created enabled; its removal could not be confirmed",
+					fmt.Sprintf("Stackweaver created schedule %[1]s enabled, disabling it failed: %[2]s, and deleting it could not be confirmed: %[3]s. "+
+						"Schedule %[1]s may still exist and run. Check it with GET /api/v2/ansible/schedules/%[1]s or on the organization's Schedules page, "+
+						"then delete it there, or adopt it with terraform import of the schedule id, before applying again.",
+						schedule.ID, err, delErr))
 				return
 			}
 			resp.Diagnostics.AddError("Schedule not created",
-				fmt.Sprintf("Stackweaver created the schedule enabled, and disabling it failed: %s. The provider deleted it again, so nothing runs; apply again once the cause is fixed.", err))
+				fmt.Sprintf("Stackweaver created schedule %s enabled, and disabling it failed: %s. The provider deleted it again (confirmed), so nothing runs; apply again once the cause is fixed.", schedule.ID, err))
 			return
 		}
 		schedule = disabled
@@ -643,20 +651,17 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	id := state.ID.ValueString()
 
 	// The PATCH is sent only when a PATCH field changes: it recalculates the next run, so an update
-	// that changes only enabled sends only the enable or disable action (R-9 F-05).
+	// that changes only enabled sends only the enable or disable action (R-9 F-05). An unknown planned
+	// value is no change: it is never sent, and the response fills it (R-10 F-01).
 	var schedule *stackweaver.AnsibleSchedule
-	if config != nil || !plan.Name.Equal(state.Name) || !plan.Description.Equal(state.Description) ||
-		!plan.CronExpression.Equal(state.CronExpression) || !plan.Timezone.Equal(state.Timezone) {
-		name := plan.Name.ValueString()
-		description := plan.Description.ValueString()
-		cron := plan.CronExpression.ValueString()
-		timezone := plan.Timezone.ValueString()
+	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
+		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) {
 		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
 		schedule, err = svc.Update(ctx, id, stackweaver.AnsibleScheduleUpdateOptions{
-			Name:           &name,
-			Description:    &description,
-			CronExpression: &cron,
-			Timezone:       &timezone,
+			Name:           knownStringPtr(plan.Name),
+			Description:    knownStringPtr(plan.Description),
+			CronExpression: knownStringPtr(plan.CronExpression),
+			Timezone:       knownStringPtr(plan.Timezone),
 			Config:         config,
 		})
 		if err != nil {
@@ -665,11 +670,17 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		}
 	}
 
-	// A changed enabled calls the enable or disable action. A refusal, such as enabling an
-	// inventory_sync schedule whose inventory lost its repository or path, keeps the API's
-	// sentence, and state holds what Stackweaver holds: the PATCH's changes, if any, and the status
-	// it still reports.
-	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(state.Enabled) {
+	// A configured enabled is reconciled with the status Stackweaver holds now: the PATCH's response
+	// when there was one, else the stored state. So a planned change calls its action, and a status
+	// changed outside Terraform after the plan is put back to the planned value (R-10 F-05). A
+	// refusal, such as enabling an inventory_sync schedule whose inventory lost its repository or
+	// path, keeps the API's sentence, and state holds what Stackweaver holds: the PATCH's changes,
+	// if any, and the status it still reports.
+	current := state.Enabled
+	if schedule != nil {
+		current = enabledFromStatus(schedule.Status)
+	}
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(current) {
 		action, verb := svc.Disable, "disabling"
 		if plan.Enabled.ValueBool() {
 			action, verb = svc.Enable, "enabling"
@@ -784,6 +795,24 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 	}
 	return m
 }
+
+// scheduleStringChanged reports whether a known planned value differs from state; an unknown one
+// is no change.
+func scheduleStringChanged(plan, state types.String) bool {
+	return !plan.IsUnknown() && !plan.Equal(state)
+}
+
+// knownStringPtr returns a pointer to a known value, or nil, which omits it from the PATCH.
+func knownStringPtr(v types.String) *string {
+	if v.IsUnknown() {
+		return nil
+	}
+	s := v.ValueString()
+	return &s
+}
+
+// scheduleCleanupTimeout bounds the delete that removes a schedule whose disable failed.
+const scheduleCleanupTimeout = 30 * time.Second
 
 // enabledFromStatus maps the API's schedule status to enabled: "enabled" is true, "disabled" false,
 // anything else null.

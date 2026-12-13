@@ -28,6 +28,7 @@ type scheduleEnabledAPI struct {
 	status      string
 	description string
 	refuse      map[string]string // action -> 400 sentence
+	onDisable   func()            // called when a disable arrives, such as a cancel of the apply
 	requests    []string
 }
 
@@ -57,6 +58,9 @@ func (a *scheduleEnabledAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/actions/"):
 		action := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if action == "disable" && a.onDisable != nil {
+			a.onDisable()
+		}
 		if sentence, ok := a.refuse[action]; ok {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = fmt.Fprintf(w, `{"errors":[{"status":"400","title":"Bad Request","detail":%q}]}`, sentence)
@@ -122,7 +126,11 @@ func scheduleEnabledModel(enabled types.Bool) modelStackweaverAnsibleSchedule {
 
 func scheduleCreate(t *testing.T, r *resourceStackweaverAnsibleSchedule, plan modelStackweaverAnsibleSchedule) (modelStackweaverAnsibleSchedule, *resource.CreateResponse) {
 	t.Helper()
-	ctx := context.Background()
+	return scheduleCreateCtx(t, context.Background(), r, plan)
+}
+
+func scheduleCreateCtx(t *testing.T, ctx context.Context, r *resourceStackweaverAnsibleSchedule, plan modelStackweaverAnsibleSchedule) (modelStackweaverAnsibleSchedule, *resource.CreateResponse) {
+	t.Helper()
 	sch := scheduleSchema(1)
 	p := tfsdk.Plan{Schema: sch}
 	if d := p.Set(ctx, plan); d.HasError() {
@@ -347,5 +355,89 @@ func TestScheduleRefreshReadsEnabled(t *testing.T) {
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
 	if got := refreshScheduleFromDoc(t, doc); got.Enabled.IsNull() || got.Enabled.ValueBool() {
 		t.Errorf("enabled = %v after a refresh of a disabled schedule, want false", got.Enabled)
+	}
+}
+
+// TestScheduleToggleKeepsUnknownDescription pins R-10 F-01: a toggle-only plan can leave an
+// unconfigured description unknown; that is not a change, so the only write is the status action
+// and state takes the server's description.
+func TestScheduleToggleKeepsUnknownDescription(t *testing.T) {
+	api := &scheduleEnabledAPI{status: "disabled", description: "set in the UI"}
+	r := newScheduleEnabledResource(t, api)
+	state := scheduleEnabledState(false)
+	state.Description = types.StringValue("set in the UI")
+	plan := scheduleEnabledPlan(state, types.BoolValue(true))
+	plan.Description = types.StringUnknown()
+	got, resp := scheduleUpdate(t, r, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if reqs := api.take(); len(reqs) != 1 || reqs[0] != "POST /ansible/schedules/sch-1/actions/enable" {
+		t.Fatalf("requests = %v, want only the enable action", reqs)
+	}
+	if got.Description.ValueString() != "set in the UI" {
+		t.Errorf("description = %v, want the server's", got.Description)
+	}
+	if a := scheduleSchema(1).Attributes["description"].(schema.StringAttribute); len(a.PlanModifiers) == 0 {
+		t.Errorf("description has no plan modifier, want UseStateForUnknown so a plan keeps the stored value")
+	}
+}
+
+// TestScheduleUpdateReconcilesExternalEnable pins R-10 F-05: with enabled = false configured and
+// in state, someone enables the schedule between plan and apply; the description edit's PATCH
+// answers enabled, so the provider calls disable and the result matches the plan.
+func TestScheduleUpdateReconcilesExternalEnable(t *testing.T) {
+	api := &scheduleEnabledAPI{status: "enabled"} // enabled through the API after the plan
+	r := newScheduleEnabledResource(t, api)
+	state := scheduleEnabledState(false)
+	plan := scheduleEnabledPlan(state, types.BoolValue(false))
+	plan.Description = types.StringValue("changed")
+	got, resp := scheduleUpdate(t, r, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if reqs := api.take(); len(reqs) != 2 || reqs[0] != "PATCH /ansible/schedules/sch-1" || reqs[1] != "POST /ansible/schedules/sch-1/actions/disable" {
+		t.Fatalf("requests = %v, want the PATCH then the disable action", reqs)
+	}
+	if got.Enabled.ValueBool() || got.Status.ValueString() != "disabled" {
+		t.Errorf("state enabled %v, status %v, want false and disabled as planned", got.Enabled, got.Status)
+	}
+}
+
+// TestScheduleCreateCancelledCleansUp pins R-10 F-03: when the apply is cancelled while the disable
+// after the create is in flight, the disable fails, and the cleanup delete still runs on its own bounded context; the error
+// says the deletion was confirmed.
+func TestScheduleCreateCancelledCleansUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	api := &scheduleEnabledAPI{onDisable: cancel}
+	r := newScheduleEnabledResource(t, api)
+	_, resp := scheduleCreateCtx(t, ctx, r, scheduleEnabledModel(types.BoolValue(false)))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("a cancelled create returned no error")
+	}
+	reqs := api.take()
+	if len(reqs) == 0 || reqs[len(reqs)-1] != "DELETE /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want the cleanup delete last", reqs)
+	}
+	if d := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(d, "deleted") || strings.Contains(d, "could not be confirmed") {
+		t.Errorf("error %q, want a confirmed deletion", d)
+	}
+}
+
+// TestScheduleCreateUnconfirmedCleanup pins R-10 F-03: when the cleanup delete fails, the error
+// says the deletion is unconfirmed, names the schedule and says how to find and remove it.
+func TestScheduleCreateUnconfirmedCleanup(t *testing.T) {
+	api := &scheduleEnabledAPI{refuse: map[string]string{"disable": "the scheduler is restarting", "delete": "the database is unavailable"}}
+	r := newScheduleEnabledResource(t, api)
+	_, resp := scheduleCreate(t, r, scheduleEnabledModel(types.BoolValue(false)))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("no error")
+	}
+	d := resp.Diagnostics.Errors()[0].Detail()
+	for _, want := range []string{"could not be confirmed", "sch-1", "/ansible/schedules/sch-1", "terraform import"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("error %q does not contain %q", d, want)
+		}
 	}
 }
