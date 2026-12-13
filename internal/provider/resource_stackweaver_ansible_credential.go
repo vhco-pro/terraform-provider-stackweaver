@@ -186,7 +186,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Sensitive:   true,
 			},
 			"password": schema.StringAttribute{
-				Description: "Password for host/SCM access (write-only).",
+				Description: "Password for host or VMware access, or the password or access token of a registry credential. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it, and authorized launchers receive a registry credential's password to pull run images.",
 				Optional:    true,
 				Sensitive:   true,
 			},

@@ -419,7 +419,7 @@ func scheduleSchema(version int64) schema.Schema {
 		Computed:    true,
 	}
 	sch.Attributes["last_run_error"] = schema.StringAttribute{
-		Description: "Why the last run requested no work; empty when it did.",
+		Description: "Why the last occurrence of an inventory_sync schedule requested no work, such as an inventory that is no longer eligible; empty when it requested work and for other schedule types. Needs Stackweaver 5.143.0 or later.",
 		Computed:    true,
 	}
 	return sch
