@@ -208,6 +208,35 @@ func TestIdentityBindingLookupHostedVersusCustomer(t *testing.T) {
 	}
 }
 
+// TestIdentityBindingLookupHostedFalseStillAmbiguous pins R-15 F-05: hosted = false leaves only the
+// customer bindings; when several of those still match, the error asks for agent_pool_id, not for
+// hosted, which is already set.
+func TestIdentityBindingLookupHostedFalseStillAmbiguous(t *testing.T) {
+	c, _ := newPagedClient(t, "/organizations/acme/identity-bindings", []map[string]any{
+		bindingJSON("ib-hosted", "deploy", "apool-hosted", "", true),
+		bindingJSON("ib-east", "deploy", "apool-1", "pool-east", false),
+		bindingJSON("ib-west", "deploy", "apool-2", "pool-west", false),
+	})
+	svc := stackweaver.NewIdentityBindingsService(c)
+	no := false
+	_, err := findIdentityBinding(context.Background(), svc, "acme", "deploy", "", &no)
+	if err == nil {
+		t.Fatal("two customer matches with hosted = false did not fail")
+	}
+	for _, want := range []string{"pool-east", "pool-west", "set agent_pool_id to choose one"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the ambiguity error %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "or hosted") || strings.Contains(err.Error(), ", hosted") {
+		t.Errorf("the ambiguity error %q offers hosted, which is already set, or lists the hosted binding", err)
+	}
+	b, err := findIdentityBinding(context.Background(), svc, "acme", "deploy", "apool-2", &no)
+	if err != nil || b.ID != "ib-west" {
+		t.Fatalf("agent_pool_id with hosted = false = %v, %v", b, err)
+	}
+}
+
 func TestIdentityBindingLookupAcrossPages(t *testing.T) {
 	page1 := make([]map[string]any, 0, 100)
 	page1 = append(page1, bindingJSON("ib-a", "deploy", "apool-1", "pool-east", false))
