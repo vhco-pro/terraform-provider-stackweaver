@@ -764,9 +764,22 @@ resource "stackweaver_ansible_schedule" "s" {
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},
 			{
+				// A known empty target is missing: the replacement fails at plan (R-16 F-01).
+				PreConfig: mustExist("after the literal refusal"),
+				Config: base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = ""
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`inventory-source-id\s+is\s+required\s+for\s+inventory_source\s+schedules`),
+			},
+			{
 				// The documented procedure: the type comes from terraform_data.type, applied in an
 				// earlier run, so it is known at plan and the replacement is refused there.
-				PreConfig:   mustExist("after the literal refusal"),
+				PreConfig:   mustExist("after the empty target refusal"),
 				Config:      invalid("terraform_data.type.output", ""),
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},

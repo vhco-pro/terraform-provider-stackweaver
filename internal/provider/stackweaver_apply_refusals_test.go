@@ -274,3 +274,35 @@ func TestScheduleTargetRequired(t *testing.T) {
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "job-template-id is required for job_template schedules")
 	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "job-template-id is required for job_template schedules")
 }
+
+// TestScheduleEmptyTargetIsMissing pins R-16 F-01: a known "" target counts as missing, for the
+// type's own target rule and for the exactly-one rule, at plan and at apply.
+func TestScheduleEmptyTargetIsMissing(t *testing.T) {
+	s := types.StringValue
+	null := types.StringNull()
+	empty := scheduleTargets{JobTemplateID: null, InventorySourceID: s(""), PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if got := scheduleTargetRequiredError(s("inventory_source"), empty); !strings.Contains(got, "inventory-source-id is required for inventory_source schedules") {
+		t.Errorf("inventory_source with \"\": %q, want the API's missing-target sentence", got)
+	}
+	if got := scheduleExactlyOneTargetError(empty); got == "" {
+		t.Error("an empty target counted as the one set target")
+	}
+	one := scheduleTargets{JobTemplateID: null, InventorySourceID: s("src-1"), PlaybookID: s(""), WorkflowID: null, InventoryID: null}
+	if got := scheduleExactlyOneTargetError(one); got != "" {
+		t.Errorf("one target and an empty one: %q, want no error", got)
+	}
+	two := scheduleTargets{JobTemplateID: s("jt-1"), InventorySourceID: s("src-1"), PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if got := scheduleExactlyOneTargetError(two); got == "" {
+		t.Error("two targets passed")
+	}
+	late := scheduleTargets{JobTemplateID: types.StringUnknown(), InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if got := scheduleExactlyOneTargetError(late); got != "" {
+		t.Errorf("an unknown target: %q, want it judged at apply", got)
+	}
+
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	plan, state := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("inventory_source"), "inventory_source_id": s(""), "cron_expression": s("0 4 * * *")})
+	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "inventory-source-id is required for inventory_source schedules")
+	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "inventory-source-id is required for inventory_source schedules")
+}
