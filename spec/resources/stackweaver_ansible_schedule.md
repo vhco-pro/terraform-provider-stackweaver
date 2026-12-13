@@ -78,7 +78,10 @@ is not a string fails the upgrade with an error naming the schedule, rather than
   `ansible-inventories`, while the target inventory exists), `last-job`, `last-work-item` and
   `created-by` when set (there is no `workflow` relationship; `schedules.go:340-342,372-375` at
   `70610744d`). The four launch values are read from
-  `config`, `inventory_id` from `inventory-id`, `last_work_item_id` from the `last-work-item`
+  `config`, `inventory_id` from `inventory-id`; on a refresh `job_template_id`, `inventory_source_id`
+  and `playbook_id` are read from their relationships too, so a deleted target, which the API clears,
+  reads null and the next plan replaces the schedule (`workflow_id` has no relationship on the read
+  and is kept from state), `last_work_item_id` from the `last-work-item`
   relationship and `last_run_error` from `last-run-error`.
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document
   `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config"}}}`,
