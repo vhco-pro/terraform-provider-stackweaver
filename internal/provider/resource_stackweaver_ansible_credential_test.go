@@ -102,3 +102,30 @@ resource "stackweaver_ansible_credential" "reg" {
 		},
 	})
 }
+
+// TestCredentialIndexRowDescribesState pins R-18 F-05: the native resource index in spec/README.md
+// describes the credential secrets as sensitive values Terraform keeps in state, which credential
+// responses omit, and does not call them write-only.
+func TestCredentialIndexRowDescribesState(t *testing.T) {
+	src, err := os.ReadFile("../../spec/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	for _, line := range strings.Split(string(src), "\n") {
+		if strings.HasPrefix(line, "| `stackweaver_ansible_credential` |") {
+			row = line
+		}
+	}
+	if row == "" {
+		t.Fatal("spec/README.md has no stackweaver_ansible_credential row")
+	}
+	for _, want := range []string{"in state", "responses omit"} {
+		if !strings.Contains(row, want) {
+			t.Errorf("the credential row does not say %q: %s", want, row)
+		}
+	}
+	if strings.Contains(strings.ToLower(row), "write-only") {
+		t.Errorf("the credential row calls the secrets write-only: %s", row)
+	}
+}
