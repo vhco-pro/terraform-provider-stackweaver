@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -44,6 +45,19 @@ func TestInventoryIdentityConfigError(t *testing.T) {
 
 // TestInventoryIdentityForUpdate pins D3's update rule: send the value on a vcs inventory, JSON
 // null when the configuration removed a value the state holds, and nothing for other types.
+// TestInventoryIdentityRuleSentence pins R-8 F-08: the refusal opens with the API's exact sentence
+// and names the Terraform argument separately.
+func TestInventoryIdentityRuleSentence(t *testing.T) {
+	const api = "identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization"
+	msg := inventoryIdentityConfigError(types.StringValue("static"), types.StringValue("b1"))
+	if !strings.HasPrefix(msg, api) {
+		t.Errorf("refusal %q does not open with the API's sentence", msg)
+	}
+	if !strings.Contains(strings.TrimPrefix(msg, api), "identity_binding_id") {
+		t.Errorf("refusal %q does not name the Terraform argument", msg)
+	}
+}
+
 func TestInventoryIdentityForUpdate(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -125,7 +139,7 @@ func TestAccStackweaverAnsibleInventory_identityBinding(t *testing.T) {
 			},
 			{
 				Config:      testAccInventoryIdentityConfig(org, "static", bindings[0]),
-				ExpectError: regexp.MustCompile(`identity_binding_id is set only on an inventory of type vcs`),
+				ExpectError: regexp.MustCompile(`identity-binding-id\s+is\s+set\s+only\s+on\s+an\s+inventory\s+of\s+type\s+vcs`),
 			},
 			{
 				Config: testAccInventoryIdentityConfig(org, "static", ""),

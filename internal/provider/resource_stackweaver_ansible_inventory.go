@@ -118,9 +118,11 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 	return m, diags
 }
 
-// inventoryIdentityRule is the API's rule for identity_binding_id, which a configuration that
-// breaks it gets at plan time.
-const inventoryIdentityRule = "identity_binding_id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization"
+// inventoryIdentityRule is the API's exact sentence for identity-binding-id
+// (backend/internal/api/v2/handlers/ansible/inventories.go), followed by what to do in Terraform,
+// which a configuration that breaks it gets at plan time.
+const inventoryIdentityRule = "identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization. " +
+	"Remove identity_binding_id, or set type = \"vcs\"."
 
 // inventoryIdentityConfigError returns inventoryIdentityRule when the configuration sets
 // identity_binding_id on an inventory whose type is not vcs (a null type is the default, static),
