@@ -108,7 +108,9 @@ The following arguments are supported:
 * `last_work_item_id` - ID of the work item recorded for the last run, when one exists. `inventory_sync`,
   `inventory_source` and `playbook_sync` runs request a work item; a `job_template` run records a job
   (`last_job_id`) and a `workflow` run neither, so it is empty for those.
-* `last_run_error` - Why the last run requested no work. Empty when it did.
+* `last_run_error` - Why the last occurrence of an `inventory_sync` schedule requested no work, such as
+  an inventory that is no longer eligible. Empty when it requested work, and for other schedule types.
+  Needs Stackweaver 5.143.0 or later.
 * `run_count` - Total number of executions.
 
 ## Upgrading from 0.5.x and earlier

@@ -55,7 +55,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; set `enabled` to change it |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
-| `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last run requested no work; empty when absent |
+| `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
 
 The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
 state upgrader from version 0 parses the stored `config` string and moves its `extra_vars`, `limit`, `tags`

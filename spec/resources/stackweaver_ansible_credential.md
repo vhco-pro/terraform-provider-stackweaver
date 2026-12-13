@@ -44,8 +44,9 @@ Provider consequences:
 - Model each secret as an **`Optional`, `Sensitive`** attribute. Terraform state stores the value the
   practitioner wrote; Stackweaver stores its own copy encrypted (`AnsibleCredential` in
   `core/models/ansible_credential.go`, written by the credential handlers in
-  `backend/internal/api/v2/handlers/ansible/credentials.go`) and never returns it, so the Read never
-  overwrites the state value from the API.
+  `backend/internal/api/v2/handlers/ansible/credentials.go`). Credential reads never return it, so
+  the Read never overwrites the state value; an authorized launcher receives a `registry`
+  credential's password to pull run images.
 - **Do not reconcile secret values from Read** - there is no wire value to compare against, so the
   provider must not mark the attribute changed just because the API omits it. Track presence via the
   `has_*` computed booleans only.
@@ -69,7 +70,7 @@ Provider consequences:
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | **write-only** - never read back |
 | `ssh_passphrase` | string | Optional | no | - | **yes** | **write-only** |
-| `password` | string | Optional | no | - | **yes** | **write-only** |
+| `password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; an authorized launcher receives a `registry` credential's password through `GET /api/v2/runner/images/:id/pull-credential` (`GetPullCredential` in `backend/internal/api/v2/handlers/runner_agent_images.go` at `70610744d`) |
 | `vault_password` | string | Optional | no | - | **yes** | **write-only** |
 | `become_password` | string | Optional | no | - | **yes** | **write-only** |
 | `aws_access_key_id` | string | Optional | no | - | **yes** | **write-only** (no `has_*` echo) |

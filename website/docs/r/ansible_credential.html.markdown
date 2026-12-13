@@ -16,11 +16,12 @@ from a private container registry.
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent. It is the intended
 home for an eventual `stackweaver_ssh_key`-style face over the `ssh` credential type.
 
-## Write-only secret behavior
+## Secret behavior
 
-All secret material is accepted on write and **never returned by the API**. Terraform keeps the value
-you wrote in state, marked sensitive, so protect the state and its backups. Stackweaver stores its own
-copy encrypted and never returns it through the API. The provider does not
+Secret material is accepted on write and **never returned by credential reads**. Terraform keeps the
+value you wrote in state, marked sensitive, so protect the state and its backups. Stackweaver stores
+its own copy encrypted. A launcher authorized for the organization receives a `registry` credential's
+password from Stackweaver to pull run images; the credential API never returns it. The provider does not
 reconcile secret attributes from the read response, so an omitted server value never produces a
 perpetual diff. Rotating a secret is a normal in-place update: send the new value.
 
@@ -121,7 +122,8 @@ The following arguments are supported:
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Write-only - never read back.
 * `ssh_passphrase` - (Optional, Sensitive) Passphrase for the SSH private key. Write-only.
 * `password` - (Optional, Sensitive) Password for host or VMware access, or the password or access token
-  of a `registry` credential. Write-only.
+  of a `registry` credential. Terraform keeps it in state; Stackweaver stores it encrypted, and credential
+  reads never return it.
 * `vault_password` - (Optional, Sensitive) Ansible Vault password. Write-only.
 * `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Write-only.
 * `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Write-only, with no presence readback.
