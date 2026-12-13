@@ -1085,7 +1085,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `d37db44`.
 - [x] T153 this document - R-30 consistency pass over D5, D7, AC-05, AC-06 and AC-07; the D-13 issue link
 - [x] T154 the legacy config replacement case is a unit test with a fake API: the API at `70610744d` refuses to store unknown or mistyped config keys, so slot 4 cannot hold one (AC-05)
-- [ ] T155 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T155 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider code at `d37db44` (head `d80e50d`): 37 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
