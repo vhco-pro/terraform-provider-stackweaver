@@ -667,8 +667,8 @@ func retentionForUpdate(plan, state types.Int64) *int {
 		return &v
 	}
 	if plan.IsNull() && !state.IsNull() && !state.IsUnknown() {
-		clear := -1
-		return &clear
+		inherit := -1
+		return &inherit
 	}
 	return nil
 }
