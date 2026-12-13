@@ -764,6 +764,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-16 | spec | `e66884d` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 4 blocking; revising |
 | 2026-12-13 | R-17 | spec | `e25e5bd` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-18 | spec | `6d8934a` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 4 blocking, 1 should-fix; revising |
+| 2026-12-13 | R-19 | spec | `7f73165` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 6 blocking; revising |
 
 ### R-1
 
@@ -1591,3 +1592,47 @@ SEVERITY: should-fix
 WHERE: Design D4, Test Plan AC-04 and AC-10, T16, `spec/README.md` credential row
 EVIDENCE: Test Plan AC-04 says no page calls `password` write-only. The credential entry in `spec/README.md:208` still describes "write-only secrets", while `internal/provider/resource_stackweaver_ansible_credential.go:188-192` declares `password` as an ordinary sensitive attribute that Terraform stores in state. The proof names the resource spec but omits the index.
 PROPOSAL: Update the index to distinguish secrets omitted from credential responses from sensitive values retained in Terraform state. Include the index in the AC-04 documentation check.
+
+### R-19
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, AC-01, Test Plan AC-01, T75, README retention upgrade guidance, job template schema, resource spec and registry page
+EVIDENCE: D1 promises that omitting `retention_days` keeps the value Stackweaver holds, but its update rule resends the value captured at plan time. If the saved plan carries `30` and an operator sets `0` to keep jobs forever before apply, an unrelated template edit sends `30` and restores expiry (`internal/provider/resource_stackweaver_ansible_job_template.go:337-342,609,677-687`). Stackweaver overwrites retention when the PATCH includes it, and cleanup can permanently delete older jobs and their events (`70610744d:backend/internal/api/v2/handlers/ansible/playbooks.go:1334-1339`, `70610744d:core/repository/ansible_job.go:612-649`). The upgrade proof expects an empty plan, so it never exercises this PATCH (`internal/provider/resource_stackweaver_ansible_job_template_test.go:323-337`).
+PROPOSAL: Omit `retention-days` from the PATCH when the configuration omits it. Test an unrelated update from a saved plan after an API writer sets `0`, and verify that the API still reports `0` after apply.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design introduction and D9, AC-09, Test Plan AC-09, T77, group schema, resource spec and registry page
+EVIDENCE: AC-09 says a refused parent removal leaves the group under its parent. D9 treats `parent_id = ""` on an attached group as a removal, but also says that changing `inventory_id` with a late empty parent can delete the old group before Create refuses the replacement. That deletion removes host memberships and clears child links (`70610744d:core/models/fk_delete_rules.go:119,203`). The R-18 replacement test starts with a top-level group and checks only that it is gone (`internal/provider/resource_stackweaver_ansible_group_test.go:341-375`), so it cannot establish the promise for an attached group.
+PROPOSAL: Limit the preservation promise to in-place updates and state the late replacement boundary wherever the refusal is described. Exercise a replacement of an attached group with a host member and a child group, and verify what remains after the refusal.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-07, Test Plan AC-07, schedule resource spec Schema and registry page Replacing a schedule
+EVIDENCE: A known malformed `inventory_id` satisfies the proposed checks for one non-empty target matching `inventory_sync`, and changing the target plans a replacement (`internal/provider/resource_stackweaver_ansible_schedule.go:252-296,531-563`). Stackweaver then refuses the create with `Invalid inventory-id` (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:246-252`). The default replacement order can delete a working schedule over a typo that the provider could catch at plan. The proposed proofs cover empty IDs and inventory eligibility, but neither catches this case.
+PROPOSAL: Validate the target's UUID syntax using the API's accepted spellings and refusal text. Cover a malformed target at plan and verify the original schedule remains, while retaining the apply-time check for values that resolve late.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05, Test Plan AC-05 and AC-07, schedule registry page Replacing a schedule
+EVIDENCE: The registry page says a failed `create_before_destroy` replacement can leave the old schedule deposed and destroy it on the next apply, then advises setting `create_before_destroy` so the old schedule stays until the new one exists (`website/docs/r/ansible_schedule.html.markdown:111-126`). The replacement proof checks a subsequent successful create followed by cleanup (`internal/provider/resource_stackweaver_ansible_schedule_test.go:863-889`). It does not establish that the next apply always destroys the old schedule or that setting the lifecycle flag guarantees its preservation.
+PROPOSAL: Describe the immediate failed apply and the later cleanup as separate events. Qualify the lifecycle advice by telling operators to check the next plan for deletion of the deposed schedule.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5, AC-06, Test Plan AC-06, T78, README and schedule registry upgrade guidance, schedule resource spec Schema
+EVIDENCE: R-18 added the corrective-update behavior to D5, but AC-06 still promises an empty plan once the job-template configuration matches the upgraded values. State can upgrade `9007199254740993` exactly, then refresh to the API's stored `9007199254740992`. A configuration matching the upgraded value therefore plans an update. `TestScheduleUpgradeThenRefreshReadsStoredNumber` checks the refresh and marshals the desired value directly, so it can pass even if the resource never sends the corrective PATCH or the next plan still differs (`internal/provider/resource_stackweaver_ansible_schedule_read_test.go:179-212`).
+PROPOSAL: Separate the empty-plan case from the corrective-update case in AC-06. For the latter, verify that the upgrade plans an in-place update, the apply sends the original digits as a JSON string, and the next refresh and plan converge.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D4, AC-04 and AC-10, Test Plan AC-04 and AC-10, T16 and T79, credential resource spec Overview and Wire contract
+EVIDENCE: The credential spec still says secret material is “never returned by the API” and includes `password` among the “write-only” attributes (`spec/resources/stackweaver_ansible_credential.md:17-22,85-102`). Its password row and D4 correctly document the launcher response, which can return the decrypted registry password (`70610744d:backend/internal/api/v2/handlers/runner_agent_images.go:153-172`). The AC-04 proof requires consistent wording across the documentation, but T79's regression test reads only the index row.
+PROPOSAL: Limit the no-readback statement to credential CRUD responses and state separately that Terraform retains the sensitive value and authorized launchers can receive the registry password. Check the credential spec's overview and wire contract along with its schema row.
