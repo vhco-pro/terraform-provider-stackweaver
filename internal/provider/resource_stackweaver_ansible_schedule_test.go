@@ -1689,3 +1689,70 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_staleTargetID proves R-30 F-01: a schedule whose configuration names
+// its inventory source by a literal id; the source is deleted out of band, so Stackweaver clears the
+// schedule's target. With the configuration unchanged, the plan reads that id, finds it missing and
+// fails, and the schedule keeps its id and its last-run record.
+func TestAccStackweaverAnsibleSchedule_staleTargetID(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	addr := "stackweaver_ansible_schedule.s"
+	inv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-stale")}, nil, "/ansible/inventories/%s")
+	src := testAccCreate(t, "/ansible/inventories/"+inv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-stale"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = %q
+  cron_expression     = "0 4 * * *"
+}
+`, org, testAccName("sched-stale"), src)
+	var scheduleID string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					scheduleID = s.RootModule().Resources[addr].Primary.ID
+					return testAccScheduleRunNow(scheduleID)
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+src, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+			{
+				PreConfig: func() {
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("after the refused plan the schedule answers %d, %v; want 200 under the same id", status, err)
+					}
+					if testAccAttribute(doc, "last-run-at") == nil {
+						t.Fatalf("the schedule lost its last-run record: %v", doc)
+					}
+				},
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+		},
+	})
+}

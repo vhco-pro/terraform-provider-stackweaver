@@ -487,16 +487,39 @@ var scheduleTargetPaths = map[string]string{
 	"playbook_id": "/ansible/playbooks/", "inventory_id": "/ansible/inventories/",
 }
 
+// scheduleReplacementPlanned reports whether the plan replaces the schedule: a change of type or of the
+// date window (RequiresReplace), or of a target under scheduleTargetReplaces.
+func scheduleReplacementPlanned(state, plan modelStackweaverAnsibleSchedule) bool {
+	for _, v := range [][2]types.String{{state.Type, plan.Type}, {state.StartDateTime, plan.StartDateTime}, {state.EndDateTime, plan.EndDateTime}} {
+		if !v[0].Equal(v[1]) {
+			return true
+		}
+	}
+	st := scheduleTargets{JobTemplateID: state.JobTemplateID, InventorySourceID: state.InventorySourceID, PlaybookID: state.PlaybookID, WorkflowID: state.WorkflowID, InventoryID: state.InventoryID}
+	pt := scheduleTargets{JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID, PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID}
+	for _, k := range scheduleTargetKeys {
+		if scheduleTargetReplaces(plan.Type, k.argument, *st.field(k.argument), *pt.field(k.argument)) {
+			return true
+		}
+	}
+	return false
+}
+
 // replacementRefusals guards a planned replacement, which deletes the schedule before the create, so a
 // create Stackweaver would refuse would leave nothing (R-30). When refresh found the own target cleared
 // and the configuration names a known id, that target is read and a missing one (404) fails the plan
 // (F-01). When the stored config holds values Terraform cannot manage, the replacement would create the
 // schedule without them and the delete would remove their only copy, so the plan fails (F-02).
-func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse,
+func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Context, req resource.ModifyPlanRequest,
 	typ types.String, targets scheduleTargets, prior types.String,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
-	if len(resp.RequiresReplace) == 0 {
+	// The framework hands ModifyPlan no attribute's RequiresReplace, so the replacement is worked out
+	// from the same rules the plan modifiers apply.
+	var state, plan modelStackweaverAnsibleSchedule
+	diags.Append(req.State.Get(ctx, &state)...)
+	diags.Append(req.Plan.Get(ctx, &plan)...)
+	if diags.HasError() || !scheduleReplacementPlanned(state, plan) {
 		return diags
 	}
 	client, err := r.client()
@@ -566,7 +589,7 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, resp, typ, targets, prior)...)
+	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, typ, targets, prior)...)
 }
 
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
