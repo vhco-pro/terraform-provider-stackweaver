@@ -67,8 +67,13 @@ The following arguments are supported:
   has already deleted the old group, with its host memberships and its children's
   parent links. Before you move a group, check the destination inventory's `type`,
   that any `parent_id` is one of its groups, and that its group names do not
-  include this group's `name`.
-* `name` - (Required) Name of the group, unique within the inventory.
+  include this group's `name`. A successful move deletes the source group too:
+  its host memberships are removed and its child groups become top-level, and the
+  new group starts without hosts or children. Record the memberships and child
+  groups before you move it, and add them again for the destination.
+* `name` - (Required) Name of the group, unique within the inventory. An empty
+  name fails at plan, or at apply before any request when it is only known then,
+  because Stackweaver refuses it on create.
 * `description` - (Optional) Human-readable description of the group.
 * `variables` - (Optional) Map of group-specific variables. May carry secret
   values (not encrypted at rest).

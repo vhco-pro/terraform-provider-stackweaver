@@ -58,7 +58,9 @@ resource "stackweaver_ansible_schedule" "inventory_refresh" {
 
 The following arguments are supported:
 
-* `name` - (Required) Display name of the schedule, 1 to 255 characters. An empty name fails at plan.
+* `name` - (Required) Display name of the schedule, 1 to 255 characters, counted as Unicode code points
+  as Stackweaver counts them. Another length fails at plan, or, when the name is only known during
+  apply, before any request.
   If a schedule already has an empty name, for example set through the API, configure a non-empty
   name: the next apply updates it in place.
 * `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`,
@@ -112,7 +114,7 @@ configuration removes it from the schedule, so the job uses the template's value
 
 Changing `type`, or the target that `type` names, replaces the schedule; another target argument
 never does, even one whose value is only known during apply, which the provider checks once known.
-The plan checks what the configuration says: that `name` is 1 to 255 characters, that `type` is one of
+The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that `type` is one of
 the five types, that exactly one
 target is set, that it matches `type`, that it is a UUID (a mistyped id fails with
 Stackweaver's sentence, such as `Invalid inventory-id`), and the launch argument rules. When the new
@@ -122,7 +124,9 @@ schedule stays.
 The plan checks a target's syntax only. Four cases pass the plan and are refused only when the
 provider creates the new schedule:
 
-* A value that resolves during apply, such as a `type` taken from a resource created in the same run.
+* A value that resolves during apply, such as a `type` or a `name` taken from a resource created in
+  the same run: the provider refuses an invalid one before it creates the new schedule, but by then
+  Terraform's default order has removed the old one.
 * A target that does not exist or belongs to another organization, for every target type: Stackweaver
   checks this only on create, for example with `job template not found` for a well-formed id that
   names no job template.
