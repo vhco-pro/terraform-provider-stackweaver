@@ -579,6 +579,7 @@ None.
 | 2026-12-13 | R-8 | spec | `683742c` | gpt-6.2-sol | procedural | full pass after merging provider main: 3 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-9 | spec | `6b9602c` | gpt-6.2-sol | procedural | re-review of the R-8 revision: 5 blocking, 5 should-fix; revising as draft |
 | 2026-12-13 | R-10 | spec | `d051f91` | gpt-6.2-sol | procedural | re-review of the R-9 revision: 6 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-11 | spec | `b9ebd6b` | gpt-6.2-sol | procedural | re-review of the R-10 revision: 3 blocking, 3 should-fix; F-01 and F-02 are pre-existing workspace sequencing limits put to the owner for deferral |
 
 ### R-1
 
@@ -1174,3 +1175,47 @@ SEVERITY: should-fix
 WHERE: Design D2, limit validation. Test Plan AC-12. Tasks T21 and T24. `spec/resources/tfe_agent_pool.md:49-59` and `website/docs/r/agent_pool.html.markdown:57-72`.
 EVIDENCE: The revised design rejects leading and trailing whitespace for both limits, including Unicode, while retaining literal `""` as the reset. The resource spec and registry page describe the quantity and reset rules but omit the new plan-time refusal. The AC-12 attribute-name check passes with that omission.
 PROPOSAL: Add the whitespace rule to both resource documents and make AC-12 check the rule together with the reset value.
+
+### R-11
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D3, workspace move to `remote`. Acceptance Criteria AC-06. Test Plan AC-06. `spec/resources/tfe_workspace.md:126-145`.
+EVIDENCE: At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/terraform/workspaces.go:124-143,2571-2573,2664-2673` clears the pool for `remote` and validates the resulting workspace against its still-selected binding before saving. `core/repository/identity_binding.go:183-202` refuses a customer binding when the resulting pool is nil. In the provider, `internal/provider/resource_tfe_workspace.go:949-955,1060-1067,1440-1443` runs the go-tfe mode change before the native binding reset and excludes `remote` from the joint write. A workspace moving to `remote` and explicitly clearing its customer binding in the same apply therefore gets a 422 before the reset reaches the API. `internal/provider/resource_tfe_workspace_pool_test.go:46-103` never selects a binding, so the AC-06 proof passes with the failure intact.
+PROPOSAL: Specify how a move to `remote` applies a compatible binding change before the API checks the resulting workspace, while preserving the go-tfe bytes. Prove the transition with a workspace that selects a customer binding and clears it in the same apply.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, inherited-binding caveat. Design D3, workspace create sequence. Test Plan AC-01 and AC-13. `spec/resources/tfe_workspace.md:97-123`.
+EVIDENCE: The R-10 revision says the go-tfe create can set the pool before a native PATCH sets the binding. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/terraform/workspaces.go:1574-1605` checks the effective binding before inserting the workspace. Its project or organization can supply a binding on pool A while the new workspace is configured for pool B with its own valid pool B binding. In `internal/provider/resource_tfe_workspace.go:555-560,1383-1396`, the first request omits the workspace binding and a create refusal prevents the native PATCH. The two-pool acceptance tests create on pool A first, where the inherited binding is already compatible or absent.
+PROPOSAL: State the create prerequisite and give operators a supported creation sequence that preserves the TFE contract. Add a proof for creating on pool B with a pool B binding while the project inherits or selects a pool A binding.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, one-apply move. Design D3. Acceptance Criteria AC-13. Test Plan AC-13. Task T32. `spec/resources/tfe_workspace.md:133-145`.
+EVIDENCE: The R-10 sequence can commit the pool and binding before a later request fails. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/terraform/workspaces.go:169-193,2664-2673` checks pool eligibility again when the go-tfe request repeats the pool, even when the binding check can short-circuit. A policy edit between the two requests can therefore leave the move committed and the apply reporting an error. The provider returns a go-tfe update error directly at `internal/provider/resource_tfe_workspace.go:949-955`, and AC-13 checks only the successful sequence.
+PROPOSAL: Define the diagnostic, state and retry behavior when the native move succeeds and a later write fails. Add a check that forces that failure and verifies the state after refresh and retry.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1 and D3, workspace move. Test Plan AC-12. Tasks T31 and T34. `website/docs/r/identity_binding.html.markdown:78-97`.
+EVIDENCE: The AC-12 row retains the pre-R-10 requirement to find the cross-pool order with `identity_binding_id = ""` on the identity binding page. The current design and page tell the operator to set the destination binding and pool together. The page has no `identity_binding_id = ""` instruction, so the written check fails the revised procedure that T34 calls for.
+PROPOSAL: Replace the old phrase check with a check for setting the destination pool and binding in the same apply and for the inherited-binding caveat. Keep T31's historical evidence as recorded.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, canonical IDs. Design D1, validation rules. Test Plan AC-12. Task T28. The identity binding, pull Secret and run image resource specs and registry pages.
+EVIDENCE: D1 and T28 add a plan-time canonical lowercase UUID requirement. The `agent_pool_id` entries in `spec/resources/stackweaver_identity_binding.md:34` and `spec/resources/stackweaver_pull_secret.md:33` omit it. The credential entries in `spec/resources/stackweaver_pull_secret.md:37` and `spec/resources/stackweaver_run_image.md:37` describe a non-empty ID, and the corresponding registry pages also omit the format requirement. AC-12 can pass by finding the attribute names while users with UUIDs copied in another valid spelling encounter an undocumented plan refusal.
+PROPOSAL: Add the canonical lowercase UUID requirement to each affected schema row and registry argument. Include those statements in the AC-12 proof.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, proof and permissions. Test Plan AC-05 and AC-09. Tasks T22, T29 and T35.
+EVIDENCE: The summary calls T22 pending even though T22 is checked and T35 records a later rerun at `8e69bdb`. It also says queue-depth and JIT access were proven with a scoped key. T29 and `internal/provider/data_source_agent_pool_native_test.go:122-178` describe a mocked queue-depth refusal and a live successful lookup with the normal acceptance credential. The scoped-key acceptance case covers JIT minting.
+PROPOSAL: Bring the summary up to date with the recorded T35 run and its commit. State that the queue-depth refusal is covered by a mock and that the scoped-key acceptance case exercises JIT minting.
