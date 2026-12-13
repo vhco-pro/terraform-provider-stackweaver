@@ -990,7 +990,7 @@ resource "stackweaver_agent_pool_allowed_projects" "b" {
   allowed_project_ids = [stackweaver_project.p.id]
 }
 `, poolB)
-	sync := func(s *terraform.State) (map[string]any, int, error) {
+	requestSync := func(s *terraform.State) (map[string]any, int, error) {
 		inv, err := testAccStateID(s, "stackweaver_ansible_inventory.inv")
 		if err != nil {
 			return nil, 0, err
@@ -1008,7 +1008,7 @@ resource "stackweaver_agent_pool_allowed_projects" "b" {
 				// The project now selects pool B's binding; pool B does not let the project use it.
 				Config: config("new", ""),
 				Check: func(s *terraform.State) error {
-					out, status, err := sync(s)
+					out, status, err := requestSync(s)
 					if err != nil {
 						return err
 					}
@@ -1022,7 +1022,7 @@ resource "stackweaver_agent_pool_allowed_projects" "b" {
 				// Pool B allows the project: the sync is accepted and placed on pool B.
 				Config: config("new", allowB),
 				Check: func(s *terraform.State) error {
-					_, status, err := sync(s)
+					_, status, err := requestSync(s)
 					if err != nil {
 						return err
 					}
