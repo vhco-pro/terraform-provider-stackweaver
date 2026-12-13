@@ -965,7 +965,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T122 the group page and spec, the schedule spec `type` row - R-25 F-01 to F-05 (D7, D9)
       Evidence (pre-acceptance): `1902723`.
 - [x] T123 this document - R-25 F-05: AC-05 states the empty-timezone refusal and the UTC default; D7 and the spec rows agree
-- [ ] T124 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T124 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `1902723` (head `45260fd`): 33 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
