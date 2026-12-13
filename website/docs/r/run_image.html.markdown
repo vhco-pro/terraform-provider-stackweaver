@@ -63,9 +63,14 @@ fallback:
    inventory source that selects an image directly has no provider argument for it in this version:
    change it in the Stackweaver UI, or with `PATCH /api/v2/ansible/job-templates/:id` or
    `PATCH /api/v2/ansible/inventory-sources/:id` and the `run-image-id` attribute.
-3. Check each consumer with the `stackweaver_effective_settings` data source (`object` of
-   `workspace`, `job_template` or `inventory_source`): `settings.run_image_id.value` must be the new
-   image.
+3. Check every selection before deleting the old image:
+   * Projects and organizations: read their selection directly, as `tofu_run_image_id` or
+     `ansible_run_image_id` of the `stackweaver_project` or `stackweaver_organization` resource, or
+     `tofu-run-image-id` or `ansible-run-image-id` from `GET /api/v2/projects/:id` or
+     `GET /api/v2/organizations/:name`. It must not be the old image.
+   * Workspaces, job templates and inventory sources: read the `stackweaver_effective_settings` data
+     source (`object` of `workspace`, `job_template` or `inventory_source`), which covers only these
+     objects. `settings.run_image_id.value` must not be the old image.
 4. Remove the old image's block, and apply.
 
 A change of `kind` or `organization` cannot keep the selections: a consumer selects only an image of

@@ -93,9 +93,14 @@ To move consumers to a new binding on the same pool without the fallback:
 1. Add the new binding in its own resource block, with its own name, and apply.
 2. Point each consumer that selects the old binding at the new one: the provider arguments above, and
    the UI or API for job templates, inventory sources and inventories.
-3. Check each consumer with the `stackweaver_effective_settings` data source (`object` of
-   `workspace`, `job_template`, `inventory_source` or `inventory`): `settings.identity_binding_id.value`
-   must be the new binding.
+3. Check every selection before deleting the old binding:
+   * Projects and organizations: read their selection directly, as `identity_binding_id` of the
+     `stackweaver_project` or `stackweaver_organization` resource, or `identity-binding-id` from
+     `GET /api/v2/projects/:id` or `GET /api/v2/organizations/:name`. It must not be the old binding.
+   * Workspaces, job templates, inventory sources and inventories: read the
+     `stackweaver_effective_settings` data source (`object` of `workspace`, `job_template`,
+     `inventory_source` or `inventory`), which covers only these objects.
+     `settings.identity_binding_id.value` must not be the old binding.
 4. Remove the old binding's block, and apply.
 
 ### Moving a workspace to another pool
@@ -113,9 +118,9 @@ Do not move the shared binding first. A project or organization binding applies 
 job template, inventory source and inventory that inherits it, and Stackweaver accepts a change there
 without checking their pools. If it points at the new pool's binding, the consumers still on the old
 pool get runs refused; if it is cleared, they fall back to the next level or to none. Before changing
-or clearing a shared binding, read `stackweaver_effective_settings` for every consumer under that
-project or organization, and move each one whose `settings.identity_binding_id.level` is `project` or
-`organization` first.
+or clearing a shared binding, read `stackweaver_effective_settings` for every workspace, job template,
+inventory source and inventory under that project or organization, and move each one whose
+`settings.identity_binding_id.level` is `project` or `organization` first.
 
 ## Import
 

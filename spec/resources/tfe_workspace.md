@@ -123,11 +123,15 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   error. An identity binding must be one the workspace's agent pool offers, or the API refuses it.
 - **JSON:API type:** `workspaces`. No sensitive/write-only fields on this resource. `resource_count`
   reads back `0`; `operations` reads back `true`.
-- **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`, and
-  the API refuses a non-empty `agent-pool-id` with a mode other than `agent` with 422 "agent-pool-id
-  needs execution-mode agent". The provider refuses that configuration earlier: a configuration with
-  `execution_mode` other than `agent` and an `agent_pool_id` fails at plan with "execution_mode must
-  be set to 'agent' to assign agent_pool_id" (`validateAgentExecution`). A workspace moved from
+- **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`. The
+  API checks a non-empty `agent-pool-id` against the resulting mode, the stored one when the request
+  omits `execution-mode` (`applyPoolAssignment`, `workspaces.go:124-132` at `70610744d`), and refuses
+  it for a mode other than `agent` with 422 "agent-pool-id needs execution-mode agent". The provider
+  checks only a configured `execution_mode` (`validateAgentExecution`): a configuration that sets
+  `execution_mode` other than `agent` together with an `agent_pool_id` fails at plan with
+  "execution_mode must be set to 'agent' to assign agent_pool_id". A configuration that leaves
+  `execution_mode` out and sets only `agent_pool_id` reaches the API, which moves an existing agent
+  workspace's pool and refuses a pool for a remote one. A workspace moved from
   `agent` to `remote` without a pool reaches the API and reads back no pool. The resource's requests
   are unchanged; `internal/provider/resource_tfe_workspace_pool_test.go` guards both cases.
 - **Pool and identity binding together:** the API checks the binding a workspace resolves (its own,
@@ -178,8 +182,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
    its `oauth_token_id`. Supplying both `oauth_token_id` and `github_app_installation_id` fails at plan
    (ConflictsWith); supplying neither fails (AtLeastOneOf).
 4. Execution: `execution_mode = "agent"` requires `agent_pool_id` (plan-time
-   `validateAgentExecution` error otherwise), and setting `agent_pool_id` without
-   `execution_mode = "agent"` also fails at plan. When set, the create/update request marks
+   `validateAgentExecution` error otherwise), and setting `agent_pool_id` with a configured
+   `execution_mode` other than `agent` also fails at plan; with `execution_mode` left out, the API
+   decides against the stored mode. When set, the create/update request marks
    `setting-overwrites` true so the workspace stops deferring to project/org defaults.
 5. `tag_names = ["env:dev","team-a"]` round-trips as a set; adding/removing an entry and re-`apply`
    applies exactly that delta via `AddTags`/`RemoveTags`; an invalid tag (uppercase / bad chars) fails
@@ -194,7 +199,8 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 9. Against the agent pool policy rules, a workspace moved from `execution_mode = "agent"` to
    `"remote"` reads back an empty `agent_pool_id` and the next plan is empty; a `remote` workspace
    with an `agent_pool_id` fails at plan with "execution_mode must be set to 'agent' to assign
-   agent_pool_id".
+   agent_pool_id"; with `execution_mode` left out, a pool-only update moves an agent workspace's pool
+   and is refused for a remote workspace with "agent-pool-id needs execution-mode agent".
 
 ## Runtime criterion
 

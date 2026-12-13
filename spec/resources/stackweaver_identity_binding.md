@@ -74,8 +74,11 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   selection has no provider argument in this version and changes through the UI or
   `PATCH /api/v2/ansible/job-templates/:id`, `/ansible/inventory-sources/:id` or
   `/ansible/inventories/:id` with `identity-binding-id` (`handlers/ansible/playbooks.go:336-337`,
-  `inventory_sources.go:165-166`, `job_types.go:425`), checked with `stackweaver_effective_settings`
-  before the old binding is deleted (all at `70610744d`).
+  `inventory_sources.go:165-166`, `job_types.go:425`). Before the old binding is deleted, project and
+  organization selections are read directly (the resources' `identity_binding_id`, or
+  `identity-binding-id` from `GET /api/v2/projects/:id` and `GET /api/v2/organizations/:name`), and
+  workspaces, job templates, inventory sources and inventories with `stackweaver_effective_settings`,
+  which covers only those four kinds (`routes/routes.go:552-555`; all at `70610744d`).
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

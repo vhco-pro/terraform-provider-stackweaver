@@ -69,7 +69,9 @@ Create, Read, Update, Delete), a framework resource in
    attributes round-trip and a re-`plan` shows no drift.
 2. Changing `registry` applies in place; `ImportStateVerify` with the Secret id passes.
 3. A `reference = true` Secret without a credential applies.
-4. `destroy` removes the Secret.
+4. `destroy` removes the Stackweaver pull Secret record: `GET /pull-secrets/:id` answers 404. A
+   Kubernetes Secret the launcher created is not managed by the provider and stays in the cluster for
+   the operator to remove (see Delete above).
 
 ## Runtime criterion
 
