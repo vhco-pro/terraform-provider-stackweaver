@@ -735,6 +735,8 @@ cannot pass without exercising its criteria (`missingFixtureAction`, `TestRunner
       Evidence: before `b20dc12` the saved `cpu_limit` was the refused `1m`; after it the test passes with the other agent pool tests.
 - [x] T67 `website/docs/r/identity_binding.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, this document - R-18 F-01 and F-02: the identity binding docs narrowed to the deletion cascade, the record-and-verify replacement and the one-request workspace move; the cross-pool procedure for Ansible consumers and inherited VCS inventory syncs is a stated limit linked to michielvha/stackweaver#1328 (Scope, D1, AC-12)
       Evidence: `0631451` and this revision. `TestAccStackweaverIdentityBinding_parentMoveVCSInventory` stays: it proves the docs' remaining statement that newly queued work uses the new binding's pool. `TestAccStackweaverIdentityBinding_replaceInheritedOnInventory` stays: it proves that an inherited selection follows its parent, which the replacement procedure still states.
+- [x] T68 full acceptance run after the R-18 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `26feff1` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 45 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables and is not a runner test). The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
