@@ -1088,6 +1088,7 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-10: An existing `stackweaver_ansible_host` whose `inventory_id` is unknown at plan, or changes only in spelling, is replaced (losing its group memberships) even when the id resolves to the same inventory; pre-existing behaviour outside the attributes this feature adds, the same rule R-25 to R-27 applied to groups and schedules; tracked in [vhco-pro/terraform-provider-stackweaver#69](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/69). From: R-27 F-01, deferred at acceptance. Verdict: pending.
 - D-11: An existing schedule whose `type` is unknown at plan is replaced (Stackweaver creates the replacement enabled) even when it resolves to its current type; a late-value edge case on the existing schedule resource; tracked in [vhco-pro/terraform-provider-stackweaver#70](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/70). From: R-28 F-03, deferred at acceptance. Verdict: pending.
 - D-12: The host and group docs describe `source_id` as the dynamic source that owns the object, but the pinned API omits source ownership from both responses and the provider always reads it as null, imported source-owned objects included; pre-existing documentation; tracked in [vhco-pro/terraform-provider-stackweaver#71](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/71). From: R-29 F-04, deferred at acceptance. Verdict: pending.
+- D-13: An acceptance proof of the busy retry against a real coded 409, holding the inventory's sync lock as Stackweaver's own hand-write test does, then releasing it and checking the same apply stores the edit; it needs a lock-holding hook the provider's acceptance harness does not have. From: R-30 F-03, deferred at acceptance. Verdict: pending.
 
 The owner bounded this feature's spec reviews on 2026-12-13, in their words: "bound G1 as suggested"
 (relayed by the orchestrating session). After the R-27 fixes, one more scoped spec review runs. Its
@@ -1129,6 +1130,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-13 | R-27 | spec | `5a78af9` | gpt-6.2-sol | procedural | scoped re-review of the R-26 revision: 3 blocking; revising |
 | 2026-12-13 | R-28 | spec | `0febc3f` | gpt-6.2-sol | procedural | bounded final scoped review: 3 blocking; F-01 and F-02 are regressions this feature introduces and are fixed, F-03 is a late-value edge case on the existing schedule resource, deferred under the owner's bound |
 | 2026-12-13 | R-29 | spec | `59b8de3` | gpt-6.2-sol | procedural | confirming review after the bounded round: 4 blocking, 2 should-fix; F-01 to F-03, F-05, F-06 fixed as regressions or data-loss paths of this feature, F-04 deferred under the bound |
+| 2026-12-14 | R-30 | spec | `5d31ef6` | gpt-6.2-sol | procedural | scoped review: 2 blocking (data-loss paths of this feature, fixed), 1 should-fix deferred |
 
 ### R-1
 
@@ -2349,3 +2351,26 @@ SEVERITY: should-fix
 WHERE: Design D1, AC-01 Test Plan row
 EVIDENCE: AC-01 requires equivalent UUID spellings to apply and converge for both job templates and inventory sources. The job-template test applies uppercase IDs, but the inventory-source test uses only canonical IDs. `TestKeepIDSpelling` can still pass if inventory-source state mapping stops calling the helper (`internal/provider/resource_stackweaver_ansible_job_template_test.go:158-164`; `resource_stackweaver_ansible_inventory_source_test.go:95-122`; `resource_stackweaver_ansible_inventory_source.go:107-109`).
 PROPOSAL: Apply uppercase run-image and binding UUIDs in the inventory-source acceptance test, assert both spellings in state, and require an empty plan after refresh.
+
+### R-30
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule spec Wire contract, schedule registry page Replacing a schedule
+EVIDENCE: D7 turns an out-of-band target deletion into a replacement even when the configuration still contains the deleted target's UUID. At `869d969`, refresh kept the target from state. At the reviewed commit, refresh clears it and the known UUID plans replacement (`internal/provider/resource_stackweaver_ansible_schedule.go:395-420,1096-1106`). Stackweaver deliberately preserves the schedule when it clears the target, then refuses a create naming that missing target (`70610744d:core/models/fk_delete_rules.go:179-187`, `core/services/ansible/scheduler.go:811-852,905-915,986-1001`). An unchanged apply using a target UUID supplied by a variable can therefore destroy the schedule and its run history before the guaranteed create failure. The current proofs cover an explicitly changed target and a target recreated by Terraform, leaving the unchanged, stale UUID path uncovered.
+PROPOSAL: When refresh finds a cleared target and configuration supplies a known replacement ID, check that the target exists before allowing replacement. Test an unchanged configuration with an out-of-band target deletion and verify that the failed plan preserves the original schedule and its run record.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05 and AC-06 Test Plan rows, T144 and T147, README schedule upgrade guidance, schedule spec Wire contract, schedule registry page Import and Replacing a schedule
+EVIDENCE: D5 protects legacy values from a whole-config PATCH, but a change to `start_date_time` can replace the same schedule without entering Update. Refresh warns and omits the unrepresentable values from state, Create builds config from the four typed arguments, and Delete removes the only stored copy of the omitted values (`internal/provider/resource_stackweaver_ansible_schedule.go:673-681,871-891,944-949,985-997,1030-1049,1092-1095`). The import guidance says other edits apply, and the proof covers an in-place cron edit. An operator can therefore import a schedule with legacy config and lose that config by changing its date window without touching any launch argument.
+PROPOSAL: Apply the legacy-config check before planning a replacement, with the same guidance to correct or preserve the stored values first. Add a replacement test that leaves the original schedule and its config intact.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Background, Design D8, AC-08 Test Plan row
+EVIDENCE: The AC-08 proof calls the real busy response nondeterministic and exercises retry success against a fake that returns 409 immediately (`internal/stackweaver/client_test.go:65-101`). The pinned API already produces a deterministic coded 409 by holding the inventory's sync lock and setting a short write bound. Its integration test also checks that the refused write saved nothing (`70610744d:backend/internal/api/v2/handlers/ansible/hand_write_answers_test.go:56-89`). The provider proof can pass without an apply ever receiving an actual busy response and completing the write on retry.
+PROPOSAL: Use the existing held-lock technique in one isolated acceptance case. Release the lock after observing the coded 409 and verify that the same apply succeeds and the API stores the requested edit.
