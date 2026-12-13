@@ -60,7 +60,12 @@ with this resource in static or dynamic inventories.
 The following arguments are supported:
 
 * `inventory_id` - (Required) ID of the owning inventory. Changing this forces a
-  new group to be created.
+  new group to be created. Stackweaver creates it only in an inventory that accepts
+  manual groups (static or dynamic, not VCS or constructed), and only under a
+  parent of that inventory. The plan checks neither, and in Terraform's default
+  order a refused move has already deleted the old group, with its host
+  memberships and its children's parent links. Before you move a group, check the
+  destination inventory's `type` and that any `parent_id` is one of its groups.
 * `name` - (Required) Name of the group, unique within the inventory.
 * `description` - (Optional) Human-readable description of the group.
 * `variables` - (Optional) Map of group-specific variables. May carry secret
@@ -71,7 +76,8 @@ The following arguments are supported:
   value is only known then, because Stackweaver cannot detach a group from its
   parent in place, and the group stays under its parent. `""` names no group and
   fails on every create and update. Changing `inventory_id` replaces the group,
-  so leaving `parent_id` out then creates a top-level group in the new inventory.
+  so leaving `parent_id` out then creates a top-level group in the new inventory
+  (see `inventory_id` for the inventories that accept it).
   To make a group top-level in the same inventory:
 
   1. Remove the group's resource block, and apply. Stackweaver deletes the group:

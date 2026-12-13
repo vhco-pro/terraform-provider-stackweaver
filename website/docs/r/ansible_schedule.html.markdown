@@ -108,13 +108,15 @@ configuration removes it from the schedule, so the job uses the template's value
 
 ### Replacing a schedule
 
-Changing `type` or the target replaces the schedule. The plan checks what the configuration says:
-that exactly one target is set, that it matches `type`, that it is a UUID (a mistyped id fails with
+Changing `type`, or the target that `type` names, replaces the schedule; another target argument
+never does, even one whose value is only known during apply, which the provider checks once known.
+The plan checks what the configuration says: that `type` is one of the five types, that exactly one
+target is set, that it matches `type`, that it is a UUID (a mistyped id fails with
 Stackweaver's sentence, such as `Invalid inventory-id`), and the launch argument rules. When the new
 configuration breaks one of these rules and its values are known at plan, the plan fails and the
 schedule stays.
 
-The plan checks a target's syntax only. Three cases pass the plan and are refused only when the
+The plan checks a target's syntax only. Four cases pass the plan and are refused only when the
 provider creates the new schedule:
 
 * A value that resolves during apply, such as a `type` taken from a resource created in the same run.
@@ -123,6 +125,8 @@ provider creates the new schedule:
   names no job template.
 * An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
   VCS inventory with a connection, a repository and a path that has synced once.
+* An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: Stackweaver alone
+  validates them, on create, for example with `invalid cron expression`.
 
 In Terraform's default order the old schedule is destroyed before that create, so the apply fails
 with the old schedule already gone. With `create_before_destroy`, the failed apply leaves the old
@@ -132,7 +136,7 @@ schedule was created. Check the next plan for that deletion before you apply it.
 
 To keep the schedule, avoid these cases before you plan the replacement: apply the resources the
 values come from first (for example with `-target`), so they are known at plan; check that the new
-target exists in your organization; and read the new inventory of an `inventory_sync` schedule (its
+target exists in your organization; check the cron expression, timezone and date window; and read the new inventory of an `inventory_sync` schedule (its
 type, its VCS connection and its last sync).
 
 ## Attributes Reference
