@@ -496,8 +496,12 @@ func TestNameLengthCountsCodePoints(t *testing.T) {
 	if check(sched, "") || check(group, "") {
 		t.Error(`an empty schedule or group name accepted`)
 	}
-	if !check(group, strings.Repeat("é", 300)) {
-		t.Error("a long group name refused; the API sets no maximum")
+	// The group name column is varchar(255), counted in characters (R-24 F-01).
+	if !check(group, strings.Repeat("é", 255)) {
+		t.Error("group name of 255 code points refused")
+	}
+	if check(group, strings.Repeat("é", 256)) {
+		t.Error("group name of 256 code points accepted; the column holds 255")
 	}
 }
 
@@ -520,4 +524,66 @@ func TestNameRefusedAtApply(t *testing.T) {
 		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "name must not be empty")
 		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "name must not be empty")
 	})
+}
+
+// TestGroupApplyRefusalsR24 pins R-24 F-01 and F-06: a group name over 255 code points that resolves at
+// apply is refused before any request, and a parent_id resolving to "" is refused on every update,
+// including on a top-level group whose other attributes change.
+func TestGroupApplyRefusalsR24(t *testing.T) {
+	s := types.StringValue
+	r := NewAnsibleGroupResource()
+	api := configuredRefusalResource(t, r)
+	long, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s(strings.Repeat("é", 256))})
+	assertRefusedBeforeWrite(t, "create with an overlength name", r, api, long, nil, "1 to 255 characters")
+	_, top := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("web"), "description": s("old")})
+	plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("web"), "description": s("new"), "parent_id": s("")})
+	assertRefusedBeforeWrite(t, "update of a top-level group with a late empty parent", r, api, plan, &top, "parent_id must name a group")
+}
+
+// TestGroupInventorySpelling pins R-24 F-02: two spellings of one inventory UUID are the same
+// inventory, so a case-only edit neither replaces the group nor lifts the parent removal refusal, and
+// the state after an update keeps the configured spelling.
+func TestGroupInventorySpelling(t *testing.T) {
+	lower, upper := types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000001"), types.StringValue("5C1E0A3E-7D42-4B8F-9A10-000000000001")
+	other := types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002")
+	if groupReplaced(lower, upper) {
+		t.Error("a case-only inventory_id edit counts as a move")
+	}
+	if !groupReplaced(lower, other) || !groupReplaced(lower, types.StringUnknown()) {
+		t.Error("another or an unknown inventory does not count as a move")
+	}
+	plan := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: upper, Name: types.StringValue("web"),
+		Description: types.StringValue(""), Variables: types.MapNull(types.StringType), ParentID: types.StringNull(),
+		SourceID: types.StringNull(), CreatedAt: types.StringValue("c"), UpdatedAt: types.StringUnknown()}
+	response := plan
+	response.InventoryID = lower
+	if got := groupStateAfterUpdate(plan, response); !got.InventoryID.Equal(upper) {
+		t.Errorf("state inventory_id = %v, want the configured %v", got.InventoryID, upper)
+	}
+}
+
+// TestScheduleTimezoneNotEmpty pins R-24 F-03: an explicit timezone = "" fails at plan and, when it
+// resolves only at apply, before any request on create and update; Stackweaver's update would store ""
+// and its create refuses it. Leaving timezone out keeps the UTC default.
+func TestScheduleTimezoneNotEmpty(t *testing.T) {
+	tz, ok := scheduleSchema(1).Attributes["timezone"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("timezone is missing")
+	}
+	refused := false
+	for _, val := range tz.Validators {
+		resp := &validator.StringResponse{}
+		val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("timezone"), ConfigValue: types.StringValue("")}, resp)
+		refused = refused || resp.Diagnostics.HasError()
+	}
+	if !refused {
+		t.Error(`timezone "" accepted at plan`)
+	}
+	s := types.StringValue
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	plan, state := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("inventory_source"),
+		"inventory_source_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *"), "timezone": s("")})
+	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "timezone must not be empty")
+	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "timezone must not be empty")
 }

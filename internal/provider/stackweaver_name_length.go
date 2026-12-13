@@ -22,8 +22,15 @@ type nameLength struct {
 // scheduleNameLength is the schedule create binding's min=1,max=255 (CreateScheduleRequest).
 var scheduleNameLength = nameLength{max: 255, message: "name must be 1 to 255 characters (Unicode code points): Stackweaver refuses another length when it creates a schedule, so a replacement with it would fail after the old schedule was removed."}
 
-// groupNameLength is the group create binding's required (CreateGroupRequest), which refuses "".
-var groupNameLength = nameLength{message: "name must not be empty: Stackweaver requires a group name when it creates a group, so a replacement with an empty name would fail after the old group was removed."}
+// groupNameLength is the group create binding's required (CreateGroupRequest), which refuses "", and
+// the name column's varchar(255) (AnsibleInventoryGroup in core/models/ansible_inventory.go), which
+// PostgreSQL counts in characters (R-23 F-01, R-24 F-01).
+var groupNameLength = nameLength{max: 255, message: "name must not be empty and must be 1 to 255 characters (Unicode code points): Stackweaver requires a group name and stores at most 255 characters, so a replacement with another length would fail after the old group was removed."}
+
+// timezoneNotEmpty refuses an explicit timezone = "": Stackweaver's create requires a timezone, while
+// its update stores "" (time.LoadLocation reads it as UTC), so a later replacement with "" would fail
+// after the old schedule was removed. Leaving timezone out keeps the UTC default (R-24 F-03).
+var timezoneNotEmpty = nameLength{message: "timezone must not be empty: leave timezone out for UTC, or set an IANA timezone such as Europe/Brussels. Stackweaver refuses an empty timezone when it creates a schedule."}
 
 // errorFor returns the refusal for a known name outside the limits, or "" for a valid, null or
 // unknown one, which is judged once known.

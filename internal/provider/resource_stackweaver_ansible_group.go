@@ -111,8 +111,16 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 			"inventory_id": schema.StringAttribute{
 				Description: "ID of the owning inventory. Changing this forces a new group.",
 				Required:    true,
+				// Two spellings of one inventory UUID are the same inventory: only another inventory
+				// replaces the group (R-24 F-02).
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = groupReplaced(req.StateValue, req.PlanValue)
+						},
+						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
+						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
+					),
 				},
 			},
 			"name": schema.StringAttribute{
@@ -214,6 +222,9 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The API answers canonical ids; a configured spelling of the same UUID stays (R-24 F-02).
+	model.InventoryID = keepIDSpelling(plan.InventoryID, model.InventoryID)
+	model.ParentID = keepIDSpelling(plan.ParentID, model.ParentID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -249,6 +260,8 @@ func (r *resourceStackweaverAnsibleGroup) Read(ctx context.Context, req resource
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	model.InventoryID = keepIDSpelling(state.InventoryID, model.InventoryID)
+	model.ParentID = keepIDSpelling(state.ParentID, model.ParentID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -268,6 +281,11 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	var priorParent types.String
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &priorParent)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// "" names no group on every update, a top-level group's included (R-24 F-06).
+	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 		return
 	}
 	if msg := groupParentRemovalError(priorParent, plan.ParentID); msg != "" {
@@ -323,10 +341,10 @@ func groupParentRemovalError(state, plan types.String) string {
 }
 
 // groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a changed or
-// unknown inventory. The null-parent refusal is for in-place updates only, because a create takes an
+// unknown inventory; two spellings of one UUID are one inventory (R-24 F-02). The null-parent refusal is for in-place updates only, because a create takes an
 // omitted parent and makes a top-level group (R-20 F-02).
 func groupReplaced(state, plan types.String) bool {
-	return plan.IsUnknown() || !plan.Equal(state)
+	return plan.IsUnknown() || !keepIDSpelling(state, plan).Equal(state)
 }
 
 // groupParentDetachMessage says why a group cannot lose its parent in place and what to do instead.
@@ -404,7 +422,8 @@ func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsible
 // planned-unknown attribute from the response, as hostStateAfterUpdate does.
 func groupStateAfterUpdate(plan, response modelStackweaverAnsibleGroup) modelStackweaverAnsibleGroup {
 	m := plan
-	m.ID, m.InventoryID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.InventoryID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	m.ID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	m.InventoryID = keepIDSpelling(plan.InventoryID, response.InventoryID)
 	if plan.Name.IsUnknown() {
 		m.Name = response.Name
 	}

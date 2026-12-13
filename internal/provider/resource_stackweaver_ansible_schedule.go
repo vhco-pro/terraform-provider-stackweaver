@@ -364,6 +364,9 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	if msg := scheduleNameLength.errorFor(plan.Name); msg != "" {
 		diags.AddAttributeError(path.Root("name"), "Invalid name", msg)
 	}
+	if msg := timezoneNotEmpty.errorFor(plan.Timezone); msg != "" {
+		diags.AddAttributeError(path.Root("timezone"), "Invalid timezone", msg)
+	}
 	if msg := scheduleLaunchValuesConfigError(plan.Type, plan.launchValues().any()); msg != "" {
 		diags.AddError("Invalid launch values", msg)
 	}
@@ -515,10 +518,11 @@ func scheduleSchema(version int64) schema.Schema {
 				Required:    true,
 			},
 			"timezone": schema.StringAttribute{
-				Description: "IANA timezone for the cron expression (e.g. America/New_York). Defaults to UTC.",
+				Description: "IANA timezone for the cron expression (e.g. America/New_York). Defaults to UTC when left out. An explicit empty value fails at plan, or at apply before any request when it is only known then.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("UTC"),
+				Validators:  []validator.String{timezoneNotEmpty},
 			},
 			"start_date_time": schema.StringAttribute{
 				Description:   "RFC3339 instant after which the schedule becomes active. Changing this forces a new schedule (not updatable in place).",

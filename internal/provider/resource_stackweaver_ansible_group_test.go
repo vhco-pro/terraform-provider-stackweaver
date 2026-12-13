@@ -864,15 +864,26 @@ resource "stackweaver_ansible_host" "h" {
   inventory_id = stackweaver_ansible_inventory.a.id
   name         = "web1"
 }
+
+resource "stackweaver_ansible_group" "b_parent" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "b-parent"
+}
 `, org, testAccName("grp-links-a"), testAccName("grp-links-b"))
-	group := func(inventory, name string) string {
+	groupUnder := func(inventory, name, parent string) string {
+		line := ""
+		if parent != "" {
+			line = "\n  parent_id    = " + parent
+		}
 		return base + fmt.Sprintf(`
 resource "stackweaver_ansible_group" "g" {
   inventory_id = %s
-  name         = %q
+  name         = %q%s
 }
-`, inventory, name)
+`, inventory, name, line)
 	}
+	group := func(inventory, name string) string { return groupUnder(inventory, name, "") }
+
 	var oldID, hostID, childID string
 	relData := func(kind, id, name string) (any, int) {
 		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/"+kind+"/"+id, nil, token)
@@ -891,6 +902,19 @@ resource "stackweaver_ansible_group" "g" {
 		g, _ := relData("hosts", hostID, "groups")
 		out, _ := g.([]any)
 		return out
+	}
+	linksIntact := func(when string) func() {
+		return func() {
+			if _, status := relData("groups", oldID, "parent"); status != http.StatusOK {
+				t.Fatalf("%s: the original group answers %d; want 200", when, status)
+			}
+			if len(hostGroups()) != 1 {
+				t.Fatalf("%s: the host's groups = %v; want the original group", when, hostGroups())
+			}
+			if p, _ := relData("groups", childID, "parent"); p == nil {
+				t.Fatalf("%s: the child lost its parent", when)
+			}
+		}
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -922,19 +946,28 @@ resource "stackweaver_ansible_group" "g" {
 				ExpectError: regexp.MustCompile(`name\s+must\s+not\s+be\s+empty`),
 			},
 			{
-				PreConfig: func() {
-					if _, status := relData("groups", oldID, "parent"); status != http.StatusOK {
-						t.Fatalf("the original group answers %d after the refused move; want 200", status)
+				// A name over 255 code points fails at plan: nothing is destroyed (R-24 F-01).
+				PreConfig:   linksIntact("after the empty-name move"),
+				Config:      group("stackweaver_ansible_inventory.b.id", strings.Repeat("é", 256)),
+				ExpectError: regexp.MustCompile(`1\s+to\s+255\s+characters`),
+			},
+			{
+				// Another spelling of the same inventory id is not a move (R-24 F-02).
+				PreConfig: linksIntact("after the overlength move"),
+				Config:    group("upper(stackweaver_ansible_inventory.a.id)", "web"),
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != oldID {
+						return fmt.Errorf("group id %s after a case-only inventory_id edit, want %s kept", got, oldID)
 					}
-					if len(hostGroups()) != 1 {
-						t.Fatalf("the host's groups = %v after the refused move; want the original group", hostGroups())
-					}
-					if p, _ := relData("groups", childID, "parent"); p == nil {
-						t.Fatal("the child lost its parent after the refused move")
-					}
+					return nil
 				},
-				// A successful move to another static inventory (R-23 F-04).
-				Config: group("stackweaver_ansible_inventory.b.id", "web"),
+			},
+			{Config: group("upper(stackweaver_ansible_inventory.a.id)", "web"), PlanOnly: true},
+			{
+				PreConfig: linksIntact("after the case-only inventory_id edit"),
+				// A successful move to another static inventory (R-23 F-04), under a destination
+				// parent spelled in uppercase (R-24 F-02).
+				Config: groupUnder("stackweaver_ansible_inventory.b.id", "web", "upper(stackweaver_ansible_group.b_parent.id)"),
 				Check: func(s *terraform.State) error {
 					if _, status, _ := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, token); status != http.StatusNotFound {
 						return fmt.Errorf("the source group answers %d after the move; want 404", status)
@@ -955,6 +988,7 @@ resource "stackweaver_ansible_group" "g" {
 					return nil
 				},
 			},
+			{Config: groupUnder("stackweaver_ansible_inventory.b.id", "web", "upper(stackweaver_ansible_group.b_parent.id)"), PlanOnly: true},
 		},
 	})
 }
