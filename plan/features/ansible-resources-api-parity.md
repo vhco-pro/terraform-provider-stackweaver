@@ -590,6 +590,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-10 | spec | `5164323` | gpt-6.2-sol | procedural | scoped re-review of the R-9 revision: 6 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-11 | spec | `1c0cba3` | gpt-6.2-sol | procedural | scoped re-review of the R-10 revision: 6 blocking, 2 should-fix; four on the `enabled` argument, put to the owner |
 | 2026-12-13 | R-12 | spec | `3a6ef15` | gpt-6.2-sol | procedural | scoped re-review after `enabled` moved to a follow-up: 4 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-13 | spec | `5c53295` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 4 should-fix; revising |
 
 ### R-1
 
@@ -1195,3 +1196,47 @@ SEVERITY: should-fix
 WHERE: Design D7, AC-10, Test Plan AC-10, Task T16, schedule resource spec and spec index
 EVIDENCE: The schedule resource spec tells users to set a required `organization_id` and includes it in its first acceptance example, although the resource reads `organization` from provider configuration and exposes no `organization_id` argument. The spec also marks `timezone` required even though the provider defaults it to `UTC` (`spec/resources/stackweaver_ansible_schedule.md:34-47,99-106`, `internal/provider/resource_stackweaver_ansible_schedule.go:282-336,518-530`). The index still lists four schedule target types (`spec/README.md:216`). AC-10's attribute-presence checks can pass while the per-resource example fails Terraform validation.
 PROPOSAL: Correct the schedule schema table, acceptance example and index. Check the resource spec's example and required arguments against the actual provider schema.
+
+### R-13
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D2, AC-02, Test Plan AC-02, Tasks T4, T5 and T46, inventory source resource spec and registry page
+EVIDENCE: AC-02 requires every out-of-range `sync_timeout` to fail at plan. The provider uses `int64validator.Between`, which skips unknown values, and its create and update guards check only the image and binding selections (`internal/provider/resource_stackweaver_ansible_inventory_source.go:243-248,320-325,409-445`). If an upstream value first resolves to 86401 during apply, the provider sends it and Stackweaver rejects the request. The API's refusal is `sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)`, which the generic plan validator does not preserve (`70610744d:core/settings/timeout.go:23-30`). The proof exercises the bounds only with known values.
+PROPOSAL: Require the API's refusal sentence at plan for known values and at apply before a write for late values. Exercise both paths, including a late invalid value on update.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, Design D1 to D3 and Compatibility and rollback, README upgrade guidance, Test Plan AC-10
+EVIDENCE: The owner summary identifies settings the pilot already configures outside Terraform, but the upgrade instructions cover only schedules. On the first plan after upgrading, an existing inventory source with a custom API timeout and no `sync_timeout` in HCL can plan a reset to 0. Existing run-image and binding selections can likewise plan clears when the refreshed API IDs are present and the new arguments are absent. Those are the intended removal semantics in D1 to D3, and they also apply when the arguments were unavailable in the previous provider.
+PROPOSAL: Tell upgrading users to add any existing image, binding and timeout selections they want to keep before their first apply. Verify the upgrade guidance against a previously managed resource with settings configured through the API.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5, AC-05, Test Plan AC-05
+EVIDENCE: The acceptance test changes all four launch values and then removes all four together (`internal/provider/resource_stackweaver_ansible_schedule_test.go:163-209`). The update unit test changes or removes a solitary `extra_vars` map (`internal/provider/resource_stackweaver_ansible_schedule_launch_test.go:135-170`). Both can pass if an update retains a removed `limit` while any other override remains. The scheduled job would then keep using a stale host restriction.
+PROPOSAL: Add a partial-removal step that removes `limit` while keeping another override. Require the API response to omit `limit` and retain the other value.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D8, AC-08, Test Plan AC-08, Tasks T2 and T3
+EVIDENCE: `TestClientStopsRetryingWhenContextEnds` replaces the production wait with a fake that cancels the context and immediately returns `context.Canceled` (`internal/stackweaver/client_test.go:137-153`). It verifies that the retry loop propagates an error from its wait function. It still passes if the production `sleepContext` ignores cancellation and waits out the entire backoff (`internal/stackweaver/client.go:102-112`).
+PROPOSAL: Exercise the production wait with a cancelled context and a long backoff. Require a prompt cancellation result and no further request.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background, Design D7, AC-10, Test Plan AC-10, schedule resource spec Wire contract
+EVIDENCE: Context says schedule reads return both `inventory-id` and the `inventory` relationship. The per-resource wire contract lists `inventory-id` but omits `inventory` from its response relationships (`spec/resources/stackweaver_ansible_schedule.md:74-80`). The pinned API emits `relationships.inventory` with type `ansible-inventories` when the target exists (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:340-342,372-375`). The AC-10 checks can pass with the incomplete wire contract.
+PROPOSAL: Record the `inventory` relationship and its JSON:API type in the resource spec. Keep the provider's refresh mapping tied to the `inventory-id` attribute as D7 specifies.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `covers`, Test Plan AC-01, AC-03, AC-05, AC-07, AC-09 and AC-10, Tasks T46 and T48
+EVIDENCE: The pinned convention requires `covers` to list paths whose changes can affect the feature. The list omits `internal/provider/stackweaver_apply_refusals_test.go`, which T46 and five proof rows rely on, and `spec/README.md`, which T48 and AC-10's proof require. Changes to either can invalidate the feature's proof without matching a covered path.
+PROPOSAL: Add both paths to `covers`.
