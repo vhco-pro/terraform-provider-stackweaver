@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -22,22 +24,29 @@ import (
 // stored schedule and flips status on the enable and disable actions, unless refuse names an action
 // and the sentence it answers with.
 type scheduleEnabledAPI struct {
-	mu       sync.Mutex
-	status   string
-	refuse   map[string]string // action -> 400 sentence
-	requests []string
+	mu          sync.Mutex
+	status      string
+	description string
+	refuse      map[string]string // action -> 400 sentence
+	requests    []string
 }
 
 func (a *scheduleEnabledAPI) doc() string {
 	return fmt.Sprintf(`{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
-	  "timezone":"UTC","status":%q,"config":{}},
+	  "timezone":"UTC","status":%q,"description":%q,"config":{}},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
-	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.status)
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.status, a.description)
 }
 
 func (a *scheduleEnabledAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
+	body, _ := io.ReadAll(r.Body)
+	var in struct {
+		Data struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &in)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests = append(a.requests, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/api/v2"))
@@ -54,7 +63,19 @@ func (a *scheduleEnabledAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.status = map[string]string{"enable": "enabled", "disable": "disabled"}[action]
-	case r.Method == http.MethodPatch, r.Method == http.MethodGet:
+	case r.Method == http.MethodDelete:
+		if sentence, ok := a.refuse["delete"]; ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintf(w, `{"errors":[{"status":"500","title":"Internal Server Error","detail":%q}]}`, sentence)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case r.Method == http.MethodPatch:
+		if d, ok := in.Data.Attributes["description"].(string); ok {
+			a.description = d
+		}
+	case r.Method == http.MethodGet:
 	default:
 		http.NotFound(w, r)
 		return
@@ -168,37 +189,101 @@ func TestScheduleCreateDisabled(t *testing.T) {
 	}
 }
 
-// TestScheduleCreateDisableRefusedWarns: when the disable after a create fails, the create returns a
-// warning naming the API's reason, not an error that would taint the schedule; state keeps the
-// configured enabled, and status reads the API's enabled, so the next refresh and plan disable it.
-func TestScheduleCreateDisableRefusedWarns(t *testing.T) {
+// TestScheduleCreateDisableRefusedDeletes pins R-9 F-01: when the disable after a create fails, the
+// provider deletes the schedule it just created and returns an error with the API's reason, so
+// nothing is left running and no state is saved; when that delete fails too, the error names the
+// schedule so the operator can remove it.
+func TestScheduleCreateDisableRefusedDeletes(t *testing.T) {
 	api := &scheduleEnabledAPI{refuse: map[string]string{"disable": "the scheduler is restarting"}}
 	r := newScheduleEnabledResource(t, api)
-	got, resp := scheduleCreate(t, r, scheduleEnabledModel(types.BoolValue(false)))
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("a refused disable after create returned an error, which taints the schedule: %v", resp.Diagnostics)
+	_, resp := scheduleCreate(t, r, scheduleEnabledModel(types.BoolValue(false)))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "the scheduler is restarting") {
+		t.Fatalf("diagnostics = %v, want an error with the API's reason", resp.Diagnostics)
 	}
-	if resp.Diagnostics.WarningsCount() != 1 || !strings.Contains(resp.Diagnostics.Warnings()[0].Detail(), "the scheduler is restarting") {
-		t.Fatalf("diagnostics = %v, want one warning with the API's reason", resp.Diagnostics)
+	if !resp.State.Raw.IsNull() {
+		t.Errorf("state = %v, want none saved", resp.State.Raw)
 	}
-	if got.ID.ValueString() != "sch-1" || got.Enabled.ValueBool() || got.Status.ValueString() != "enabled" {
-		t.Errorf("state id %v, enabled %v, status %v; want sch-1, the configured false and the API's enabled", got.ID, got.Enabled, got.Status)
+	if reqs := api.take(); len(reqs) != 3 || reqs[1] != "POST /ansible/schedules/sch-1/actions/disable" || reqs[2] != "DELETE /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want the create, the disable and the delete", reqs)
+	}
+
+	api.mu.Lock()
+	api.refuse["delete"] = "the database is unavailable"
+	api.mu.Unlock()
+	_, resp = scheduleCreate(t, r, scheduleEnabledModel(types.BoolValue(false)))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("a failed disable and delete returned no error")
+	}
+	d := resp.Diagnostics.Errors()[0].Detail()
+	for _, want := range []string{"sch-1", "the scheduler is restarting", "the database is unavailable"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("error %q does not name %q", d, want)
+		}
+	}
+	if !resp.State.Raw.IsNull() {
+		t.Errorf("state = %v, want none saved", resp.State.Raw)
 	}
 }
 
-// TestScheduleUpdateEnabled: a changed enabled sends the matching action after the PATCH; an
-// unchanged one sends none; a refused enable is an error that keeps the API's sentence.
-func TestScheduleUpdateEnabled(t *testing.T) {
+// scheduleEnabledState is a stored job_template schedule with enabled and status as given.
+func scheduleEnabledState(enabled bool) modelStackweaverAnsibleSchedule {
+	m := scheduleEnabledModel(types.BoolValue(enabled))
+	m.ID, m.Status = types.StringValue("sch-1"), types.StringValue(map[bool]string{true: "enabled", false: "disabled"}[enabled])
+	m.NextRunAt, m.LastRunAt, m.LastRunStatus, m.LastJobID = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
+	m.LastWorkItemID, m.LastRunError, m.RunCount = types.StringNull(), types.StringNull(), types.Int64Value(0)
+	return m
+}
+
+// scheduleEnabledPlan is the plan for state with enabled as given and the computed values unknown.
+func scheduleEnabledPlan(state modelStackweaverAnsibleSchedule, enabled types.Bool) modelStackweaverAnsibleSchedule {
+	p := state
+	p.Enabled, p.Status = enabled, types.StringUnknown()
+	return p
+}
+
+// TestScheduleUpdateToggleOnly pins R-9 F-05: an update that changes only enabled sends only the
+// enable or disable action, never a PATCH, so the next run is not recalculated.
+func TestScheduleUpdateToggleOnly(t *testing.T) {
 	api := &scheduleEnabledAPI{status: "disabled"}
 	r := newScheduleEnabledResource(t, api)
-	state := scheduleEnabledModel(types.BoolValue(false))
-	state.ID, state.Status = types.StringValue("sch-1"), types.StringValue("disabled")
-	state.NextRunAt, state.LastRunAt, state.LastRunStatus, state.LastJobID = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
-	state.LastWorkItemID, state.LastRunError, state.RunCount = types.StringNull(), types.StringNull(), types.Int64Value(0)
-	plan := state
-	plan.Enabled = types.BoolValue(true)
-	plan.Status = types.StringUnknown()
+	state := scheduleEnabledState(false)
+	got, resp := scheduleUpdate(t, r, state, scheduleEnabledPlan(state, types.BoolValue(true)))
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if reqs := api.take(); len(reqs) != 1 || reqs[0] != "POST /ansible/schedules/sch-1/actions/enable" {
+		t.Fatalf("requests = %v, want only the enable action", reqs)
+	}
+	if !got.Enabled.ValueBool() || got.Status.ValueString() != "enabled" {
+		t.Errorf("state enabled %v, status %v, want true and enabled", got.Enabled, got.Status)
+	}
 
+	// A refused toggle keeps the stored state and the API's sentence.
+	const sentence = "only a VCS inventory with a repository and path can be synced on a schedule"
+	api.mu.Lock()
+	api.status, api.refuse = "disabled", map[string]string{"enable": sentence}
+	api.mu.Unlock()
+	got, resp = scheduleUpdate(t, r, state, scheduleEnabledPlan(state, types.BoolValue(true)))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), sentence) {
+		t.Fatalf("refused enable: %v, want an error with the API's sentence", resp.Diagnostics)
+	}
+	if reqs := api.take(); len(reqs) != 1 {
+		t.Errorf("requests = %v, want only the refused action", reqs)
+	}
+	if got.Enabled.ValueBool() || got.Status.ValueString() != "disabled" {
+		t.Errorf("state after the refusal: enabled %v, status %v, want the stored false and disabled", got.Enabled, got.Status)
+	}
+}
+
+// TestScheduleUpdateFieldAndToggle pins R-9 F-05: an update that changes a PATCH field and enabled
+// sends the PATCH then the action; when the action fails after the PATCH succeeded, state holds what
+// Stackweaver holds: the PATCH's changes and the status it still reports.
+func TestScheduleUpdateFieldAndToggle(t *testing.T) {
+	api := &scheduleEnabledAPI{status: "disabled"}
+	r := newScheduleEnabledResource(t, api)
+	state := scheduleEnabledState(false)
+	plan := scheduleEnabledPlan(state, types.BoolValue(true))
+	plan.Description = types.StringValue("changed")
 	got, resp := scheduleUpdate(t, r, state, plan)
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
@@ -206,27 +291,50 @@ func TestScheduleUpdateEnabled(t *testing.T) {
 	if reqs := api.take(); len(reqs) != 2 || reqs[0] != "PATCH /ansible/schedules/sch-1" || reqs[1] != "POST /ansible/schedules/sch-1/actions/enable" {
 		t.Fatalf("requests = %v, want the PATCH then the enable action", reqs)
 	}
-	if !got.Enabled.ValueBool() || got.Status.ValueString() != "enabled" {
-		t.Errorf("state enabled %v, status %v, want true and enabled", got.Enabled, got.Status)
+	if !got.Enabled.ValueBool() || got.Description.ValueString() != "changed" {
+		t.Errorf("state enabled %v, description %v, want true and changed", got.Enabled, got.Description)
 	}
 
-	// Unchanged: no action.
-	unchanged := got
-	unchanged.Description = types.StringValue("changed")
-	if _, resp = scheduleUpdate(t, r, got, unchanged); resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	if reqs := api.take(); len(reqs) != 1 {
-		t.Errorf("requests = %v, want only the PATCH", reqs)
-	}
-
-	// A refused enable keeps the API's sentence.
-	const sentence = "the inventory must sync successfully once before it can be synced on a schedule"
+	const sentence = "only a VCS inventory with a repository and path can be synced on a schedule"
 	api.mu.Lock()
 	api.status, api.refuse = "disabled", map[string]string{"enable": sentence}
 	api.mu.Unlock()
-	if _, resp = scheduleUpdate(t, r, state, plan); !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), sentence) {
-		t.Errorf("refused enable: %v, want an error with the API's sentence", resp.Diagnostics)
+	got, resp = scheduleUpdate(t, r, state, plan)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), sentence) {
+		t.Fatalf("refused enable after the PATCH: %v, want an error with the API's sentence", resp.Diagnostics)
+	}
+	if got.Description.ValueString() != "changed" || got.Enabled.ValueBool() || got.Status.ValueString() != "disabled" {
+		t.Errorf("state description %v, enabled %v, status %v; want the PATCH's changed, false and disabled", got.Description, got.Enabled, got.Status)
+	}
+}
+
+// TestScheduleUpdateKeepsExternalStatus pins R-9 F-02: with enabled left out, the plan leaves it
+// unknown, so an update after someone disabled the schedule elsewhere sends no action, succeeds and
+// records the live status.
+func TestScheduleUpdateKeepsExternalStatus(t *testing.T) {
+	api := &scheduleEnabledAPI{status: "disabled"} // disabled through the API after the plan
+	r := newScheduleEnabledResource(t, api)
+	state := scheduleEnabledState(true)
+	plan := scheduleEnabledPlan(state, types.BoolUnknown())
+	plan.Description = types.StringValue("changed")
+	got, resp := scheduleUpdate(t, r, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if reqs := api.take(); len(reqs) != 1 || reqs[0] != "PATCH /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want only the PATCH", reqs)
+	}
+	if got.Enabled.IsUnknown() || got.Enabled.ValueBool() || got.Status.ValueString() != "disabled" {
+		t.Errorf("state enabled %v, status %v, want the live false and disabled", got.Enabled, got.Status)
+	}
+}
+
+// TestScheduleEnabledPlanModifiers pins R-9 F-02: enabled has no UseStateForUnknown, so a plan with
+// enabled left out leaves it unknown when the schedule changes.
+func TestScheduleEnabledPlanModifiers(t *testing.T) {
+	a, ok := scheduleSchema(1).Attributes["enabled"].(schema.BoolAttribute)
+	if !ok || !a.Optional || !a.Computed || len(a.PlanModifiers) != 0 {
+		t.Errorf("enabled = %+v, want Optional and Computed with no plan modifier", a)
 	}
 }
 

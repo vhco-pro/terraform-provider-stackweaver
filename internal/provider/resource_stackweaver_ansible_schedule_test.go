@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -566,6 +567,155 @@ func TestAccStackweaverAnsibleSchedule_enabled(t *testing.T) {
 			step("false", "disabled"),
 			update("true", "enabled"),
 			update("false", "disabled"),
+		},
+	})
+}
+
+// testAccScheduleDisableThroughAPI is a PreApply plan check that disables the schedule through the
+// API after the plan is saved and before it is applied, as another operator would.
+type testAccScheduleDisableThroughAPI struct{ addr string }
+
+func (c testAccScheduleDisableThroughAPI) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.addr {
+			continue
+		}
+		before, _ := rc.Change.Before.(map[string]any)
+		id, _ := before["id"].(string)
+		_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/disable", nil, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			resp.Error = fmt.Errorf("disabling the schedule: %w", err)
+		} else if status != http.StatusOK {
+			resp.Error = fmt.Errorf("disabling the schedule: status %d", status)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s not in the plan", c.addr)
+}
+
+// TestAccStackweaverAnsibleSchedule_externalDisableKept proves R-9 F-02 against a live API: with
+// enabled left out, someone disables the schedule between the plan and the apply of an unrelated
+// edit; the edit succeeds, the schedule stays disabled, and state records it.
+func TestAccStackweaverAnsibleSchedule_externalDisableKept(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-ext")
+	addr := "stackweaver_ansible_schedule.s"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], ""),
+				Check:  testAccCheckScheduleStatus(addr, "enabled"),
+			},
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "  description = \"edited\"\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccScheduleDisableThroughAPI{addr}},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "description", "edited"),
+					resource.TestCheckResourceAttr(addr, "enabled", "false"),
+					testAccCheckScheduleStatus(addr, "disabled"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_enableRefused proves R-9 F-04 against a live API: an
+// inventory_sync schedule is created disabled; its inventory then loses its path outside Terraform;
+// enabling it together with a description edit fails with the API's sentence, and state keeps the
+// edit the PATCH applied and enabled = false, so the next plan proposes only the enable again.
+func TestAccStackweaverAnsibleSchedule_enableRefused(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	inv, sched := testAccName("inv-refuse"), testAccName("sched-refuse")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(withSchedule bool, enabled, description string) string {
+		c := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization      = %[1]q
+  name              = %[2]q
+  type              = "vcs"
+  vcs_connection_id = %[3]q
+  vcs_repository    = %[4]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+
+  # The test removes the path outside Terraform; keep Terraform from restoring it.
+  lifecycle {
+    ignore_changes = [inventory_path]
+  }
+}
+`, org, inv, vcs[0], vcs[1])
+		if withSchedule {
+			c += fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "inventory_sync"
+  inventory_id    = stackweaver_ansible_inventory.inv.id
+  cron_expression = "0 4 * * *"
+  enabled         = %s
+  description     = %q
+}
+`, sched, enabled, description)
+		}
+		return c
+	}
+	var inventoryID string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config(false, "", ""),
+				Check: resource.ComposeTestCheckFunc(
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.inv"),
+					func(s *terraform.State) error {
+						inventoryID = s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				Config: config(true, "false", "first"),
+				Check:  testAccCheckScheduleStatus(addr, "disabled"),
+			},
+			{
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/inventories/"+inventoryID, map[string]any{
+						"data": map[string]any{"type": "ansible-inventories", "attributes": map[string]any{"inventory_path": ""}},
+					}, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("removing the inventory path: status %d, %v", status, err)
+					}
+				},
+				Config:      config(true, "true", "second"),
+				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path\s+can\s+be\s+synced\s+on\s+a\s+schedule`),
+			},
+			{
+				// State kept the PATCH's description and enabled = false, which is what Stackweaver
+				// holds: a configuration of exactly that plans no change.
+				Config: config(true, "false", "second"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: testAccCheckScheduleStatus(addr, "disabled"),
+			},
 		},
 	})
 }
