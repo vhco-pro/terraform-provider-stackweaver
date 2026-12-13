@@ -142,7 +142,11 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   binding. The move applies in one step, without passing through the fallback. A workspace that
   selects no binding of its own and inherits one on the old pool cannot change its pool alone: the
   API refuses it until the workspace selects a binding of the new pool, in the same apply, or that
-  level changes.
+  level changes. If the go-tfe update fails after the move committed (a pool policy edit between the
+  two requests makes the API refuse the repeated pool), the error names the move ("Stackweaver had
+  already moved it to agent pool <pool> with identity binding ..."), partial mode is turned off and the
+  workspace is read back, so the saved state holds the moved pool and binding as Stackweaver has them;
+  a refresh and retry then update the rest in place without a second move or a replacement.
 
 ## Acceptance criteria (these ARE the test)
 
