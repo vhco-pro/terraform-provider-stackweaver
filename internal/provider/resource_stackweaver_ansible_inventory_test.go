@@ -58,6 +58,36 @@ func TestInventoryIdentityRuleSentence(t *testing.T) {
 	}
 }
 
+// inventoryIdentityRefusalPattern matches the plan-time refusal Terraform prints: the API's
+// complete sentence followed by the Terraform remedy, with any line wrapping between words.
+var inventoryIdentityRefusalPattern = strings.Join(strings.Fields(
+	`identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, `+
+		`inherits the binding of its project or organization\. Remove identity_binding_id, or set type = "vcs"\.`), `\s+`)
+
+// TestInventoryIdentityRefusalPattern lists the pattern's must-pass and must-fail examples.
+func TestInventoryIdentityRefusalPattern(t *testing.T) {
+	re := regexp.MustCompile(inventoryIdentityRefusalPattern)
+	pass := []string{
+		inventoryIdentityRule,
+		"Error: Invalid identity_binding_id\n\n  identity-binding-id is set only on an inventory of type vcs; every file\n  sync, of any inventory type, inherits the binding of its project or\n  organization. Remove identity_binding_id, or set type = \"vcs\".",
+	}
+	fail := []string{
+		"identity-binding-id is set only on an inventory of type vcs",
+		"identity_binding_id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization. Remove identity_binding_id, or set type = \"vcs\".",
+		"identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization",
+	}
+	for _, v := range pass {
+		if !re.MatchString(v) {
+			t.Errorf("pattern does not match %q", v)
+		}
+	}
+	for _, v := range fail {
+		if re.MatchString(v) {
+			t.Errorf("pattern matches %q", v)
+		}
+	}
+}
+
 func TestInventoryIdentityForUpdate(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -138,8 +168,11 @@ func TestAccStackweaverAnsibleInventory_identityBinding(t *testing.T) {
 				},
 			},
 			{
+				// A plan-time refusal (PlanOnly fails if it moved to apply): the full API sentence,
+				// then the Terraform remedy (R-9 F-06).
 				Config:      testAccInventoryIdentityConfig(org, "static", bindings[0]),
-				ExpectError: regexp.MustCompile(`identity-binding-id\s+is\s+set\s+only\s+on\s+an\s+inventory\s+of\s+type\s+vcs`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(inventoryIdentityRefusalPattern),
 			},
 			{
 				Config: testAccInventoryIdentityConfig(org, "static", ""),
