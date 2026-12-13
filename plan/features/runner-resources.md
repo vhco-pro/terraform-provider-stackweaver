@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Accepted by the owner at 1cc6b9c on 2026-12-13 with R-22 F-01 to F-03 deferred (#64 to #66); implemented on feat/runner-resources; criteria evidence, then an implementation review."
+status_description: "Accepted by the owner at 1cc6b9c on 2026-12-13 with R-22 F-01 to F-03 deferred (#64 to #66); implemented on feat/runner-resources; all 13 criteria met with evidence at b99aba6 (T77); an implementation review is next."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
@@ -539,48 +539,61 @@ release or later, and their objects stay on the server whatever the provider doe
 
 ## Acceptance Criteria
 
-- [ ] AC-01: An identity binding can be created on a pool, changed in place, imported and
+- [x] AC-01: An identity binding can be created on a pool, changed in place, imported and
       destroyed; removing the annotations of a binding whose mechanism needs none clears them;
       changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
-- [ ] AC-02: A pull Secret can be created with a registry credential, changed and imported, and its
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverIdentityBinding_basic`, `_clearAnnotations`, `_crossPoolInheritedBlocks`, `_moveConsumer`; unit `TestTrimmedValuesRefusedAtPlan` and `TestCanonicalIDsRefusedAtPlan` passed (`go test ./internal/provider/ -run '<the row's unit tests>' -count=1 -v` at `b99aba6`: all named unit tests passed (27 across AC-01 to AC-13)). Limitations: preparing a replacement binding's ServiceAccount and cloud trust is a stated limit, not exercised.
+- [x] AC-02: A pull Secret can be created with a registry credential, changed and imported, and its
       Stackweaver record destroyed, leaving any Kubernetes Secret the launcher created to the
       operator; a `reference` Secret applies without a credential.
-- [ ] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverPullSecret_basic`, whose `CheckDestroy` read 404 for every recorded pull Secret id; unit `TestPullSecretCredentialRule`, `TestTrimmedValuesRefusedAtPlan`, `TestCanonicalIDsRefusedAtPlan` passed. Limitations: that a launcher-created Kubernetes Secret stays in the cluster rests on the API code (`PullSecretRepository.Delete`, `core/repository/pull_secret.go:55-58` at `70610744d`); slot 4 runs the container driver, which creates no such Secret.
+- [x] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
       a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces
       it; an empty `digest` fails at plan.
-- [ ] AC-04: An agent pool can set, change and import every native setting, and setting every reset
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverRunImage_basic` (create, change, Unicode whitespace digest refused at plan with the pin kept, digest removal read empty through the API, import by `<organization>/<id>`, `kind` replacement, destroy 404 for both ids); unit `TestTrimmedValuesRefusedAtPlan`, `TestCanonicalIDsRefusedAtPlan` passed. Limitations: none.
+- [x] AC-04: An agent pool can set, change and import every native setting, and setting every reset
       value leaves the pool reading like a new one; a configuration
       that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose
       native settings the API refuses leaves an untainted pool and a warning, and the next apply
       sends only the native PATCH.
-- [ ] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverAgentPool_nativeSettings`, `TestAccStackweaverAgentPool_createNativeRefused`; unit `TestAgentPoolCreateNativeDiagnosticsAgreeWithState`, `TestAgentPoolCreateReadBack404KeepsID`, `TestAgentPoolCreateReadBackFailureKeepsPool`, `TestAgentPoolLimitsRefuseTrimmedValues`, `TestAgentPoolRefreshNativeReadFailureKeepsPool`, `TestAgentPoolStockCreateReadBackFails`, `TestAgentPoolUpdateRefusedThenReadFailsKeepsPrior`, `TestAgentPoolUpdateRenameRefusedKeepsPrior` passed, and `make test` passed with the go-tfe goldens. Limitations: the refused, unknown-outcome and read-back failure paths are proven against an `httptest` API, since a slot cannot fail on demand.
+- [x] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
       key that may read the pool but not its queue depth, or with the queue depth unavailable, it
       still returns the pool, with the queue depth null and a warning carrying the reason; when
       go-tfe finds the pool but its native settings read fails, it keeps the pool id, leaves the
       settings and the queue depth null and returns a warning.
-- [ ] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverAgentPoolDataSource_native`, `TestAccStackweaverAgentPoolDataSource_scopedReadKey` (an owner key scoped to read: pool and settings read, queue depth refused for want of runner:register, attributes null, the API's reason in the warning); unit `TestAgentPoolDataSourceQueueDepthRefusalReason`, `TestAgentPoolDataSourceQueueDepthUnavailableWarns`, `TestAgentPoolDataSourceNativeReadFailureKeepsPool` passed. Limitations: the unavailable queue depth and failed settings read are proven against an `httptest` API.
+- [x] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
       excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace
       moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at
       plan with the provider's sentence.
-- [ ] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverAgentPoolPolicy_relationships`, `TestAccStackweaverWorkspace_remoteClearsPool`, `TestAccStackweaverWorkspace_poolOnlyUpdate`; the go-tfe byte tests passed in `make test`. Limitations: none.
+- [x] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
       a match in two pools, including when the two matches are on different pages, and a filter
       (`agent_pool_id`, or `hosted` true or false) succeeds only when exactly one candidate remains,
       including a customer binding named like the hosted one; otherwise it errors.
-- [ ] AC-08: The pull Secret and run image data sources find an object by id and by name.
-- [ ] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverIdentityBindingDataSource_lookup`; unit `TestIdentityBindingLookupHostedVersusCustomer`, `TestIdentityBindingLookupHostedFalseStillAmbiguous`, `TestIdentityBindingLookupNoMatch`, `TestIdentityBindingDataSourceMapping` passed with the two-pools and paging lookup tests. Limitations: the slot has no hosted binding, so the hosted mapping is proven with a representative API response.
+- [x] AC-08: The pull Secret and run image data sources find an object by id and by name.
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverPullSecretDataSource_basic`, `TestAccStackweaverRunImageDataSource_basic`. Limitations: none.
+- [x] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
       and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
-- [ ] AC-10: The hosted capacity data source reads the organization's capacity for a member and
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverAgentPoolJITToken_basic` (a launcher started with the token registered, a second registration was refused, and no state file holds the token or a stored resource of that type) and `TestAccStackweaverAgentPoolJITToken_refused` (the member's token and the member's runner:register key refused with their sentences). Limitations: the launcher binary runs with the container driver.
+- [x] AC-10: The hosted capacity data source reads the organization's capacity for a member and
       surfaces the 403 for a non-member.
-- [ ] AC-11: The effective settings data source returns each setting's value and level for each of
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverHostedCapacityDataSource_basic`. Limitations: none.
+- [x] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
-- [ ] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverEffectiveSettingsDataSource_kinds` (a test-owned project) and `TestAccStackweaverEffectiveSettingsDataSource_organization` (a test-created organization, deleted afterwards); unit `TestEffectiveSettingsDataSourceKinds` passed. Limitations: none.
+- [x] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
       describes, registry docs describe every new and changed attribute, including the agent pool
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
       new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver
       provider plan table matches D6.
-- [ ] AC-13: A workspace's agent pool and identity binding change together in one apply, with no
+      Evidence: Written check at `b99aba6`: 73 of 73 greps over the spec files Scope names, the relationship specs' `data` and `[]` rules, the workspace spec's mode, pool and move rules, the agent pool, JIT, pull Secret, run image, identity binding and workspace registry pages and specs, `spec/README.md` and the README's 5.142.1 line passed; the Stackweaver plan table at Stackweaver `origin/main` `950753bcf` passed its 11 checks (no pool `kind`, hosted capacity row with #1285, queue-depth attributes, the organization-wide binding route, the inventory effective settings route, the `hosted` forms and diagnostic, the relationship resources, the stored-mode pool-only update, the pull Secret deletion rule). `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test); `TestAccStackweaverIdentityBinding_replaceInheritedOnInventory` passed. Limitations: a written check.
+- [x] AC-13: A workspace's agent pool and identity binding change together in one apply, with no
       fallback in between, when its stored execution mode is agent or the same apply sets it to
       agent, and go-tfe's request bytes for that update are unchanged.
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverIdentityBinding_crossPoolMove`, `TestAccStackweaverIdentityBinding_inheritedAgentMove`; unit `TestWorkspacePoolAndBindingMoveTogether`, `TestWorkspaceMoveFromStoredRemote` (both with their go-tfe goldens), `TestWorkspaceMoveThenUpdateFailure`, `TestWorkspaceMoveThenVCSDetachFailure`, `TestWorkspaceMoveThenReadBackFailure`, `TestWorkspaceMoveLostResponseThenReadBackFailure`, `TestWorkspaceMoveRecoveryKeepsUnconfirmedValues` passed. Limitations: a pool policy edit between the move and the go-tfe update cannot be timed live, so the failure paths are proven against an `httptest` API.
 
 ## Test Plan
 
@@ -774,6 +787,8 @@ cannot pass without exercising its criteria (`missingFixtureAction`, `TestRunner
       Evidence: `eb36ca6`.
 - [x] T76 full acceptance run after the R-21 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
       Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `0a439ed` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables and is not a runner test). The criteria stay unticked until the owner accepts this draft.
+- [x] T77 completion run at the accepted revision - the rungs and every acceptance test on slot 4 (Stackweaver main with #1261), recorded under AC-01 to AC-13 (AC-01 to AC-13)
+      Evidence: at `b99aba6`: `go build ./... && go vet ./...`, `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) passed, and the plan lint passed; `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test); the 24 acceptance tests and 27 unit tests the Test Plan names all passed; the AC-12 written check passed 73 of 73 provider greps and 11 of 11 Stackweaver plan table checks at `950753bcf`.
 
 ## Open Questions
 
