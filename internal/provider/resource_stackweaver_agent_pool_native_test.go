@@ -51,7 +51,9 @@ type agentPoolAPI struct {
 	failNativeRead   bool
 	queueDepthDetail string
 	queueDepthDrop   bool
-	queueDepthStatus int
+	// nativePatchStatus answers the native PATCH with this 5xx status without applying it.
+	nativePatchStatus int
+	queueDepthStatus  int
 }
 
 // queueDepthRefusal is the detail of a refused queue-depth read.
@@ -132,6 +134,10 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.orgScoped = v
 		}
 		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && !goTFE && a.nativePatchStatus != 0:
+		write(a.nativePatchStatus, map[string]any{"errors": []any{map[string]any{
+			"status": fmt.Sprint(a.nativePatchStatus), "title": http.StatusText(a.nativePatchStatus), "detail": "the API timed out",
+		}}})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1":
 		if a.refuseNative != "" {
 			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
@@ -892,5 +898,48 @@ func TestAgentPoolLimitsRefuseTrimmedValues(t *testing.T) {
 				t.Errorf("%s refuses %q: %v", k, good, errs)
 			}
 		}
+	}
+}
+
+// TestAgentPoolCreateNativeDiagnosticsAgreeWithState pins R-15 F-04: after a create, a native PATCH
+// the API refused (4xx) is reported apart from one whose outcome is unknown (5xx or transport), and
+// whether or not the read-back succeeds the create returns exactly one warning, which agrees with
+// the saved state: the values Stackweaver holds when the read worked, the configured values named
+// as unconfirmed, with a refresh asked for, when it failed.
+func TestAgentPoolCreateNativeDiagnosticsAgreeWithState(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		api      *agentPoolAPI
+		want     []string
+		cpuLimit string
+	}{
+		{"refused, read back", &agentPoolAPI{refuseNative: `cpu-limit "1m" is below the minimum of 10m`},
+			[]string{"refused", `cpu-limit "1m" is below the minimum of 10m`, "values Stackweaver holds"}, ""},
+		{"unknown, read back", &agentPoolAPI{nativePatchStatus: http.StatusServiceUnavailable},
+			[]string{"unknown", "the API timed out", "values Stackweaver holds"}, ""},
+		{"refused, not read back", &agentPoolAPI{refuseNative: `cpu-limit "1m" is below the minimum of 10m`, failNativeRead: true},
+			[]string{"refused", "the API is restarting", "configured values", "not confirmed", "refresh"}, "1m"},
+		{"unknown, not read back", &agentPoolAPI{nativePatchStatus: http.StatusServiceUnavailable, failNativeRead: true},
+			[]string{"unknown", "the API is restarting", "configured values", "not confirmed", "refresh"}, "1m"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			meta := startAgentPoolAPI(t, c.api)
+			state, diags := agentPoolApply(t, meta, nil, map[string]any{"name": "pool-a", "organization": "acme", "cpu_limit": "1m"})
+			if diags.HasError() {
+				t.Fatalf("the create returned an error, which taints the pool: %v", diags)
+			}
+			if len(diags) != 1 || diags[0].Severity != diag.Warning {
+				t.Fatalf("diagnostics = %v, want exactly one warning", diags)
+			}
+			msg := diags[0].Summary + " " + diags[0].Detail
+			for _, w := range append(c.want, "cpu_limit") {
+				if !strings.Contains(msg, w) {
+					t.Errorf("warning %q does not contain %q", msg, w)
+				}
+			}
+			if state == nil || state.ID != "apool-1" || state.Attributes["cpu_limit"] != c.cpuLimit {
+				t.Fatalf("saved state = %+v, want pool apool-1 with cpu_limit %q, as the warning says", state, c.cpuLimit)
+			}
+		})
 	}
 }

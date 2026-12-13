@@ -10,6 +10,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-provider-tfe/internal/provider/helpers"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func resourceTFEAgentPool() *schema.Resource {
@@ -143,22 +145,13 @@ func resourceTFEAgentPoolCreate(ctx context.Context, d *schema.ResourceData, met
 		return diag.FromErr(err)
 	}
 
-	// Stackweaver delta: apply the configured native settings; a refusal is a warning, so the
-	// new pool is saved untainted with the values read back.
-	diags := agentPoolNativeCreate(ctx, d, config)
-
-	// A failed read-back is a warning too: an error from create would taint a pool Stackweaver
-	// has created and replace it on the next apply. The next refresh reads the pool again.
-	if err := resourceTFEAgentPoolRead(d, meta); err != nil {
-		diags = append(diags, diag.Diagnostic{
-			Severity: diag.Warning,
-			Summary:  "Agent pool created but not read back",
-			Detail: fmt.Sprintf("Stackweaver created agent pool %s, but reading it back failed: %s. "+
-				"The pool is saved with the configured values, and the next refresh reads the values Stackweaver holds.",
-				d.Id(), err),
-		})
-	}
-	return diags
+	// Stackweaver delta: apply the configured native settings, then read the pool back. Neither a
+	// failed PATCH nor a failed read-back is an error, which would taint a pool Stackweaver has
+	// created and replace it on the next apply; one warning says what happened and agrees with the
+	// state that is saved.
+	keys, patchErr := agentPoolNativeCreate(ctx, d, config)
+	readErr := resourceTFEAgentPoolRead(d, meta)
+	return agentPoolCreateDiagnostics(d.Id(), keys, patchErr, readErr)
 }
 
 func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
@@ -348,18 +341,53 @@ func agentPoolNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 // agentPoolNativeCreate applies the configured native settings of a new pool. A refusal is
 // returned as a warning naming the settings, so the create succeeds and the next plan shows
 // them as an in-place update.
-func agentPoolNativeCreate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) diag.Diagnostics {
+func agentPoolNativeCreate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) ([]string, error) {
 	changed, keys := agentPoolNativeChanges(d, true)
-	if err := config.nativePatch(ctx, "/agent-pools/"+d.Id(), "agent-pools", changed); err != nil {
+	return keys, config.nativePatch(ctx, "/agent-pools/"+d.Id(), "agent-pools", changed)
+}
+
+// agentPoolCreateDiagnostics is the one warning of a create whose native PATCH (patchErr) or
+// read-back (readErr) failed, or none. A PATCH the API refused (4xx) is reported apart from one
+// whose outcome is unknown (a 5xx or a transport error). With the read-back, the state holds the
+// values Stackweaver has; without it, the state holds the configured values, which the warning
+// names as not confirmed, and it asks for a refresh.
+func agentPoolCreateDiagnostics(id string, keys []string, patchErr, readErr error) diag.Diagnostics {
+	settings := strings.Join(keys, ", ")
+	var outcome string
+	if patchErr != nil {
+		var apiErr *stackweaver.APIError
+		if errors.As(patchErr, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+			outcome = fmt.Sprintf("Stackweaver refused its native settings %s: %s", settings, patchErr)
+		} else {
+			outcome = fmt.Sprintf("applying its native settings %s had an unknown outcome: %s", settings, patchErr)
+		}
+	}
+	switch {
+	case patchErr == nil && readErr == nil:
+		return nil
+	case readErr == nil:
 		return diag.Diagnostics{{
 			Severity: diag.Warning,
-			Summary:  "Agent pool created without its native settings",
-			Detail: fmt.Sprintf("Stackweaver created agent pool %s but did not apply %s: %s. "+
-				"The pool is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
-				d.Id(), strings.Join(keys, ", "), err),
+			Summary:  "Agent pool created without confirmed native settings",
+			Detail: fmt.Sprintf("Stackweaver created agent pool %s, but %s. The pool is saved with the values Stackweaver holds, "+
+				"and the next plan shows any setting that did not apply as an in-place update.", id, outcome),
+		}}
+	case patchErr == nil:
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool created but not read back",
+			Detail: fmt.Sprintf("Stackweaver created agent pool %s and applied %s, but reading it back failed: %s. "+
+				"The pool is saved with the configured values; refresh it (terraform apply -refresh-only) to read what Stackweaver holds.", id, settings, readErr),
+		}}
+	default:
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool created with unconfirmed native settings",
+			Detail: fmt.Sprintf("Stackweaver created agent pool %s, but %s, and reading it back failed: %s. "+
+				"The pool is saved with the configured values of %s, which Stackweaver has not confirmed; "+
+				"refresh it (terraform apply -refresh-only) before the next apply.", id, outcome, readErr, settings),
 		}}
 	}
-	return nil
 }
 
 // agentPoolNativeUpdate applies the native settings whose configured value changed.
