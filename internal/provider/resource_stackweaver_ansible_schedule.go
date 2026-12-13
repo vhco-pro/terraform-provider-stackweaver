@@ -384,10 +384,22 @@ func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types
 		return ""
 	}
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
-	// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs a
-	// new target and is replaced in any case, so an unknown one is allowed then.
-	if !ok || !t.field(rule.argument).IsUnknown() || prior.IsNull() || prior.ValueString() == "" {
+	if !ok || !t.field(rule.argument).IsUnknown() {
 		return ""
+	}
+	if prior.IsNull() || prior.ValueString() == "" {
+		// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs
+		// a new target and is replaced in any case, so an unknown one is allowed (R-28 F-01), except
+		// for inventory_sync: an inventory created in the same apply has never synced, which
+		// Stackweaver requires of a target, so the replacement's create would fail after Terraform
+		// destroyed the schedule (R-29 F-01).
+		if typ.ValueString() != "inventory_sync" {
+			return ""
+		}
+		return "inventory_id must be known at plan to replace this inventory_sync schedule, whose inventory was deleted: " +
+			"an inventory created in the same apply has never synced, and Stackweaver refuses it as a target, after " +
+			"Terraform has removed the schedule. Create the inventory and wait for its first sync first (for example " +
+			"terraform apply -target on the inventory), then apply again."
 	}
 	return rule.argument + " must be known at plan for an existing schedule: an unknown value would replace the schedule, " +
 		"losing its status and run history, even if it resolves to the same target. Take the id from a value known at plan " +

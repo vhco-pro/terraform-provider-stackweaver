@@ -699,6 +699,12 @@ func TestScheduleUnknownTargetRefused(t *testing.T) {
 	if msg := scheduleUnknownTargetError(s("inventory_source"), own, null); msg != "" {
 		t.Errorf("own target unknown after the old one was deleted: %q, want no refusal", msg)
 	}
+	// An inventory_sync schedule cannot take a recreated inventory in the same apply: it has never
+	// synced, which Stackweaver requires, so the plan fails instead of losing the schedule (R-29 F-01).
+	syncOwn := scheduleTargets{JobTemplateID: null, InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: unknown}
+	if msg := scheduleUnknownTargetError(s("inventory_sync"), syncOwn, null); !strings.Contains(msg, "sync") || !strings.Contains(msg, "first") {
+		t.Errorf("inventory_sync with a deleted inventory and an unknown new one: %q, want the refusal telling to sync first", msg)
+	}
 	foreign := scheduleTargets{JobTemplateID: unknown, InventorySourceID: held, PlaybookID: null, WorkflowID: null, InventoryID: null}
 	if msg := scheduleUnknownTargetError(s("inventory_source"), foreign, held); msg != "" {
 		t.Errorf("foreign target unknown: %q, want no refusal", msg)

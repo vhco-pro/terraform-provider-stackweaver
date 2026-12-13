@@ -451,13 +451,45 @@ resource "stackweaver_ansible_schedule" "upper" {
 						t.Fatal(err)
 					}
 				},
-				RefreshState:       true,
-				ExpectNonEmptyPlan: true,
+				// The configuration still names inventory b, which the next apply would recreate
+				// unsynced, and Stackweaver refuses an unsynced target after the schedule was removed:
+				// the plan after the refresh fails, and the schedule stays (R-29 F-01).
+				RefreshState: true,
+				ExpectError:  regexp.MustCompile(`wait\s+for\s+its\s+first\s+sync`),
+			},
+			{
+				// Configuring an eligible inventory replaces the schedule; inventory b is recreated in
+				// the same apply and synced before the next step.
+				PreConfig: func() {
+					// The refresh read no target, the API's reason and no work item (R-8 F-01, R-12
+					// F-05); the schedule answers under the same id.
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the refused plan answers %d, %v; want 200 under the same id", status, err)
+					}
+					if v := testAccAttribute(doc, "inventory-id"); v != nil && v != "" {
+						t.Fatalf("inventory-id = %v after the inventory was deleted, want none", v)
+					}
+					if v := testAccAttribute(doc, "last-run-error"); v != "the inventory was deleted" {
+						t.Fatalf("last-run-error = %v, want the inventory was deleted", v)
+					}
+				},
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
 				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckNoResourceAttr(addr, "inventory_id"),
-					resource.TestCheckResourceAttr(addr, "last_run_error", "the inventory was deleted"),
-					resource.TestCheckNoResourceAttr(addr, "last_work_item_id"),
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.b"),
 				),
+			},
+			{
+				// Once the recreated inventory b has synced, a replacement onto it succeeds (R-29 F-01).
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.b", "id"),
 			},
 			{
 				// Configuring an eligible inventory replaces the schedule.
@@ -474,8 +506,22 @@ resource "stackweaver_ansible_schedule" "upper" {
 				),
 			},
 			{
+				// A malformed inventory_id on the existing schedule fails at plan with the API's
+				// sentence, and the schedule answers under the same id (R-29 F-05).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					"inventory_id    = stackweaver_ansible_inventory.a.id", `inventory_id    = "not-a-uuid"`, 1),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Invalid\s+inventory-id`),
+			},
+			{
 				// A schedule created with the inventory id in uppercase keeps that spelling and plans
 				// no change afterwards (R-16 F-02).
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the malformed inventory_id answers %d, %v; want 200 under the same id", status, err)
+					}
+				},
 				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a") + upperSchedule,
 				Check: resource.TestCheckResourceAttrWith("stackweaver_ansible_schedule.upper", "inventory_id", func(v string) error {
 					if v != strings.ToUpper(v) {
