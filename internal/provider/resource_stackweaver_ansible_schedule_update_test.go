@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ type scheduleUpdateAPI struct {
 	mu          sync.Mutex
 	description string
 	cron        string
+	config      string // the stored config JSON; "" means {}
 	requests    []string
 	bodies      []map[string]any
 }
@@ -34,9 +36,9 @@ type scheduleUpdateAPI struct {
 func (a *scheduleUpdateAPI) doc() string {
 	return fmt.Sprintf(`{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":%q,
-	  "timezone":"UTC","status":"enabled","description":%q,"config":{}},
+	  "timezone":"UTC","status":"enabled","description":%q,"config":%s},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
-	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.cron, a.description)
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.cron, a.description, cmp.Or(a.config, "{}"))
 }
 
 func (a *scheduleUpdateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -169,11 +171,12 @@ func TestScheduleUpdateClearsObsoleteLaunchValues(t *testing.T) {
 	if uresp.Diagnostics.HasError() {
 		t.Fatal(uresp.Diagnostics)
 	}
-	if len(api.requests) != 1 || api.requests[0] != "PATCH /ansible/schedules/sch-1" {
-		t.Fatalf("requests = %v, want one PATCH of the same schedule", api.requests)
+	// A config write first reads the schedule for unmanaged keys (R-28 F-02), then sends one PATCH.
+	if len(api.requests) != 2 || api.requests[0] != "GET /ansible/schedules/sch-1" || api.requests[1] != "PATCH /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want a GET, then one PATCH of the same schedule", api.requests)
 	}
-	if cfg, ok := api.bodies[0]["config"].(map[string]any); !ok || len(cfg) != 0 {
-		t.Errorf("PATCH config = %v, want {}", api.bodies[0]["config"])
+	if cfg, ok := api.bodies[1]["config"].(map[string]any); !ok || len(cfg) != 0 {
+		t.Errorf("PATCH config = %v, want {}", api.bodies[1]["config"])
 	}
 	if got.ID.ValueString() != "sch-1" || !got.Limit.IsNull() {
 		t.Errorf("state id %v, limit %v; want sch-1 and null", got.ID, got.Limit)
@@ -237,8 +240,8 @@ func TestScheduleUpdateRemovesOneLaunchValue(t *testing.T) {
 			if _, resp := scheduleUpdate(t, r, state, plan); resp.Diagnostics.HasError() {
 				t.Fatal(resp.Diagnostics)
 			}
-			if len(api.bodies) != 1 {
-				t.Fatalf("requests = %v, want one PATCH", api.requests)
+			if len(api.requests) != 2 || api.requests[1] != "PATCH /ansible/schedules/sch-1" {
+				t.Fatalf("requests = %v, want a GET, then one PATCH", api.requests)
 			}
 			want := map[string]any{}
 			for k, v := range all {
@@ -246,9 +249,43 @@ func TestScheduleUpdateRemovesOneLaunchValue(t *testing.T) {
 					want[k] = v
 				}
 			}
-			if got, _ := api.bodies[0]["config"].(map[string]any); !reflect.DeepEqual(got, want) {
+			if got, _ := api.bodies[1]["config"].(map[string]any); !reflect.DeepEqual(got, want) {
 				t.Errorf("PATCH config = %#v, want %#v", got, want)
 			}
 		})
+	}
+}
+
+// TestScheduleUpdateRefusesLegacyConfigRewrite pins R-28 F-02: an update that changes a launch value
+// rewrites the whole config, so when the stored config holds keys the provider does not manage, the
+// update reads the schedule and refuses before any write, rather than dropping those keys.
+func TestScheduleUpdateRefusesLegacyConfigRewrite(t *testing.T) {
+	api := &scheduleUpdateAPI{cron: "0 4 * * *", config: `{"limit":"web","forks":5}`}
+	r := newScheduleUpdateResource(t, api)
+	state := scheduleStoredState("")
+	state.Limit = types.StringValue("web")
+	plan := state
+	plan.Limit = types.StringValue("db")
+	plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
+	_, resp := scheduleUpdate(t, r, state, plan)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
+		t.Fatalf("diagnostics = %v, want a refusal naming forks", resp.Diagnostics)
+	}
+	for _, req := range api.requests {
+		if strings.HasPrefix(req, "PATCH") {
+			t.Errorf("sent %s, want no write", req)
+		}
+	}
+	// An update that changes no launch value sends no config and goes ahead.
+	api2 := &scheduleUpdateAPI{cron: "0 4 * * *", config: `{"limit":"web","forks":5}`}
+	r2 := newScheduleUpdateResource(t, api2)
+	plan2 := state
+	plan2.CronExpression = types.StringValue("0 5 * * *")
+	plan2.Status, plan2.NextRunAt = types.StringUnknown(), types.StringUnknown()
+	if _, resp2 := scheduleUpdate(t, r2, state, plan2); resp2.Diagnostics.HasError() {
+		t.Fatalf("a cron edit: %v, want it to apply", resp2.Diagnostics)
+	}
+	if _, sent := api2.bodies[len(api2.bodies)-1]["config"]; sent {
+		t.Error("a cron edit sent config, want none")
 	}
 }

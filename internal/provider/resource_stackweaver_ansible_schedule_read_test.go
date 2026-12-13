@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -52,6 +53,17 @@ func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSch
 // refreshScheduleWith is refreshScheduleFromDoc with edit applied to the prior state first.
 func refreshScheduleWith(t *testing.T, doc string, edit func(*modelStackweaverAnsibleSchedule)) modelStackweaverAnsibleSchedule {
 	t.Helper()
+	got, diags := refreshScheduleDiags(t, doc, edit)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	return got
+}
+
+// refreshScheduleDiags is refreshScheduleWith returning the Read diagnostics instead of failing on
+// them.
+func refreshScheduleDiags(t *testing.T, doc string, edit func(*modelStackweaverAnsibleSchedule)) (modelStackweaverAnsibleSchedule, diag.Diagnostics) {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/ansible/schedules/sch-1") {
 			http.NotFound(w, r)
@@ -89,14 +101,13 @@ func refreshScheduleWith(t *testing.T, doc string, edit func(*modelStackweaverAn
 	}
 	resp := &resource.ReadResponse{State: state}
 	r.Read(context.Background(), resource.ReadRequest{State: state}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
 	var got modelStackweaverAnsibleSchedule
-	if d := resp.State.Get(context.Background(), &got); d.HasError() {
-		t.Fatal(d)
+	if !resp.Diagnostics.HasError() {
+		if d := resp.State.Get(context.Background(), &got); d.HasError() {
+			t.Fatal(d)
+		}
 	}
-	return got
+	return got, resp.Diagnostics
 }
 
 // TestScheduleRefreshClearsDeletedInventory pins R-8 F-01: when the target inventory is deleted, the
@@ -209,5 +220,34 @@ func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 	}
 	if want := `{"extra_vars":{"big":"9007199254740993"}}`; string(body) != want {
 		t.Errorf("corrective config = %s, want %s", body, want)
+	}
+}
+
+// TestScheduleRefreshWarnsOfLegacyConfigKeys pins R-28 F-02: a schedule whose stored config holds a
+// key other than the four launch values (data an older Stackweaver accepted) reads its supported
+// values and warns, naming the keys and what to do, instead of looking clean.
+func TestScheduleRefreshWarnsOfLegacyConfigKeys(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{"limit":"web","forks":5,"verbosity":2}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+	got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+		p.Type, p.InventoryID, p.JobTemplateID = types.StringValue("job_template"), types.StringNull(), types.StringValue("jt-1")
+	})
+	if diags.HasError() {
+		t.Fatalf("refresh failed: %v", diags)
+	}
+	if got.Limit.ValueString() != "web" {
+		t.Errorf("limit = %v, want the supported value web", got.Limit)
+	}
+	if diags.WarningsCount() != 1 {
+		t.Fatalf("warnings = %d, want one naming the keys", diags.WarningsCount())
+	}
+	w := diags.Warnings()[0].Detail()
+	for _, want := range []string{"forks, verbosity", "refuses to launch", "remove"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warning %q does not say %q", w, want)
+		}
 	}
 }

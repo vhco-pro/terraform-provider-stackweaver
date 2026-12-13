@@ -190,6 +190,31 @@ func scheduleLaunchValuesFromConfig(_ context.Context, cfg map[string]any) (sche
 	return lv, nil
 }
 
+// scheduleLegacyConfigKeys returns, sorted, the keys of a stored config other than the four launch
+// values. Stackweaver before 3eec74173 stored any key; the current API returns them and refuses to
+// launch a schedule that holds them (scheduleLaunchOverrides, core/services/ansible/schedule_config.go
+// at 70610744d). The provider cannot represent them, so it reports them (R-28 F-02).
+func scheduleLegacyConfigKeys(cfg map[string]any) []string {
+	var keys []string
+	for k := range cfg {
+		if !slices.Contains(scheduleLaunchKeys, k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// scheduleLegacyConfigDetail is the diagnostic for a stored config holding keys the provider does not
+// manage: a warning on refresh and import, and the refusal of an update that would rewrite the config.
+func scheduleLegacyConfigDetail(id string, keys []string) string {
+	return fmt.Sprintf("Schedule %s stores config keys Terraform does not manage (%s), which an older Stackweaver "+
+		"accepted. Stackweaver refuses to launch the schedule while they are present. An update that changes "+
+		"extra_vars, limit, tags or skip_tags rewrites the whole config, so the provider refuses it rather than "+
+		"drop them: remove the keys in Stackweaver, keeping any launch values you need in this configuration, "+
+		"then apply again.", id, strings.Join(keys, ", "))
+}
+
 // scheduleLaunchValuesConfigError returns the rule a configuration breaks when it sets launch
 // values on a schedule whose type is not job_template, or "". An unknown type is not judged.
 func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
@@ -847,6 +872,11 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 		return
 	}
 
+	// A legacy config key cannot show in state, so the refresh says so instead of looking clean
+	// (R-28 F-02).
+	if keys := scheduleLegacyConfigKeys(schedule.Config); len(keys) > 0 {
+		resp.Diagnostics.AddWarning("Schedule config holds unmanaged keys", scheduleLegacyConfigDetail(id, keys))
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, state, false))...)
 }
 
@@ -882,6 +912,20 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 
 	svc := stackweaver.NewAnsibleSchedulesService(client)
 	id := state.ID.ValueString()
+
+	// A config write replaces the stored config whole, so it is refused, before any write, when the
+	// stored config holds keys the provider does not manage, rather than drop them (R-28 F-02).
+	if config != nil {
+		current, err := svc.Read(ctx, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading ansible schedule", err.Error())
+			return
+		}
+		if keys := scheduleLegacyConfigKeys(current.Config); len(keys) > 0 {
+			resp.Diagnostics.AddError("Schedule config holds unmanaged keys", scheduleLegacyConfigDetail(id, keys))
+			return
+		}
+	}
 
 	// An unknown planned value is no change: it is never sent, and the response fills it, so an
 	// unconfigured description, which a plan leaves unknown, is not cleared by an edit of another
