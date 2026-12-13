@@ -52,7 +52,7 @@ The following arguments are supported:
 * `organization` - (Required) Name of the organization.
 * `name` - (Required) Name of the binding.
 * `agent_pool_id` - (Optional) ID of the binding's agent pool. Conflicts with `hosted`.
-* `hosted` - (Optional) `true` to choose the hosted capacity's binding, `false` to choose a customer pool's. Conflicts with `agent_pool_id`.
+* `hosted` - (Optional) Left out, the lookup considers every binding of the name. `true` chooses the hosted capacity's binding, and `false` only customer pools' bindings; if several customer bindings still match, set `agent_pool_id` in its place. Conflicts with `agent_pool_id`.
 
 ## Attributes Reference
 

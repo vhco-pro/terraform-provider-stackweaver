@@ -64,7 +64,11 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   (`workspacePoolBindingMove`, `spec/resources/tfe_workspace.md`), so a workspace moves to a binding
   on another pool in one apply without the fallback; that is the documented move, including for a
   workspace that inherits a project or organization binding on the old pool, which cannot change its
-  pool alone. A shared binding is not moved first: the API accepts a project or organization binding
+  pool alone. The move needs the workspace's stored `execution_mode` to be `agent`, or
+  `execution_mode = "agent"` set in the same apply, which the one PATCH then carries: a workspace can
+  run on an agent pool through project or organization defaults while its stored mode is `remote`
+  (`core/settings/agentpool.go:38-62`), and the API refuses a pool for it otherwise with
+  "agent-pool-id needs execution-mode agent" (`applyPoolAssignment`, `workspaces.go:124-132`). A shared binding is not moved first: the API accepts a project or organization binding
   without checking the pools of the consumers that inherit it (`handlers/projects.go:147-153`,
   `handlers/organizations.go:223-232`), and a run of a consumer whose pool does not offer the
   resolved binding is refused (`handlers/terraform/runs.go:779-792`), while clearing it makes them
@@ -74,11 +78,13 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   selection has no provider argument in this version and changes through the UI or
   `PATCH /api/v2/ansible/job-templates/:id`, `/ansible/inventory-sources/:id` or
   `/ansible/inventories/:id` with `identity-binding-id` (`handlers/ansible/playbooks.go:336-337`,
-  `inventory_sources.go:165-166`, `job_types.go:425`). Before the old binding is deleted, project and
-  organization selections are read directly (the resources' `identity_binding_id`, or
-  `identity-binding-id` from `GET /api/v2/projects/:id` and `GET /api/v2/organizations/:name`), and
-  workspaces, job templates, inventory sources and inventories with `stackweaver_effective_settings`,
-  which covers only those four kinds (`routes/routes.go:552-555`; all at `70610744d`).
+  `inventory_sources.go:165-166`, `job_types.go:425`). Before anything changes, every selection of the
+  old binding is recorded: project and organization selections read directly (the resources'
+  `identity_binding_id`, or `identity-binding-id` from `GET /api/v2/projects/:id` and
+  `GET /api/v2/organizations/:name`), and workspaces, job templates, inventory sources and
+  inventories with `stackweaver_effective_settings`, which covers only those four kinds
+  (`routes/routes.go:552-555`; all at `70610744d`). Before the old binding is deleted, each recorded
+  selection is read again and must be the new binding's id, not merely another value.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

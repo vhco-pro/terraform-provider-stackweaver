@@ -47,10 +47,10 @@ refused queue-depth read can be a warning.
 | `memory_limit` | string | Computed | - | - | no | native, `memory-limit` |
 | `limits_required` | bool | Computed | - | - | no | native, `limits-required` |
 | `local_readthrough` | bool | Computed | - | - | no | native, `local-readthrough` |
-| `pending_by_engine` | map(int) | Computed | - | - | no | queue depth, keys `tofu`, `ansible`, `any`; null when refused |
-| `capacity` | int | Computed | - | - | no | queue depth; null when refused |
-| `in_flight` | int | Computed | - | - | no | queue depth, `in-flight`; null when refused |
-| `headroom` | int | Computed | - | - | no | queue depth; null when refused |
+| `pending_by_engine` | map(int) | Computed | - | - | no | queue depth, keys `tofu`, `ansible`, `any`; null when refused or unavailable |
+| `capacity` | int | Computed | - | - | no | queue depth; null when refused or unavailable |
+| `in_flight` | int | Computed | - | - | no | queue depth, `in-flight`; null when refused or unavailable |
+| `headroom` | int | Computed | - | - | no | queue depth; null when refused or unavailable |
 
 ## Wire contract
 
@@ -70,8 +70,11 @@ refused queue-depth read can be a warning.
   organization API key needs `runner:register` on the pool's organization and an owner who may
   manage its agent pools now; an agent token must belong to the pool. A 403 leaves the four queue-depth attributes null, keeps the
   pool and its settings, and returns the warning "Agent pool queue depth not read" with the API's
-  reason and that rule. Any other queue-depth error fails the
-  lookup.
+  reason and that rule. Any other queue-depth failure, a 5xx such as the API's 500 when the queue
+  depth cannot be computed (`agent_pools.go:684-691`) or a transport error, also leaves the four
+  attributes null and keeps the pool and its settings, with the warning "Agent pool queue depth not
+  read" carrying the reason; a configuration that uses only the pool's id still plans. A failed pool
+  lookup or native settings read still fails it.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -88,6 +91,8 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 7. With a key that may read the pool but not its queue depth, the lookup still returns the pool and
    its settings, with the queue-depth attributes null and the warning carrying the API's reason and
    the rule by credential type.
+8. With the queue depth unavailable (a 500 or a lost response), the lookup still returns the pool and
+   its settings, with the queue-depth attributes null and a warning carrying the reason.
 
 ## Runtime criterion
 

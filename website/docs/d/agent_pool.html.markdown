@@ -52,5 +52,7 @@ the rest of the pool:
   owner needs permission to manage the organization's agent pools.
 * An agent token must belong to the pool.
 
-When Stackweaver refuses the queue depth, the data source still returns the pool and its settings,
-leaves the queue-depth attributes null and returns a warning with Stackweaver's reason.
+When Stackweaver refuses the queue depth, or cannot return it (a server error or a lost response),
+the data source still returns the pool and its settings, leaves the queue-depth attributes null and
+returns a warning with the reason. A failure to find the pool or read its settings still fails the
+lookup.

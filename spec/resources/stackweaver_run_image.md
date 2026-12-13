@@ -58,11 +58,13 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   template's or inventory source's direct selection has no provider argument in this version and
   changes through the UI or `PATCH /api/v2/ansible/job-templates/:id` or
   `/ansible/inventory-sources/:id` with `run-image-id` (`handlers/ansible/playbooks.go:336-337`,
-  `inventory_sources.go:165-166` at `70610744d`). Before the old image is deleted, project and
-  organization selections are read directly (the resources' `tofu_run_image_id` and
-  `ansible_run_image_id`, or the API's `tofu-run-image-id` and `ansible-run-image-id`), and workspaces,
-  job templates and inventory sources with `stackweaver_effective_settings`, which covers only
-  workspaces, job templates, inventory sources and inventories (`routes/routes.go:552-555`).
+  `inventory_sources.go:165-166` at `70610744d`). Before anything changes, every selection of the old
+  image is recorded: project and organization selections read directly (the resources'
+  `tofu_run_image_id` and `ansible_run_image_id`, or the API's `tofu-run-image-id` and
+  `ansible-run-image-id`), and workspaces, job templates and inventory sources with
+  `stackweaver_effective_settings`, which covers only workspaces, job templates, inventory sources and
+  inventories (`routes/routes.go:552-555`). Before the old image is deleted, each recorded selection
+  is read again and must be the new image's id, not merely another value.
 - **JSON:API type:** `run-images`. The API's 422 sentences reach the diagnostic unchanged, such as
   "digest must be sha256:<64 lowercase hex characters>".
 - **Import:** `<organization>/<run image id>`. Any other form fails with "the run image import ID must

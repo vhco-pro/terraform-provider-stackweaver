@@ -30,7 +30,7 @@ filters the result.
 | `organization` | string | Required | - | - | no | |
 | `name` | string | Required | - | - | no | |
 | `agent_pool_id` | string | Optional+Computed | - | - | no | narrows the lookup; conflicts with `hosted`; for the hosted binding, the organization's hosted pool id, which the API returns in the `agent-pool` relationship (`core/repository/identity_binding.go:247-272`) |
-| `hosted` | bool | Optional+Computed | - | - | no | narrows to the hosted (`true`) or customer (`false`) bindings; conflicts with `agent_pool_id` |
+| `hosted` | bool | Optional+Computed | - | - | no | omitted: every binding of the name, hosted and customer; `true`: only the hosted capacity's binding; `false`: only customer pools' bindings, and when several still match the error asks for `agent_pool_id` in place of `hosted`; conflicts with `agent_pool_id` |
 | `id` | string | Computed | - | - | no | |
 | `mechanism` | string | Computed | - | - | no | |
 | `service_account` | string | Computed | - | - | no | |
@@ -51,16 +51,20 @@ filters the result.
 - **JSON:API type:** `identity-bindings`.
 - **Errors:** no match is "organization %q has no identity binding named %q"; more than one is
   "organization %q has N identity bindings named %q, on <pools>; set agent_pool_id or hosted to choose
-  one", where each candidate is named by its `agent-pool-name` or "hosted".
+  one", where each candidate is named by its `agent-pool-name` or "hosted"; with `hosted` set, it ends
+  "set agent_pool_id instead of hosted to choose one", since the two conflict.
 
 ## Acceptance criteria (these ARE the test)
 
 1. A binding is found by name and its attributes equal the resource's.
 2. The same name in two pools is an error listing both pools, also when the two matches are on
    pages 1 and 2 of 100 (both pages are requested).
-3. A customer binding named like the hosted one resolves with `hosted = true` and with
-   `agent_pool_id`.
-4. No match is an error naming the organization and name.
+3. A customer binding named like the hosted one: left without `hosted` or `agent_pool_id` the lookup
+   is ambiguous; `hosted = true` resolves the hosted one, `hosted = false` the customer one, and
+   `agent_pool_id` the customer one.
+4. With `hosted = false` and two customer bindings of the name (and a hosted one), the error names
+   both pools and asks for `agent_pool_id` in place of `hosted`; `agent_pool_id` alone resolves one.
+5. No match is an error naming the organization and name.
 
 ## Runtime criterion
 

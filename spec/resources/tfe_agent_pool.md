@@ -77,13 +77,17 @@ resource does not expose it in its schema, so it is not a resource attribute her
   `limits-required`, `local-readthrough`; no request when there are none. On update go-tfe is called
   only when `name` or `organization_scoped` changed, so a change of native settings alone sends only
   the native PATCH. After every read, a native `GET /agent-pools/:id` reads them back.
-- **Refused native settings:** after a create, a refused native PATCH does not fail the create; the
-  resource reads the pool back, saves that state and returns the warning "Agent pool created without
-  its native settings", naming the settings and the API's sentence, so the next plan shows them as an
-  in-place update and the new pool is not tainted. A failed read-back after the create is the warning
-  "Agent pool created but not read back" for the same reason: the pool is saved with the configured
-  values, and the next refresh reads the values Stackweaver holds. On update a refused native PATCH
-  is an error.
+- **Native settings after a create:** neither a failed native PATCH nor a failed read-back fails the
+  create, which would taint the new pool; the create returns one warning that agrees with the saved
+  state (`agentPoolCreateDiagnostics`). The PATCH is reported as refused when the API answered 4xx,
+  with its sentence, and as having an unknown outcome on a 5xx or a transport error. With the
+  read-back, the warning is "Agent pool created without confirmed native settings" and the pool is
+  saved with the values Stackweaver holds, so the next plan shows any setting that did not apply as
+  an in-place update. Without it, the warning is "Agent pool created with unconfirmed native
+  settings" (or "Agent pool created but not read back" when the PATCH succeeded): the pool id is
+  kept, the state holds the configured values, which the warning names as not confirmed, and it asks
+  for a refresh (`terraform apply -refresh-only`) before the next apply. On update a refused native
+  PATCH is an error.
 - **JSON:API type:** `agent-pools`. No write-only fields. The `allowed-workspaces` /
   `allowed-projects` / `excluded-workspaces` relations are managed by the separate
   `stackweaver_agent_pool_*` resources, not this one.

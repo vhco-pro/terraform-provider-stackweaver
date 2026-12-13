@@ -90,25 +90,35 @@ API: `PATCH /api/v2/ansible/job-templates/:id`, `PATCH /api/v2/ansible/inventory
 
 To move consumers to a new binding on the same pool without the fallback:
 
-1. Add the new binding in its own resource block, with its own name, and apply.
-2. Point each consumer that selects the old binding at the new one: the provider arguments above, and
-   the UI or API for job templates, inventory sources and inventories.
-3. Check every selection before deleting the old binding:
+1. Record every selection of the old binding before you change anything:
    * Projects and organizations: read their selection directly, as `identity_binding_id` of the
      `stackweaver_project` or `stackweaver_organization` resource, or `identity-binding-id` from
-     `GET /api/v2/projects/:id` or `GET /api/v2/organizations/:name`. It must not be the old binding.
+     `GET /api/v2/projects/:id` or `GET /api/v2/organizations/:name`.
    * Workspaces, job templates, inventory sources and inventories: read the
      `stackweaver_effective_settings` data source (`object` of `workspace`, `job_template`,
-     `inventory_source` or `inventory`), which covers only these objects.
-     `settings.identity_binding_id.value` must not be the old binding.
-4. Remove the old binding's block, and apply.
+     `inventory_source` or `inventory`), which covers only these objects, and note each one whose
+     `settings.identity_binding_id.value` is the old binding, with its `level`.
+2. Add the new binding in its own resource block, with its own name, and apply.
+3. Point each recorded selection at the new binding: the provider arguments above, and the UI or API
+   for job templates, inventory sources and inventories.
+4. Read every recorded selection again the same way. Each must now be the new binding's ID, not just
+   something other than the old one: an empty value, a default or another binding means that
+   consumer would run with a different identity.
+5. Remove the old binding's block, and apply.
 
 ### Moving a workspace to another pool
 
 A consumer selects only a binding of the pool it runs on. Change the workspace's `agent_pool_id` and
-its `identity_binding_id` together, in the same apply: the provider sends both to Stackweaver in one
-request, so the workspace moves to the new pool's binding without falling back. This is the way to
-move a workspace, including one that inherits a binding from its project or organization.
+its `identity_binding_id` together, in the same apply, and set `execution_mode = "agent"` in that
+apply unless the workspace's own `execution_mode` is already `agent`: the provider sends all three to
+Stackweaver in one request, so the workspace moves to the new pool's binding without falling back.
+This is the way to move a workspace, including one that inherits a binding from its project or
+organization.
+
+A workspace can run on an agent pool through its project's or organization's default execution
+settings while its own `execution_mode` stays `remote`. Stackweaver refuses a pool for such a
+workspace unless the same request sets the mode to `agent`, so without `execution_mode = "agent"` the
+move fails with "agent-pool-id needs execution-mode agent".
 
 A workspace that selects no binding of its own runs with the binding its project or organization
 selects, and Stackweaver refuses a change of its pool alone while that binding is on the old pool.

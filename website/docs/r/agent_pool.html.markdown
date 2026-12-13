@@ -78,12 +78,16 @@ While `limits_required` is `true`, the pool needs at least one limit: clearing t
 with "limits-required needs a cpu-limit or a memory-limit". Set `limits_required = false` in the same
 change, or keep the other limit.
 
-The provider applies these settings in a second request after it creates or updates the pool. If
-Stackweaver refuses them when the pool is created, the pool is still created and saved with the
-values Stackweaver holds, the apply returns a warning naming the settings it could not apply, and
-the next plan shows them as an in-place update. If reading the new pool back fails, the pool is
-still saved, with the configured values, the apply returns a warning, and the next refresh reads the
-values Stackweaver holds. If Stackweaver refuses them on an update, the apply fails.
+The provider applies these settings in a second request after it creates or updates the pool. When
+that request fails after a create, the pool is still created, and the apply returns one warning:
+
+* If Stackweaver refused the settings, or the outcome of the request is unknown (a server error or a
+  lost response), and the pool could be read back, the pool is saved with the values Stackweaver
+  holds, and the next plan shows any setting that did not apply as an in-place update.
+* If the pool could not be read back, it is saved with the configured values, which the warning
+  names as not confirmed. Refresh it (`terraform apply -refresh-only`) before the next apply.
+
+If Stackweaver refuses the settings on an update, the apply fails.
 
 ## Attributes Reference
 

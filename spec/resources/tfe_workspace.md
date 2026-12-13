@@ -137,17 +137,22 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Pool and identity binding together:** the API checks the binding a workspace resolves (its own,
   then its project's, then its organization's) against its pool on every save that changes either,
   and accepts both in one request (`checkIdentityBindingOffered` in
-  `backend/internal/api/v2/handlers/terraform/workspaces.go`). When an update of an agent workspace
-  changes `agent_pool_id` and `identity_binding_id` together, the provider first sends one native
+  `backend/internal/api/v2/handlers/terraform/workspaces.go`). When an update whose planned
+  `execution_mode` is `agent` (stored, or set to `agent` in the same apply) changes `agent_pool_id`
+  and `identity_binding_id` together, the provider first sends one native
   `PATCH /workspaces/:id` with
   `{"data":{"attributes":{"agent-pool-id":"<pool>","execution-mode":"agent","identity-binding-id":"<binding>"},"type":"workspaces"}}`
-  (`workspacePoolBindingMove`), then the go-tfe update, which repeats the same pool with the bytes it
+  (`workspacePoolBindingMove`; `testdata/workspace_gotfe_mode_move.golden` holds go-tfe's bytes when
+  the stored mode was `remote`), then the go-tfe update, which repeats the same pool with the bytes it
   always sent (`testdata/workspace_gotfe_pool_move.golden`), and no second native PATCH repeats the
   binding. The move applies in one step, without passing through the fallback. A workspace that
   selects no binding of its own and inherits one on the old pool cannot change its pool alone: the
   API refuses it until the workspace selects a binding of the new pool in the same apply, which is
   the documented move; moving the shared binding first would break or fall back for the other
-  consumers that inherit it.
+  consumers that inherit it. A workspace that runs on an agent pool through project or organization
+  default execution settings has a stored mode of `remote` (`core/settings/agentpool.go:38-62`); a
+  pool change for it is refused with "agent-pool-id needs execution-mode agent" unless the same
+  apply sets `execution_mode = "agent"`, which the move then carries.
 - **Repeated pool:** on the go-tfe update that repeats the pool, the API skips the identity binding
   check, because neither the pool, the binding nor the mode changes (`checkIdentityBindingOffered`,
   `workspaces.go:349-357`), but still checks the pool's eligibility under the pool lock
