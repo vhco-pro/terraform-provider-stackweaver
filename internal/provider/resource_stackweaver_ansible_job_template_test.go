@@ -125,8 +125,11 @@ func TestAccStackweaverAnsibleJobTemplate_runSettings(t *testing.T) {
 	images, pool, bindings := testAccRunSettingsFixtures(t)
 	org := testAccOrganization()
 	addr := "stackweaver_ansible_job_template.jt"
-	withRetention := strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
-		`resource "stackweaver_ansible_job_template" "jt" {`, "resource \"stackweaver_ansible_job_template\" \"jt\" {\n  retention_days = 30", 1)
+	withRetentionOf := func(days int) string {
+		return strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+			`resource "stackweaver_ansible_job_template" "jt" {`, fmt.Sprintf("resource \"stackweaver_ansible_job_template\" \"jt\" {\n  retention_days = %d", days), 1)
+	}
+	withRetention := withRetentionOf(30)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -176,11 +179,16 @@ func TestAccStackweaverAnsibleJobTemplate_runSettings(t *testing.T) {
 				Check:  testAccCheckJobTemplateRetention(addr, float64(30)),
 			},
 			{
-				// ... and removing it clears it: the API reads null and the next plan is empty.
-				Config: testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+				// ... -1 clears it: the API reads null and the next plan is empty (R-18 F-01).
+				Config: withRetentionOf(-1),
 				Check:  testAccCheckJobTemplateRetention(addr, nil),
 			},
 			{
+				Config:   withRetentionOf(-1),
+				PlanOnly: true,
+			},
+			{
+				// Leaving the argument out keeps what Stackweaver holds: no change is planned.
 				Config:   testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
 				PlanOnly: true,
 			},
@@ -231,10 +239,10 @@ func testAccCheckJobTemplateRetention(addr string, want any) resource.TestCheckF
 	}
 }
 
-// TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention proves R-17 F-01: a template that
-// provider 0.4.1 created with retention_days = -1 keeps its jobs forever. After the upgrade the
-// negative value is refused at plan with the advice to set 0; setting 0 keeps the history (the API
-// reads 0, which keeps jobs forever) and the next plan is empty.
+// TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention proves R-17 F-01 under R-18's rule:
+// provider 0.4.1 stored a negative override as it was, which keeps jobs forever. A stored -1 with -1
+// still configured plans no change, so the history stays (Scope, Not handled). Another stored
+// negative value is refused at plan with the advice; setting 0 keeps the history explicitly.
 func TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -249,34 +257,84 @@ func TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention(t *testing.T)
 		return strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
 			`resource "stackweaver_ansible_job_template" "jt" {`, fmt.Sprintf("resource \"stackweaver_ansible_job_template\" \"jt\" {\n  retention_days = %d", days), 1)
 	}
+	old := map[string]resource.ExternalProvider{"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"}}
+
+	t.Run("stored -1", func(t *testing.T) {
+		resource.Test(t, resource.TestCase{
+			Steps: []resource.TestStep{
+				{ExternalProviders: old, Config: with(-1), Check: testAccCheckJobTemplateRetention(addr, float64(-1))},
+				{ProtoV6ProviderFactories: testAccStackweaverProviders(), Config: with(-1), PlanOnly: true},
+				{
+					ProtoV6ProviderFactories: testAccStackweaverProviders(),
+					Config:                   with(-1),
+					PlanOnly:                 true,
+					Check:                    testAccCheckJobTemplateRetention(addr, float64(-1)),
+				},
+			},
+		})
+	})
+	t.Run("stored -5", func(t *testing.T) {
+		resource.Test(t, resource.TestCase{
+			Steps: []resource.TestStep{
+				{ExternalProviders: old, Config: with(-5), Check: testAccCheckJobTemplateRetention(addr, float64(-5))},
+				{
+					ProtoV6ProviderFactories: testAccStackweaverProviders(),
+					Config:                   with(-5),
+					PlanOnly:                 true,
+					ExpectError:              regexp.MustCompile(`retention_days\s+must\s+be\s+0\s+or\s+more,\s+or\s+-1\s+to\s+inherit`),
+				},
+				{
+					ProtoV6ProviderFactories: testAccStackweaverProviders(),
+					Config:                   with(0),
+					Check:                    testAccCheckJobTemplateRetention(addr, float64(0)),
+				},
+				{ProtoV6ProviderFactories: testAccStackweaverProviders(), Config: with(0), PlanOnly: true},
+			},
+		})
+	})
+}
+
+// TestAccStackweaverAnsibleJobTemplate_upgradeKeepsAPIRetention proves R-18 F-01: a template managed by
+// provider 0.4.1 without retention_days gets retention 0 (keep forever) through the API; after the
+// upgrade, with the configuration unchanged, the plan is empty and the override survives an apply.
+func TestAccStackweaverAnsibleJobTemplate_upgradeKeepsAPIRetention(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	_, pool, _ := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_job_template.jt"
+	config := testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", "")
+	var id string
 
 	resource.Test(t, resource.TestCase{
 		Steps: []resource.TestStep{
 			{
-				ExternalProviders: map[string]resource.ExternalProvider{
-					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				ExternalProviders: map[string]resource.ExternalProvider{"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"}},
+				Config:            config,
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
 				},
-				Config: with(-1),
-				Check:  testAccCheckJobTemplateRetention(addr, float64(-1)),
 			},
 			{
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/job-templates/"+id, map[string]any{
+						"data": map[string]any{"type": "ansible-job-templates", "attributes": map[string]any{"retention-days": 0}},
+					}, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("setting retention 0 through the API: status %d, %v", status, err)
+					}
+				},
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config:                   with(-1),
-				PlanOnly:                 true,
-				ExpectError:              regexp.MustCompile(`set\s+retention_days\s+=\s+0`),
-			},
-			{
-				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config:                   with(0),
+				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: testAccCheckJobTemplateRetention(addr, float64(0)),
-			},
-			{
-				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config:                   with(0),
-				PlanOnly:                 true,
 			},
 		},
 	})
