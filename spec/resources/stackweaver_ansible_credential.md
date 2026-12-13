@@ -62,7 +62,7 @@ Provider consequences:
 | `project_id` | string (uuid) | Optional | no | server default | no | null → org-scoped; omitted on create resolves to the org's `default` project; updatable in place |
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional | no | `""` | no | |
-| `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the write-only `password`; launchers pull run images with it and it never reaches a job |
+| `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
 | `username` | string | Optional | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
