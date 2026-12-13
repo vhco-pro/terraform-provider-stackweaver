@@ -1,32 +1,48 @@
 # Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
 name: CI
+
+# vhco-pro/go-release-workflow, separate-workflows arrangement, as in
+# vhco-pro/terraform-provider-garage.
+# Needs: RELEASE_APP_CLIENT_ID (variable), RELEASE_APP_PRIVATE_KEY (secret).
+# The App's tag push starts release.yml; so does a tag pushed by hand.
+#
+# Runs on branch pushes, not pull_request: GitVersion needs the real branch,
+# and a PR shows these push checks on its head commit.
 on:
-  pull_request:
-    paths-ignore:
-      - "*.md"
-      - "website/**"
-      - "docs/**"
-      - "spec/**"
-      - "plan/**"
   push:
-    branches: [main]
+    branches: ['**']
     paths-ignore:
       - "*.md"
       - "website/**"
       - "docs/**"
       - "spec/**"
       - "plan/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Formatting, module tidiness, vet, tests, build and lint of the whole module.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: michielvha/go-ci-action@7d5d693ed95045102da4b2537b22d14c03f97408 # v0.1.6
+
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: go build ./...
@@ -35,11 +51,26 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # Native client codecs (whole package) + every provider unit test.
       # TestAcc* need a live stack + TFE_TOKEN (they build a client before the TF_ACC skip) and
       # TestConfigureEnvOrganization needs TFE_TOKEN, so those run locally with the acceptance tests.
       - run: make test
+
+  # Tags main, and a branch whose open PR has the release:preview label at this
+  # commit. Every other run only calculates the version.
+  version:
+    needs: [verify, build, unit]
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: vhco-pro/version-workflow/.github/workflows/version.yml@24b50f46bd54bf5a44c05c961ea8eafb94a7dfcb # v0.1.6
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+    secrets:
+      release-app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

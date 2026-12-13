@@ -9,24 +9,32 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"strings"
 
+	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
 func resourceTFEOrganization() *schema.Resource {
-	return &schema.Resource{
-		Create: resourceTFEOrganizationCreate,
-		Read:   resourceTFEOrganizationRead,
-		Update: resourceTFEOrganizationUpdate,
-		Delete: resourceTFEOrganizationDelete,
+	r := &schema.Resource{
+		// Stackweaver delta: create is a CreateContext so a refused native PATCH can be a
+		// warning (see the native settings block below).
+		CreateContext: resourceTFEOrganizationCreate,
+		Read:          resourceTFEOrganizationRead,
+		Update:        resourceTFEOrganizationUpdate,
+		Delete:        resourceTFEOrganizationDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
+
+		// Stackweaver delta: plans a configured "" reset of a native string setting.
+		CustomizeDiff: organizationNativeCustomizeDiff,
 
 		Schema: map[string]*schema.Schema{
 			"name": {
@@ -129,9 +137,15 @@ func resourceTFEOrganization() *schema.Resource {
 			},
 		},
 	}
+
+	// Stackweaver delta: the native organization settings (see the native settings block below).
+	for k, s := range organizationNativeSchema() {
+		r.Schema[k] = s
+	}
+	return r
 }
 
-func resourceTFEOrganizationCreate(d *schema.ResourceData, meta interface{}) error {
+func resourceTFEOrganizationCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	config := meta.(ConfiguredClient)
 
 	// Get the organization name.
@@ -146,12 +160,20 @@ func resourceTFEOrganizationCreate(d *schema.ResourceData, meta interface{}) err
 	log.Printf("[DEBUG] Create new organization: %s", name)
 	org, err := config.Client.Organizations.Create(ctx, options)
 	if err != nil {
-		return fmt.Errorf("Error creating the new organization %s: %w", name, err)
+		return diag.Errorf("Error creating the new organization %s: %s", name, err)
 	}
 
 	d.SetId(org.Name)
 
-	return resourceTFEOrganizationUpdate(d, meta)
+	// Stackweaver delta: the create always sends go-tfe's update, as before; then it applies the
+	// configured native settings, where a refusal is a warning, so the new organization is saved
+	// untainted with the values read back.
+	if err := resourceTFEOrganizationUpdateTFE(d, config); err != nil {
+		return diag.FromErr(err)
+	}
+	diags := organizationNativeCreate(ctx, d, config)
+
+	return append(diags, diag.FromErr(resourceTFEOrganizationRead(d, meta))...)
 }
 
 func resourceTFEOrganizationRead(d *schema.ResourceData, meta interface{}) error {
@@ -195,12 +217,38 @@ func resourceTFEOrganizationRead(d *schema.ResourceData, meta interface{}) error
 		d.Set("default_project_id", org.DefaultProject.ID)
 	}
 
-	return nil
+	// Stackweaver delta: read the native organization settings.
+	return organizationNativeRead(ctx, d, config)
 }
 
 func resourceTFEOrganizationUpdate(d *schema.ResourceData, meta interface{}) error {
 	config := meta.(ConfiguredClient)
 
+	// Stackweaver delta: go-tfe is called only when a TFE attribute changed, so an update of the
+	// native settings alone sends only the native PATCH. When it is called its request is
+	// unchanged.
+	if d.HasChanges(organizationTFEAttributes...) {
+		if err := resourceTFEOrganizationUpdateTFE(d, config); err != nil {
+			return err
+		}
+	}
+
+	// Stackweaver delta: apply the changed native settings to the name go-tfe returned; on update
+	// a refusal is an error, returned after the organization is read back so state holds what the
+	// server has.
+	if err := organizationNativeUpdate(ctx, d, config); err != nil {
+		if readErr := resourceTFEOrganizationRead(d, meta); readErr != nil {
+			return fmt.Errorf("%w; reading the organization back: %w", err, readErr)
+		}
+		return err
+	}
+
+	return resourceTFEOrganizationRead(d, meta)
+}
+
+// resourceTFEOrganizationUpdateTFE sends go-tfe's organization update (Stackweaver delta: the
+// body of the upstream update, unchanged, so create and update share it).
+func resourceTFEOrganizationUpdateTFE(d *schema.ResourceData, config ConfiguredClient) error {
 	// Create a new options struct.
 	options := tfe.OrganizationUpdateOptions{
 		Name:  tfe.String(d.Get("name").(string)),
@@ -287,7 +335,7 @@ func resourceTFEOrganizationUpdate(d *schema.ResourceData, meta interface{}) err
 
 	d.SetId(org.Name)
 
-	return resourceTFEOrganizationRead(d, meta)
+	return nil
 }
 
 func resourceTFEOrganizationDelete(d *schema.ResourceData, meta interface{}) error {
@@ -304,3 +352,231 @@ func resourceTFEOrganizationDelete(d *schema.ResourceData, meta interface{}) err
 
 	return nil
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native organization settings
+// ---------------------------------------------------------------------------
+//
+// The nine settings below are not part of the TFE API. They travel in one native
+// PATCH /organizations/:name after the go-tfe create or update (nativePatch, native_seam.go), to the
+// name go-tfe returned, and are read with a native GET after every read (nativeRead). They are
+// Optional and Computed with no default, so a configuration that does not name them, a TFE
+// configuration included, plans no change; removing one from the configuration keeps the server
+// value. A configuration resets one by setting its reset value: 0 for run_timeout and
+// cache_size_limit, "" for the run images, the identity binding, the default OpenTofu version
+// (sent as null, the API's clear) and the ad hoc module list.
+
+// organizationTFEAttributes are the attributes go-tfe's update sends.
+var organizationTFEAttributes = []string{
+	"name", "email", "session_timeout_minutes", "session_remember_minutes", "collaborator_auth_policy",
+	"owners_team_saml_role_id", "cost_estimation_enabled",
+	"send_passing_statuses_for_untriggered_speculative_plans", "aggregated_commit_status_enabled",
+	"assessments_enforced", "allow_force_delete_workspaces", "speculative_plan_management_enabled",
+	"user_tokens_enabled", "enforce_hyok", "stacks_enabled", "max_ttl_enabled",
+}
+
+// organizationNativeSettings maps each native setting to its wire key and type.
+var organizationNativeSettings = []struct {
+	key, wire string
+	typ       schema.ValueType
+}{
+	{"default_terraform_version", "default-terraform-version", schema.TypeString},
+	{"allow_stored_vcs_credentials_on_agent_pools", "allow-stored-vcs-credentials-on-agent-pools", schema.TypeBool},
+	{"run_timeout", "run-timeout", schema.TypeInt},
+	{"tofu_run_image_id", "tofu-run-image-id", schema.TypeString},
+	{"ansible_run_image_id", "ansible-run-image-id", schema.TypeString},
+	{"identity_binding_id", "identity-binding-id", schema.TypeString},
+	{"cache_size_limit", "cache-size-limit", schema.TypeInt},
+	{"ansible_job_retention_days", "ansible-job-retention-days", schema.TypeInt},
+	{"ansible_adhoc_modules", "ansible-adhoc-modules", schema.TypeString},
+}
+
+// organizationNativeSchema returns the schema of the native settings.
+func organizationNativeSchema() map[string]*schema.Schema {
+	return map[string]*schema.Schema{
+		"default_terraform_version": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+		"allow_stored_vcs_credentials_on_agent_pools": {
+			Type:     schema.TypeBool,
+			Optional: true,
+			Computed: true,
+		},
+		"run_timeout": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.IntBetween(0, 86400),
+		},
+		"tofu_run_image_id": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+		"ansible_run_image_id": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+		"identity_binding_id": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+		"cache_size_limit": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.IntAtLeast(0),
+		},
+		"ansible_job_retention_days": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.IntAtLeast(0),
+		},
+		"ansible_adhoc_modules": {
+			Type:     schema.TypeString,
+			Optional: true,
+			Computed: true,
+		},
+	}
+}
+
+// levelConfigured returns the configured value of attribute key in the raw configuration, or
+// false when the configuration does not set it.
+func levelConfigured(raw cty.Value, key string) (any, bool) {
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute(key) {
+		return nil, false
+	}
+	v := raw.GetAttr(key)
+	if v.IsNull() || !v.IsKnown() {
+		return nil, false
+	}
+	switch v.Type() {
+	case cty.String:
+		return v.AsString(), true
+	case cty.Bool:
+		return v.True(), true
+	case cty.Number:
+		n, _ := v.AsBigFloat().Int64()
+		return int(n), true
+	default:
+		return nil, false
+	}
+}
+
+// organizationNativeChanges returns the native attributes to PATCH, by wire key, and the setting
+// names they come from: on create every setting the configuration sets, on update those whose
+// configured value differs from state. The values come from the raw configuration, so a
+// configured reset to "", which the plan holds as known after apply, is sent as "".
+func organizationNativeChanges(d *schema.ResourceData, create bool) (map[string]any, []string) {
+	raw := d.GetRawConfig()
+	changed := map[string]any{}
+	var keys []string
+	for _, s := range organizationNativeSettings {
+		v, ok := levelConfigured(raw, s.key)
+		if !ok {
+			continue
+		}
+		if !create {
+			old, _ := d.GetChange(s.key)
+			if fmt.Sprint(old) == fmt.Sprint(v) {
+				continue
+			}
+		}
+		// The API keeps the default version on "" and clears it on null.
+		if s.key == "default_terraform_version" && v == "" {
+			v = nil
+		}
+		changed[s.wire] = v
+		keys = append(keys, s.key)
+	}
+	return changed, keys
+}
+
+// organizationNativeCreate applies the configured native settings of a new organization. A
+// refusal is returned as a warning naming the settings, so the create succeeds and the next plan
+// shows them as an in-place update.
+func organizationNativeCreate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) diag.Diagnostics {
+	changed, keys := organizationNativeChanges(d, true)
+	if err := config.nativePatch(ctx, "/organizations/"+d.Id(), "organizations", changed); err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Organization created without its native settings",
+			Detail: fmt.Sprintf("Stackweaver created organization %s but did not apply %s: %s. "+
+				"The organization is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
+				d.Id(), strings.Join(keys, ", "), err),
+		}}
+	}
+	return nil
+}
+
+// organizationNativeUpdate applies the native settings whose configured value changed.
+func organizationNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	changed, keys := organizationNativeChanges(d, false)
+	if err := config.nativePatch(ctx, "/organizations/"+d.Id(), "organizations", changed); err != nil {
+		return fmt.Errorf("updating the native settings %s of organization %s: %w", strings.Join(keys, ", "), d.Id(), err)
+	}
+	return nil
+}
+
+// organizationNativeRead reads the native settings of the organization into state. A null run
+// image or binding id reads as "", an absent number as 0.
+func organizationNativeRead(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+	if d.Id() == "" {
+		return nil
+	}
+	attrs, err := config.nativeRead(ctx, "/organizations/"+d.Id())
+	if err != nil {
+		return fmt.Errorf("reading the native settings of organization %s: %w", d.Id(), err)
+	}
+	for _, s := range organizationNativeSettings {
+		var v any
+		switch s.typ {
+		case schema.TypeString:
+			v, _ = nativeString(attrs, s.wire)
+		case schema.TypeBool:
+			v, _ = nativeBool(attrs, s.wire)
+		default:
+			n, _ := nativeInt(attrs, s.wire)
+			v = int(n)
+		}
+		if err := d.Set(s.key, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// organizationNativeCustomizeDiff plans a configured "" for a native string setting whose state
+// is not empty. The legacy SDK otherwise reads a configured "" over a set Computed string as unset
+// and plans nothing; with SetNew the plan shows an in-place update known after apply.
+func organizationNativeCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	if diff.Id() == "" {
+		return nil
+	}
+	raw := diff.GetRawConfig()
+	for _, s := range organizationNativeSettings {
+		if s.typ != schema.TypeString {
+			continue
+		}
+		v, ok := levelConfigured(raw, s.key)
+		if !ok || v != "" {
+			continue
+		}
+		if old, _ := diff.GetChange(s.key); old == "" {
+			continue
+		}
+		if err := diff.SetNew(s.key, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

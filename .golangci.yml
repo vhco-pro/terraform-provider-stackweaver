@@ -121,6 +121,25 @@ linters:
       - linters:
           - goconst
         path: (.+)_test\.go
+      # Stackweaver: findings in code inherited from upstream that the release's go-ci-action
+      # lint would otherwise fail on. Native code (internal/stackweaver/ and *_stackweaver_*
+      # files) stays fully linted. plan/plan.md keeps unregistered upstream code dead, not
+      # deleted, so forked files still diff cleanly against upstream for backports.
+      - linters:
+          - unused
+        path-except: (internal/stackweaver/|_stackweaver_)
+      - linters:
+          - staticcheck
+        path-except: (internal/stackweaver/|_stackweaver_)
+        text: (SA1019|QF1012)
+      - linters:
+          - gocritic
+        path-except: (internal/stackweaver/|_stackweaver_)
+        text: sprintfQuotedString
+      - linters:
+          - gosec
+        path: internal/(logging|client)/
+        text: G706
     paths:
       - third_party$
       - builtin$

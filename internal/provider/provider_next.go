@@ -178,6 +178,12 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewRunImageDataSource,
 		NewHostedCapacityDataSource,
 		NewEffectiveSettingsDataSource,
+		NewPlatformAdminsDataSource,
+		NewPlatformSettingsDataSource,
+		NewVCSConnectionDataSource,
+		NewWorkItemDataSource,
+		NewWorkItemsDataSource,
+		NewRunPlacementDataSource,
 	}
 }
 
@@ -234,6 +240,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewIdentityBindingResource,
 		NewPullSecretResource,
 		NewRunImageResource,
+		// Platform administration (stackweaver_* only, no tfe_ alias).
+		NewPlatformAdminResource,
 	}
 }
 

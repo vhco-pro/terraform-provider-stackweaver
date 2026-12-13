@@ -160,10 +160,10 @@ type jobTemplateResource struct {
 		UpdatedAt         string         `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
-		Project    jsonAPIRelationship `json:"project"`
-		Playbook   jsonAPIRelationship `json:"playbook"`
-		Inventory  jsonAPIRelationship `json:"inventory"`
-		AgentPool  jsonAPIRelationship `json:"agent-pool"`
+		Project   jsonAPIRelationship `json:"project"`
+		Playbook  jsonAPIRelationship `json:"playbook"`
+		Inventory jsonAPIRelationship `json:"inventory"`
+		AgentPool jsonAPIRelationship `json:"agent-pool"`
 	} `json:"relationships"`
 }
 

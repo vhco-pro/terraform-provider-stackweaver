@@ -56,6 +56,8 @@ type AnsibleJob struct {
 	HostsChanged     int
 	HostsFailed      int
 	HostsUnreachable int
+	// Placement is where the job was placed, the record runs and work items carry.
+	Placement PlacementRecord
 }
 
 // terminalJobStatuses are the statuses at which a job has stopped executing.
@@ -100,6 +102,7 @@ type jobResource struct {
 		HostsChanged     int                    `json:"hosts-changed"`
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
+		Placement        PlacementRecord        `json:"placement"`
 	} `json:"attributes"`
 	Relationships struct {
 		Template jsonAPIRelationship `json:"template"`
@@ -116,6 +119,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsChanged:     r.Attributes.HostsChanged,
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
+		Placement:        r.Attributes.Placement,
 	}
 	if r.Attributes.StartedAt != nil {
 		j.StartedAt = *r.Attributes.StartedAt

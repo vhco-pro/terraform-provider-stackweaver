@@ -38,7 +38,7 @@ divergence is captured as a documented usage/migration note in its per-resource 
 |---|---|---|
 | `go-tfe (clean)` | 39 (5 with a documented value-level divergence note) | 22 (3 with a note) |
 | `go-tfe + wrapper` | **0** | **0** |
-| `native client` | 20 (the Stackweaver-native Ansible/AWX + runner surface), plus 1 ephemeral resource | 14 |
+| `native client` | 21 (the Stackweaver-native Ansible/AWX, runner and platform surface), plus 1 ephemeral resource | 20 |
 
 This verdict is provisional on each per-resource spec confirming its wire contract; the signal (0
 struct-shape divergences across 39 resources) is overwhelming, but each `spec/<name>.md` re-checks it.
@@ -103,7 +103,7 @@ backing API and are **not** in v0.1.
 |---|---|---|
 | `tfe_organization_members` | none | spec'd |
 | `tfe_organization_membership` | none | spec'd |
-| `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet) | spec'd |
+| `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet); Stackweaver adds the platform role `is_site_admin`, `platform_admin_declared` and `can_create_organizations` | spec'd |
 | `tfe_workspace` | none | spec'd |
 | `tfe_workspace_ids` | **YES** - `tag_names`/`exclude_tags` match on effective-tag **key** (any value) | spec'd |
 | `tfe_project` | none | spec'd |
@@ -135,7 +135,7 @@ passed its acceptance fixture (`test/fixtures/organization/run.sh`) against the 
 |---|---|---|---|
 | `tfe_organization` | resource | none on the wire; declined attributes echoed null/empty/false, user token required to create ([spec](./resources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organization` | data source | none; `two_factor_conformant` always false ([spec](./data-sources/tfe_organization.md)) | implemented (v0.3.0) |
-| `tfe_organizations` | data source | none; `admin = true` unsupported ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
+| `tfe_organizations` | data source | none; `admin = true` needs a platform administrator token ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
 
 ## Native endpoints on JSON:API documents (v0.4.0)
 
@@ -177,7 +177,7 @@ Surfaced while writing the per-resource specs; worth an eyeball before `implemen
 ## Native surface (`origin: native`, `client: native-client`)
 
 Stackweaver-only resources with **no** TFE equivalent - mostly a full AWX-style Ansible subsystem plus
-runner/VCS observability. **Spec'd (20 resources + 14 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 17 native resources in build scope.** Unlike the forked resources
+runner/VCS observability and platform administration. **Spec'd (21 resources + 20 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 18 native resources in build scope.** Unlike the forked resources
 these are real codegen against a new `internal/stackweaver` client. Built after the forked v0.1 waves
 (they depend on the native client existing). See `plan/tasks.md` for the native waves.
 
@@ -197,7 +197,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (20)
+### Native resources (21)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -217,12 +217,13 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_schedule` | ansible | cron; 4 target types |
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
-| `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`) |
+| `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |
+| `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`); computed `placement` record, with `queue_reason` only inside it |
 | `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
 
-### Native data sources (14)
+### Native data sources (20)
 
 | Data source | Notes |
 |---|---|
@@ -233,6 +234,12 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_collections` | pre-installed Galaxy collections (search is a backend stub) |
 | `stackweaver_ansible_adhoc_modules` | effective org ad-hoc allowlist |
 | `stackweaver_webhook_events` | VCS webhook delivery log |
+| `stackweaver_platform_admins` | every platform administrator with `declared`; needs a platform administrator token ([spec](./data-sources/stackweaver_platform_admins.md)) |
+| `stackweaver_platform_settings` | organization creation policy and the read-only deployment block; `mirror` null without a mirror, secrets only as `has_*` ([spec](./data-sources/stackweaver_platform_settings.md)) |
+| `stackweaver_vcs_connection` | one VCS connection by `vcs_provider` and `account_name` or by `installation_id` ([spec](./data-sources/stackweaver_vcs_connection.md)) |
+| `stackweaver_work_item` | one work item with output and placement ([spec](./data-sources/stackweaver_work_item.md)) |
+| `stackweaver_work_items` | newest `limit` work items, filtered by `kind` within that window ([spec](./data-sources/stackweaver_work_items.md)) |
+| `stackweaver_run_placement` | where a run's latest attempt was placed ([spec](./data-sources/stackweaver_run_placement.md)) |
 | `stackweaver_identity_binding` | binding lookup by name across the organization, narrowed by `agent_pool_id` or `hosted` ([spec](./data-sources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | pull Secret by id, or by name within a pool ([spec](./data-sources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | run image by id or name within an organization ([spec](./data-sources/stackweaver_run_image.md)) |

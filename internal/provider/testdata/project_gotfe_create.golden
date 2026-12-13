@@ -1,0 +1,2 @@
+POST /api/v2/organizations/acme/projects
+{"data":{"type":"projects","attributes":{"description":"first","name":"core"}}}

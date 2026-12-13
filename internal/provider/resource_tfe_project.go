@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"regexp"
 
+	"strings"
+
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/jsonapi"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -18,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -51,6 +55,13 @@ type modelTFEProject struct {
 	AutoDestroyActivityDuration types.String `tfsdk:"auto_destroy_activity_duration"`
 	Tags                        types.Map    `tfsdk:"tags"`
 	IgnoreAdditionalTags        types.Bool   `tfsdk:"ignore_additional_tags"`
+
+	// Stackweaver delta: the native project settings (see the native settings block below).
+	TofuVersion       types.String `tfsdk:"tofu_version"`
+	RunTimeout        types.Int64  `tfsdk:"run_timeout"`
+	TofuRunImageID    types.String `tfsdk:"tofu_run_image_id"`
+	AnsibleRunImageID types.String `tfsdk:"ansible_run_image_id"`
+	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
 }
 
 type modelProjectIdentity struct {
@@ -171,6 +182,11 @@ func (r *resourceTFEProject) Schema(ctx context.Context, req resource.SchemaRequ
 			},
 		},
 	}
+
+	// Stackweaver delta: the native project settings (see the native settings block below).
+	for k, a := range projectNativeSchema() {
+		resp.Schema.Attributes[k] = a
+	}
 }
 
 func (r *resourceTFEProject) IdentitySchema(ctx context.Context, req resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
@@ -234,6 +250,10 @@ func (r *resourceTFEProject) Create(ctx context.Context, req resource.CreateRequ
 	if diags.HasError() {
 		return
 	}
+
+	// Stackweaver delta: apply the configured native settings; a refusal is a warning, so the new
+	// project is saved untainted.
+	resp.Diagnostics.Append(r.projectNativeCreate(ctx, plan, &result)...)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &result)...)
 
@@ -307,6 +327,12 @@ func (r *resourceTFEProject) Read(ctx context.Context, req resource.ReadRequest,
 	}
 
 	if diags.HasError() {
+		return
+	}
+
+	// Stackweaver delta: read the native project settings.
+	if err := r.projectNativeRead(ctx, &result); err != nil {
+		resp.Diagnostics.AddError("Error reading project", err.Error())
 		return
 	}
 
@@ -401,6 +427,12 @@ func (r *resourceTFEProject) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
+	// Stackweaver delta: apply the native settings whose configured value changed; on update a
+	// refusal is an error, with state keeping the settings' prior values.
+	if err := r.projectNativeUpdate(ctx, plan, state, &result); err != nil {
+		resp.Diagnostics.AddError("Error updating project", err.Error())
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &result)...)
 
 	currentIdentity := &modelProjectIdentity{}
@@ -449,3 +481,193 @@ func (r *resourceTFEProject) ModifyPlan(ctx context.Context, req resource.Modify
 func (r *resourceTFEProject) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("id"), path.Root("id"), req, resp)
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native project settings
+// ---------------------------------------------------------------------------
+//
+// The five settings below are not part of the TFE API. They travel in one native
+// PATCH /projects/:id after the go-tfe create or update (nativePatch, native_seam.go) and are read
+// with a native GET after every read (nativeRead). They are Optional and Computed with no default,
+// so a configuration that does not name them, a TFE configuration included, plans no change;
+// removing one from the configuration keeps the server value. A configuration resets one to
+// inherit from the organization by setting "" or, for run_timeout, 0.
+
+// projectNativeSchema returns the schema of the native settings. UseStateForUnknown keeps an
+// unconfigured setting at its state value when another attribute changes.
+func projectNativeSchema() map[string]schema.Attribute {
+	str := func(description string) schema.StringAttribute {
+		return schema.StringAttribute{
+			Description:   description,
+			Optional:      true,
+			Computed:      true,
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		}
+	}
+	return map[string]schema.Attribute{
+		"tofu_version": str(`The OpenTofu version the project's workspaces inherit; "" inherits from the organization.`),
+		"run_timeout": schema.Int64Attribute{
+			Description:   "The run timeout in seconds the project's workspaces and job templates inherit, up to 86400; 0 inherits from the organization.",
+			Optional:      true,
+			Computed:      true,
+			PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+			Validators:    []validator.Int64{int64validator.Between(0, 86400)},
+		},
+		"tofu_run_image_id":    str(`The run image of the project's OpenTofu runs; "" inherits from the organization.`),
+		"ansible_run_image_id": str(`The run image of the project's Ansible jobs; "" inherits from the organization.`),
+		"identity_binding_id":  str(`The identity binding the project's runs and jobs use; "" inherits from the organization.`),
+	}
+}
+
+// projectNativeValues returns the native settings of m by wire key.
+func projectNativeValues(m *modelTFEProject) []struct {
+	key, wire string
+	str       *types.String
+	num       *types.Int64
+} {
+	return []struct {
+		key, wire string
+		str       *types.String
+		num       *types.Int64
+	}{
+		{"tofu_version", "tofu-version", &m.TofuVersion, nil},
+		{"run_timeout", "run-timeout", nil, &m.RunTimeout},
+		{"tofu_run_image_id", "tofu-run-image-id", &m.TofuRunImageID, nil},
+		{"ansible_run_image_id", "ansible-run-image-id", &m.AnsibleRunImageID, nil},
+		{"identity_binding_id", "identity-binding-id", &m.IdentityBindingID, nil},
+	}
+}
+
+// projectNativeChanges returns the native attributes to PATCH, by wire key, and the setting names
+// they come from: every setting known in the plan (the configured ones; on update a setting the
+// configuration leaves out keeps its state value) whose value differs from prior, or all of them
+// when prior is nil (create).
+func projectNativeChanges(plan modelTFEProject, prior *modelTFEProject) (map[string]any, []string) {
+	changed := map[string]any{}
+	var keys []string
+	planned := projectNativeValues(&plan)
+	var before []struct {
+		key, wire string
+		str       *types.String
+		num       *types.Int64
+	}
+	if prior != nil {
+		before = projectNativeValues(prior)
+	}
+	for i, s := range planned {
+		var v any
+		switch {
+		case s.str != nil && !s.str.IsUnknown() && !s.str.IsNull():
+			if prior != nil && before[i].str.Equal(*s.str) {
+				continue
+			}
+			v = s.str.ValueString()
+		case s.num != nil && !s.num.IsUnknown() && !s.num.IsNull():
+			if prior != nil && before[i].num.Equal(*s.num) {
+				continue
+			}
+			v = s.num.ValueInt64()
+		default:
+			continue
+		}
+		changed[s.wire] = v
+		keys = append(keys, s.key)
+	}
+	return changed, keys
+}
+
+// projectNativeFill sets each native setting of result to its planned value when the plan knows
+// it, and otherwise to the value read back from the server (null when the read fails), so state
+// matches the plan and holds no unknown.
+func (r *resourceTFEProject) projectNativeFill(ctx context.Context, plan modelTFEProject, result *modelTFEProject) error {
+	read := modelTFEProject{ID: result.ID}
+	var readErr error
+	planned, out := projectNativeValues(&plan), projectNativeValues(result)
+	for _, s := range planned {
+		if (s.str != nil && s.str.IsUnknown()) || (s.num != nil && s.num.IsUnknown()) {
+			readErr = r.projectNativeRead(ctx, &read)
+			break
+		}
+	}
+	got := projectNativeValues(&read)
+	for i, s := range planned {
+		switch {
+		case s.str != nil && !s.str.IsUnknown():
+			*out[i].str = *s.str
+		case s.num != nil && !s.num.IsUnknown():
+			*out[i].num = *s.num
+		case s.str != nil && readErr == nil:
+			*out[i].str = *got[i].str
+		case s.num != nil && readErr == nil:
+			*out[i].num = *got[i].num
+		case s.str != nil:
+			*out[i].str = types.StringNull()
+		default:
+			*out[i].num = types.Int64Null()
+		}
+	}
+	return readErr
+}
+
+// projectNativeCreate applies the configured native settings of a new project and fills result.
+// A refusal is returned as a warning naming the settings, never as an error, because an error
+// from create taints the new project: the configured settings keep their planned values, which
+// Terraform requires of a create, and the next refresh reads the server's, so the next plan shows
+// them as an in-place update.
+func (r *resourceTFEProject) projectNativeCreate(ctx context.Context, plan modelTFEProject, result *modelTFEProject) diag.Diagnostics {
+	var diags diag.Diagnostics
+	changed, keys := projectNativeChanges(plan, nil)
+	if err := r.config.nativePatch(ctx, "/projects/"+result.ID.ValueString(), "projects", changed); err != nil {
+		diags.AddWarning("Project created without its native settings",
+			fmt.Sprintf("Stackweaver created project %s but did not apply %s: %s. "+
+				"The next plan shows the settings as an in-place update.",
+				result.ID.ValueString(), strings.Join(keys, ", "), err))
+	}
+	if err := r.projectNativeFill(ctx, plan, result); err != nil {
+		diags.AddWarning("Project native settings not read",
+			fmt.Sprintf("Stackweaver created project %s but its native settings could not be read: %s. The next refresh reads them.",
+				result.ID.ValueString(), err))
+	}
+	return diags
+}
+
+// projectNativeUpdate applies the native settings whose configured value changed and fills
+// result. On a refusal result keeps the settings' prior values.
+func (r *resourceTFEProject) projectNativeUpdate(ctx context.Context, plan, prior modelTFEProject, result *modelTFEProject) error {
+	changed, keys := projectNativeChanges(plan, &prior)
+	if err := r.config.nativePatch(ctx, "/projects/"+result.ID.ValueString(), "projects", changed); err != nil {
+		for i, s := range projectNativeValues(&prior) {
+			out := projectNativeValues(result)[i]
+			if s.str != nil {
+				*out.str = *s.str
+			} else {
+				*out.num = *s.num
+			}
+		}
+		return fmt.Errorf("updating the native settings %s of project %s: %w", strings.Join(keys, ", "), result.ID.ValueString(), err)
+	}
+	return r.projectNativeFill(ctx, plan, result)
+}
+
+// projectNativeRead reads the native settings of the project into m. A null run image or binding
+// id reads as "", an absent run timeout as 0.
+func (r *resourceTFEProject) projectNativeRead(ctx context.Context, m *modelTFEProject) error {
+	attrs, err := r.config.nativeRead(ctx, "/projects/"+m.ID.ValueString())
+	if err != nil {
+		return fmt.Errorf("reading the native settings of project %s: %w", m.ID.ValueString(), err)
+	}
+	for _, s := range projectNativeValues(m) {
+		if s.str != nil {
+			v, _ := nativeString(attrs, s.wire)
+			*s.str = types.StringValue(v)
+			continue
+		}
+		n, _ := nativeInt(attrs, s.wire)
+		*s.num = types.Int64Value(n)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

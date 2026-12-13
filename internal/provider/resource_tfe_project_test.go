@@ -7,12 +7,18 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
@@ -716,3 +722,354 @@ func testAccCheckTFEProjectAttributesUpdated(
 		return nil
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native project settings
+// ---------------------------------------------------------------------------
+
+// projectNativeTestKeys are the native project settings.
+var projectNativeTestKeys = []string{"tofu_version", "run_timeout", "tofu_run_image_id", "ansible_run_image_id", "identity_binding_id"}
+
+// projectNativeTestConfig returns the configuration of project core in organization acme with
+// settings.
+func projectNativeTestConfig(settings map[string]any) map[string]any {
+	return levelMerge(map[string]any{"name": "core", "organization": "acme", "description": "core project"}, settings)
+}
+
+// projectNativeTestAll sets every native setting.
+func projectNativeTestAll() map[string]any {
+	return map[string]any{
+		"tofu_version": "1.9.0", "run_timeout": 3600, "tofu_run_image_id": "ri-tofu-1",
+		"ansible_run_image_id": "ri-ansible-1", "identity_binding_id": "ib-1",
+	}
+}
+
+// projectNativeTestCreate creates project core with every native setting and returns its state,
+// forgetting the requests the create sent.
+func projectNativeTestCreate(t *testing.T, api *levelAPI, meta ConfiguredClient) map[string]any {
+	t.Helper()
+	state, diags := levelProjectApply(t, meta, nil, projectNativeTestConfig(projectNativeTestAll()))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	return state
+}
+
+// projectNativeTestCheck compares the native settings in state with want.
+func projectNativeTestCheck(t *testing.T, state, want map[string]any) {
+	t.Helper()
+	levelNoUnknowns(t, state)
+	for k, v := range want {
+		if fmt.Sprint(state[k]) != fmt.Sprint(v) {
+			t.Errorf("state %s = %v, want %v", k, state[k], v)
+		}
+	}
+}
+
+func TestProjectNativeSchema(t *testing.T) {
+	_, sch, _ := levelProjectResource(ConfiguredClient{})
+	for _, k := range projectNativeTestKeys {
+		a, ok := sch.Attributes[k]
+		if !ok {
+			t.Errorf("attribute %s is missing", k)
+			continue
+		}
+		if !a.IsOptional() || !a.IsComputed() || a.IsRequired() {
+			t.Errorf("attribute %s must be Optional and Computed", k)
+		}
+	}
+	// No default, never a replacement, and a validator only on the run timeout's range.
+	for _, k := range []string{"tofu_version", "tofu_run_image_id", "ansible_run_image_id", "identity_binding_id"} {
+		a, ok := sch.Attributes[k].(fwschema.StringAttribute)
+		if !ok {
+			t.Errorf("attribute %s is not a string", k)
+			continue
+		}
+		if a.Default != nil || len(a.Validators) != 0 {
+			t.Errorf("attribute %s has a default or a validator", k)
+		}
+		for _, m := range a.PlanModifiers {
+			if strings.Contains(m.Description(context.Background()), "replace") {
+				t.Errorf("attribute %s requires replacement", k)
+			}
+		}
+	}
+	timeout, ok := sch.Attributes["run_timeout"].(fwschema.Int64Attribute)
+	if !ok {
+		t.Fatal("run_timeout is not an int64")
+	}
+	if timeout.Default != nil {
+		t.Error("run_timeout has a default")
+	}
+	for v, valid := range map[int64]bool{-1: false, 0: true, 86400: true, 86401: false} {
+		var diags diag.Diagnostics
+		for _, vd := range timeout.Validators {
+			resp := &validator.Int64Response{}
+			vd.ValidateInt64(context.Background(), validator.Int64Request{ConfigValue: types.Int64Value(v)}, resp)
+			diags.Append(resp.Diagnostics...)
+		}
+		if diags.HasError() == valid {
+			t.Errorf("run_timeout = %d: valid %v, diagnostics %v", v, valid, diags)
+		}
+	}
+}
+
+func TestProjectNativeCreateSendsConfigured(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state, diags := levelProjectApply(t, meta, nil, projectNativeTestConfig(projectNativeTestAll()))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	native := levelWrites(api.take(), false)
+	want := `{"data":{"attributes":{"ansible-run-image-id":"ri-ansible-1","identity-binding-id":"ib-1","run-timeout":3600,` +
+		`"tofu-run-image-id":"ri-tofu-1","tofu-version":"1.9.0"},"type":"projects"}}`
+	if len(native) != 1 || native[0].method != http.MethodPatch || native[0].path != "/api/v2/projects/prj-1" || native[0].body != want {
+		t.Fatalf("native writes = %+v\nwant one PATCH /api/v2/projects/prj-1 %s", native, want)
+	}
+	projectNativeTestCheck(t, state, map[string]any{
+		"tofu_version": "1.9.0", "run_timeout": 3600, "tofu_run_image_id": "ri-tofu-1",
+		"ansible_run_image_id": "ri-ansible-1", "identity_binding_id": "ib-1",
+	})
+
+	// Only the configured settings are sent; the unconfigured ones, unknown in the plan, are saved
+	// with the values read back.
+	api2 := &levelAPI{}
+	meta2 := startLevelAPI(t, api2)
+	state, diags = levelProjectApply(t, meta2, nil, projectNativeTestConfig(map[string]any{"tofu_version": "1.9.0"}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if native := levelWrites(api2.take(), false); len(native) != 1 || native[0].body != `{"data":{"attributes":{"tofu-version":"1.9.0"},"type":"projects"}}` {
+		t.Fatalf("native writes = %+v, want one PATCH of tofu-version", native)
+	}
+	projectNativeTestCheck(t, state, map[string]any{
+		"tofu_version": "1.9.0", "run_timeout": 0, "tofu_run_image_id": "", "ansible_run_image_id": "", "identity_binding_id": "",
+	})
+
+	// None configured: no native PATCH.
+	api3 := &levelAPI{}
+	meta3 := startLevelAPI(t, api3)
+	state, diags = levelProjectApply(t, meta3, nil, projectNativeTestConfig(nil))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if native := levelWrites(api3.take(), false); len(native) != 0 {
+		t.Fatalf("a create without native settings sent %+v", native)
+	}
+	projectNativeTestCheck(t, state, map[string]any{"tofu_version": "", "run_timeout": 0, "tofu_run_image_id": ""})
+}
+
+func TestProjectNativeUpdateCarriesOnlyConfiguredChanges(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state := projectNativeTestCreate(t, api, meta)
+
+	// run_timeout changes, tofu_run_image_id and tofu_version are reset, identity_binding_id
+	// leaves the configuration, ansible_run_image_id stays.
+	settings := projectNativeTestAll()
+	settings["run_timeout"] = 7200
+	settings["tofu_run_image_id"] = ""
+	settings["tofu_version"] = ""
+	delete(settings, "identity_binding_id")
+	state, diags := levelProjectApply(t, meta, state, projectNativeTestConfig(settings))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	native := levelWrites(api.take(), false)
+	want := `{"data":{"attributes":{"run-timeout":7200,"tofu-run-image-id":"","tofu-version":""},"type":"projects"}}`
+	if len(native) != 1 || native[0].body != want {
+		t.Fatalf("native writes = %+v\nwant one PATCH %s", native, want)
+	}
+	if api.projectNative["tofu-run-image-id"] != nil {
+		t.Errorf("the API reads tofu-run-image-id %v, want null", api.projectNative["tofu-run-image-id"])
+	}
+	want2 := map[string]any{
+		"tofu_version": "", "run_timeout": 7200, "tofu_run_image_id": "",
+		"ansible_run_image_id": "ri-ansible-1", "identity_binding_id": "ib-1",
+	}
+	projectNativeTestCheck(t, state, want2)
+	// A refresh reads the same values.
+	projectNativeTestCheck(t, levelProjectRead(t, meta, state), want2)
+}
+
+func TestProjectNativeRemovalPlansNothing(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	state := projectNativeTestCreate(t, api, meta)
+	_, sch, _ := levelProjectResource(meta)
+	plan := levelProjectPlan(t, sch, state, projectNativeTestConfig(nil))
+	if fmt.Sprint(levelSorted(plan)) != fmt.Sprint(levelSorted(state)) {
+		t.Fatalf("removing the native settings from the configuration planned\n%v\nover\n%v", levelSorted(plan), levelSorted(state))
+	}
+}
+
+// TestProjectCreateNativeRefusedWarns: a refused native PATCH after create is a warning; the
+// project saves the planned value of each configured setting and the value read back for each
+// unconfigured one, so state holds no unknown (D-01).
+func TestProjectCreateNativeRefusedWarns(t *testing.T) {
+	const sentence = "invalid level reference: the run image is for ansible jobs, not tofu"
+	api := &levelAPI{refuseStatus: http.StatusUnprocessableEntity, refuseDetail: sentence}
+	meta := startLevelAPI(t, api)
+
+	state, diags := levelProjectApply(t, meta, nil, projectNativeTestConfig(map[string]any{"tofu_run_image_id": "ri-ansible-1"}))
+	if diags.HasError() {
+		t.Fatalf("a refused native PATCH after create returned an error, which taints the project: %v", diags)
+	}
+	if diags.WarningsCount() != 1 {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary() + " " + diags[0].Detail()
+	for _, s := range []string{"tofu_run_image_id", sentence} {
+		if !strings.Contains(msg, s) {
+			t.Errorf("warning %q does not name %q", msg, s)
+		}
+	}
+	projectNativeTestCheck(t, state, map[string]any{
+		"id": "prj-1", "name": "core",
+		// The configured setting keeps its planned value...
+		"tofu_run_image_id": "ri-ansible-1",
+		// ...and the unconfigured ones hold the values read back.
+		"run_timeout": 0, "tofu_version": "", "ansible_run_image_id": "", "identity_binding_id": "",
+	})
+	// The next refresh reads the server's value, so the next plan shows the update.
+	if got := levelProjectRead(t, meta, state)["tofu_run_image_id"]; got != "" {
+		t.Errorf("refreshed tofu_run_image_id = %v, want the server's \"\"", got)
+	}
+
+	// On update a refused native PATCH is an error.
+	refreshed := levelProjectRead(t, meta, state)
+	_, diags = levelProjectApply(t, meta, refreshed, projectNativeTestConfig(map[string]any{"tofu_run_image_id": "ri-ansible-2"}))
+	if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), sentence) {
+		t.Fatalf("a refused native PATCH on update gave %v, want an error with the API sentence", diags)
+	}
+}
+
+// --- acceptance tests ---
+
+func projectAccConfig(name, settings string) string {
+	return fmt.Sprintf(`
+resource "stackweaver_project" "test" {
+  name         = %q
+  organization = %q
+  %s
+}
+`, name, testAccOrganization(), settings)
+}
+
+func projectAccPath(id string) string { return "/projects/" + id }
+
+func TestAccStackweaverProject_nativeSettings(t *testing.T) {
+	levelAccPreCheck(t)
+	const name = "stackweaver_project.test"
+	org := testAccOrganization()
+	projectName := testAccName("lvl-prj")
+	tofuA, tofuB := levelAccRunImage(t, org, "tofu"), levelAccRunImage(t, org, "tofu")
+	ansibleA, ansibleB := levelAccRunImage(t, org, "ansible"), levelAccRunImage(t, org, "ansible")
+	pool := levelAccAgentPool(t, org)
+	bindingA, bindingB := levelAccBinding(t, pool), levelAccBinding(t, pool)
+
+	settings := func(version string, timeout int, tofu, ansible, binding string) string {
+		return fmt.Sprintf(`
+  tofu_version         = %q
+  run_timeout          = %d
+  tofu_run_image_id    = %q
+  ansible_run_image_id = %q
+  identity_binding_id  = %q
+`, version, timeout, tofu, ansible, binding)
+	}
+	apiB := map[string]any{
+		"tofu-version": "1.10.0", "run-timeout": 7200, "tofu-run-image-id": tofuB,
+		"ansible-run-image-id": ansibleB, "identity-binding-id": bindingB,
+	}
+	update := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: projectAccConfig(projectName, settings("1.9.0", 3600, tofuA, ansibleA, bindingA)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(name, "tofu_version", "1.9.0"),
+					resource.TestCheckResourceAttr(name, "run_timeout", "3600"),
+					resource.TestCheckResourceAttr(name, "tofu_run_image_id", tofuA),
+					resource.TestCheckResourceAttr(name, "ansible_run_image_id", ansibleA),
+					resource.TestCheckResourceAttr(name, "identity_binding_id", bindingA),
+					levelAccCheckAPI(t, name, projectAccPath, map[string]any{
+						"tofu-version": "1.9.0", "run-timeout": 3600, "tofu-run-image-id": tofuA,
+						"ansible-run-image-id": ansibleA, "identity-binding-id": bindingA,
+					}),
+				),
+			},
+			{
+				Config:           projectAccConfig(projectName, settings("1.10.0", 7200, tofuB, ansibleB, bindingB)),
+				ConfigPlanChecks: update,
+				Check:            levelAccCheckAPI(t, name, projectAccPath, apiB),
+			},
+			{
+				ResourceName:      name,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// Removing them from the configuration plans no change and leaves the API values.
+				Config: projectAccConfig(projectName, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: levelAccCheckAPI(t, name, projectAccPath, apiB),
+			},
+			{
+				Config:           projectAccConfig(projectName, settings("", 0, "", "", "")),
+				ConfigPlanChecks: update,
+				Check: levelAccCheckAPI(t, name, projectAccPath, map[string]any{
+					"tofu-version": "", "run-timeout": 0, "tofu-run-image-id": nil,
+					"ansible-run-image-id": nil, "identity-binding-id": nil,
+				}),
+			},
+		},
+	})
+}
+
+func TestAccStackweaverProject_createNativeRefused(t *testing.T) {
+	levelAccPreCheck(t)
+	const name = "stackweaver_project.test"
+	org := testAccOrganization()
+	projectName := testAccName("lvl-prj")
+	tofu, ansible := levelAccRunImage(t, org, "tofu"), levelAccRunImage(t, org, "ansible")
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				// The API refuses an Ansible image as the OpenTofu run image (422); the create warns
+				// and keeps the project untainted, so the post-apply plan shows the update.
+				Config:             projectAccConfig(projectName, fmt.Sprintf("tofu_run_image_id = %q", ansible)),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					levelAccNotTainted(name),
+					levelAccCheckAPI(t, name, projectAccPath, map[string]any{"tofu-run-image-id": nil}),
+				),
+			},
+			{
+				Config: projectAccConfig(projectName, fmt.Sprintf("tofu_run_image_id = %q", tofu)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: levelAccCheckAPI(t, name, projectAccPath, map[string]any{"tofu-run-image-id": tofu}),
+			},
+		},
+	})
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

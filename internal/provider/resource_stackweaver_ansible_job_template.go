@@ -70,8 +70,8 @@ type modelStackweaverAnsibleJobTemplate struct {
 
 // modelFromJobTemplate maps a native job template into the resource model. The
 // organization is carried from the caller because the API does not echo it.
-func modelFromJobTemplate(ctx context.Context, t *stackweaver.AnsibleJobTemplate, organization string) (modelStackweaverAnsibleJobTemplate, error) {
-	extraVars, err := extraVarsToMap(ctx, t.ExtraVars)
+func modelFromJobTemplate(t *stackweaver.AnsibleJobTemplate, organization string) (modelStackweaverAnsibleJobTemplate, error) {
+	extraVars, err := extraVarsToMap(t.ExtraVars)
 	if err != nil {
 		return modelStackweaverAnsibleJobTemplate{}, err
 	}
@@ -126,7 +126,7 @@ func modelFromJobTemplate(ctx context.Context, t *stackweaver.AnsibleJobTemplate
 // extraVarsToMap converts the native extra-vars map into a Terraform string map,
 // stringifying non-string scalar values. A nil/empty map becomes an empty (not
 // null) map so an omitted, server-defaulted "{}" settles without drift.
-func extraVarsToMap(ctx context.Context, raw map[string]any) (types.Map, error) {
+func extraVarsToMap(raw map[string]any) (types.Map, error) {
 	elems := make(map[string]attr.Value, len(raw))
 	for k, v := range raw {
 		if v == nil {
@@ -430,7 +430,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		}
 	}
 
-	model, err := modelFromJobTemplate(ctx, template, plan.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, plan.Organization.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
@@ -466,7 +466,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Read(ctx context.Context, req re
 	}
 
 	// The API does not echo the organization; carry it from prior state.
-	model, err := modelFromJobTemplate(ctx, template, state.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, state.Organization.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
@@ -548,7 +548,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		return
 	}
 
-	model, err := modelFromJobTemplate(ctx, template, plan.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, plan.Organization.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return

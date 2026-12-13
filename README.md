@@ -53,9 +53,22 @@ and reads only that shape. The resources and data sources this concerns are
 `stackweaver_vcs_repositories`, `stackweaver_vcs_repository_branches`, `stackweaver_vcs_yaml_files`
 and `stackweaver_ansible_vcs_playbook_files`.
 
+The Stackweaver settings of `stackweaver_organization`, `stackweaver_project` and
+`stackweaver_workspace` (run timeouts, run images, identity bindings, the default OpenTofu version,
+the cache size limit, Ansible job retention and ad hoc modules, and the stored VCS credential switch)
+need Stackweaver 5.130.0 or later.
+
 Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. Provider v0.3.0 and
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
+
+The platform administration and discovery surfaces work with Stackweaver 5.137.1 and later:
+`stackweaver_platform_admin`, `stackweaver_platform_admins`, `stackweaver_platform_settings`,
+`stackweaver_vcs_connection`, `stackweaver_work_item`, `stackweaver_work_items`,
+`stackweaver_run_placement`, the `is_site_admin`, `platform_admin_declared` and
+`can_create_organizations` attributes of `stackweaver_current_user`, and the `placement` attribute
+of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
+need a user token minted with the platform administrator checkbox.
 
 ## Documentation
 
@@ -71,8 +84,48 @@ make fmt vet lint # format, vet, lint
 ```
 
 Run acceptance tests against a live Stackweaver stack with a Terraform CLI dev override
-(`~/.terraformrc` `dev_overrides` → the built binary; see the Registry docs). CI runs build + unit;
+(`~/.terraformrc` `dev_overrides` pointing at the built binary; see the Registry docs). CI runs build + unit;
 full acceptance is driven locally because it needs a running stack.
+
+## Releases
+
+Releases follow the shared vhco delivery standard
+([tag-driven Go releases](https://github.com/vhco-pro/docs/blob/main/knowledge/tag-driven-go-releases.md)),
+in the same arrangement as
+[terraform-provider-garage](https://github.com/vhco-pro/terraform-provider-garage):
+
+1. Every branch push runs CI (`.github/workflows/ci.yml`): the shared
+   [go-ci-action](https://github.com/michielvha/go-ci-action) plus the build and unit jobs.
+2. When the checks pass on `main`, [version-workflow](https://github.com/vhco-pro/version-workflow)
+   computes the next version with GitVersion's bundled configuration from the Conventional
+   Commit subjects (`feat` is minor; `fix`, `chore`, `perf`, `refactor` and `revert` are patch) and
+   pushes the exact `vX.Y.Z` tag. A branch whose open PR carries the `release:preview` label
+   gets a prerelease tag instead; every other branch only computes the version.
+3. The tag push starts `.github/workflows/release.yml`, which calls
+   [go-release-workflow](https://github.com/vhco-pro/go-release-workflow): it checks the tagged
+   source again, then GoReleaser builds, signs the SHA256SUMS and publishes the GitHub release
+   the Terraform Registry ingests.
+
+The repository needs the `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret
+of the `vhco-release-bot` App, and the `GPG_PRIVATE_KEY` secret holding the signing key below.
+
+### Verify a release
+
+Each release publishes `terraform-provider-stackweaver_<version>_SHA256SUMS` and its detached
+signature `terraform-provider-stackweaver_<version>_SHA256SUMS.sig`, made with the VHCO Pro release
+signing key registered for the `vhco-pro` Terraform Registry namespace. The public key is
+[`release-signing-key.asc`](release-signing-key.asc), and its primary fingerprint is:
+
+```text
+9A5CD8F7CF9617B1C57F359ED61B8A7F2C06BAB6
+```
+
+```sh
+gpg --import release-signing-key.asc
+gpg --fingerprint release@vhco.pro
+gpg --verify terraform-provider-stackweaver_<version>_SHA256SUMS.sig terraform-provider-stackweaver_<version>_SHA256SUMS
+shasum -a 256 --check --ignore-missing terraform-provider-stackweaver_<version>_SHA256SUMS
+```
 
 ## License
 

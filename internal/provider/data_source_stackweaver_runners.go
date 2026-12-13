@@ -46,18 +46,18 @@ type modelStackweaverRunners struct {
 
 // modelRunnerElem is one element of the computed runners list.
 type modelRunnerElem struct {
-	ID               types.String `tfsdk:"id"`
-	Name             types.String `tfsdk:"name"`
-	AgentPoolID      types.String `tfsdk:"agent_pool_id"`
-	RunnerType       types.String `tfsdk:"runner_type"`
-	Status           types.String `tfsdk:"status"`
-	Hostname         types.String `tfsdk:"hostname"`
-	OSType           types.String `tfsdk:"os_type"`
-	AgentVersion     types.String `tfsdk:"agent_version"`
-	Labels           types.List   `tfsdk:"labels"`
-	TofuVersion types.String `tfsdk:"tofu_version"`
-	AnsibleVersion   types.String `tfsdk:"ansible_version"`
-	LastHeartbeatAt  types.String `tfsdk:"last_heartbeat_at"`
+	ID              types.String `tfsdk:"id"`
+	Name            types.String `tfsdk:"name"`
+	AgentPoolID     types.String `tfsdk:"agent_pool_id"`
+	RunnerType      types.String `tfsdk:"runner_type"`
+	Status          types.String `tfsdk:"status"`
+	Hostname        types.String `tfsdk:"hostname"`
+	OSType          types.String `tfsdk:"os_type"`
+	AgentVersion    types.String `tfsdk:"agent_version"`
+	Labels          types.List   `tfsdk:"labels"`
+	TofuVersion     types.String `tfsdk:"tofu_version"`
+	AnsibleVersion  types.String `tfsdk:"ansible_version"`
+	LastHeartbeatAt types.String `tfsdk:"last_heartbeat_at"`
 }
 
 // modelRunnerStats is the computed stats summary object.
@@ -79,7 +79,7 @@ func runnerElemAttrTypes() map[string]attr.Type {
 		"os_type":           types.StringType,
 		"agent_version":     types.StringType,
 		"labels":            types.ListType{ElemType: types.StringType},
-		"tofu_version": types.StringType,
+		"tofu_version":      types.StringType,
 		"ansible_version":   types.StringType,
 		"last_heartbeat_at": types.StringType,
 	}
@@ -140,7 +140,7 @@ func (d *dataSourceStackweaverRunners) Schema(_ context.Context, _ datasource.Sc
 						"os_type":           schema.StringAttribute{Description: "Agent-reported OS type.", Computed: true},
 						"agent_version":     schema.StringAttribute{Description: "Agent-reported version.", Computed: true},
 						"labels":            schema.ListAttribute{Description: "Agent-reported labels.", Computed: true, ElementType: types.StringType},
-						"tofu_version": schema.StringAttribute{Description: "OpenTofu capability version.", Computed: true},
+						"tofu_version":      schema.StringAttribute{Description: "OpenTofu capability version.", Computed: true},
 						"ansible_version":   schema.StringAttribute{Description: "Ansible capability version.", Computed: true},
 						"last_heartbeat_at": schema.StringAttribute{Description: "Timestamp of the last heartbeat (empty when never seen).", Computed: true},
 					},
@@ -225,18 +225,18 @@ func (d *dataSourceStackweaverRunners) Read(ctx context.Context, req datasource.
 			return
 		}
 		elems = append(elems, modelRunnerElem{
-			ID:               types.StringValue(r.ID),
-			Name:             types.StringValue(r.Name),
-			AgentPoolID:      types.StringValue(r.AgentPoolID),
-			RunnerType:       types.StringValue(r.RunnerType),
-			Status:           types.StringValue(r.Status),
-			Hostname:         types.StringValue(r.Hostname),
-			OSType:           types.StringValue(r.OSType),
-			AgentVersion:     types.StringValue(r.AgentVersion),
-			Labels:           labels,
-			TofuVersion: types.StringValue(r.TofuVersion),
-			AnsibleVersion:   types.StringValue(r.AnsibleVersion),
-			LastHeartbeatAt:  types.StringValue(r.LastHeartbeatAt),
+			ID:              types.StringValue(r.ID),
+			Name:            types.StringValue(r.Name),
+			AgentPoolID:     types.StringValue(r.AgentPoolID),
+			RunnerType:      types.StringValue(r.RunnerType),
+			Status:          types.StringValue(r.Status),
+			Hostname:        types.StringValue(r.Hostname),
+			OSType:          types.StringValue(r.OSType),
+			AgentVersion:    types.StringValue(r.AgentVersion),
+			Labels:          labels,
+			TofuVersion:     types.StringValue(r.TofuVersion),
+			AnsibleVersion:  types.StringValue(r.AnsibleVersion),
+			LastHeartbeatAt: types.StringValue(r.LastHeartbeatAt),
 		})
 	}
 

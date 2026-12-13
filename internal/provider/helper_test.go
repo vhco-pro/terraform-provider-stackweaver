@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -35,8 +36,24 @@ type testClientOptions struct {
 // testTfeClient creates a mock client that creates workspaces with their ID
 // set to workspaceID.
 func testTfeClient(t *testing.T, options testClientOptions) *tfe.Client {
+	// Stackweaver: tfe.NewClient pings its address, and the default address is
+	// app.terraform.io, so these unit tests failed whenever that host was unreachable from the
+	// runner. Answer the ping locally, and answer every other call the way app.terraform.io
+	// answers this invalid token, with 401.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/ping" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", tfe.ContentTypeJSONAPI)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errors":[{"status":"401","title":"unauthorized"}]}`))
+	}))
+	t.Cleanup(server.Close)
+
 	config := &tfe.Config{
-		Token: "not-a-token",
+		Address: server.URL,
+		Token:   "not-a-token",
 	}
 
 	if options.defaultOrganization == "" {

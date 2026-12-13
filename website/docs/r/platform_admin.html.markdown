@@ -1,0 +1,64 @@
+---
+layout: "stackweaver"
+page_title: "Stackweaver: stackweaver_platform_admin"
+subcategory: "Platform"
+description: |-
+  Grants a user the platform administrator role.
+---
+
+# stackweaver_platform_admin
+
+Grants a user the platform administrator role, and revokes it when the resource is destroyed. A
+platform administrator manages the whole installation, above any organization. This is a native
+Stackweaver resource with no `terraform-provider-tfe` equivalent.
+
+~> **Important:** This resource needs a user token minted with the platform administrator checkbox,
+belonging to a platform administrator. Any other token, such as an organization token or a user token
+without that checkbox, fails at plan with an error that names the token you need.
+
+The user must have signed in to Stackweaver once. An administrator the deployment declares (through
+`STACKWEAVER_PLATFORM_ADMINS`, or the bootstrap administrator) cannot be managed: planning such a user
+fails, because the API refuses to revoke a declared administrator.
+
+## Example Usage
+
+```hcl
+provider "stackweaver" {
+  hostname = "stackweaver.example.com"
+  token    = var.platform_admin_token
+}
+
+resource "stackweaver_platform_admin" "ops" {
+  email = "ops@example.com"
+}
+```
+
+## Argument Reference
+
+The following arguments are supported:
+
+* `email` - (Required) Email address of the user, one full address. It is compared without regard to
+  letter case, so changing only the case plans no change. A different address replaces the resource,
+  which revokes the role from the old user and grants it to the new one.
+
+## Attributes Reference
+
+In addition to all arguments above, the following attributes are exported:
+
+* `id` - The user's ID.
+* `user_id` - The user's ID.
+* `declared` - Whether the deployment declares the user a platform administrator. It is `true` only
+  when the deployment started declaring a user this resource manages. Such a user keeps the role when
+  the resource is destroyed, and the destroy removes the resource from state with a warning.
+
+Granting the role to a user who is already a platform administrator succeeds, so an existing
+administrator can be brought under management. Destroying the resource for a user who is no longer an
+administrator also succeeds.
+
+## Import
+
+Platform administrators can be imported by email. For example:
+
+```shell
+terraform import stackweaver_platform_admin.ops ops@example.com
+```

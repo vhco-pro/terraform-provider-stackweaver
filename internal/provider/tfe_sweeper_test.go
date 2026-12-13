@@ -5,8 +5,10 @@ package provider
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,7 +17,22 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
+// liveStackTests needs a live Stackweaver stack and TFE_TOKEN: TestAcc* build a client before the
+// TF_ACC skip, and TestConfigureEnvOrganization reads TFE_TOKEN. `make test` skips the same set.
+const liveStackTests = `^TestAcc|^TestConfigureEnvOrganization$`
+
 func TestMain(m *testing.M) {
+	// Stackweaver: without TF_ACC, skip the tests that need a live stack, so a plain
+	// `go test ./...` (what the shared go-ci-action runs before tagging and on the tag) runs
+	// every unit test and no acceptance test. An explicit -skip still wins.
+	flag.Parse()
+	if os.Getenv(resource.EnvTfAcc) == "" {
+		if skip := flag.Lookup("test.skip"); skip != nil && skip.Value.String() == "" {
+			if err := skip.Value.Set(liveStackTests); err != nil {
+				log.Fatalf("setting -test.skip: %v", err)
+			}
+		}
+	}
 	resource.TestMain(m)
 }
 
