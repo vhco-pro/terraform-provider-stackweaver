@@ -1094,3 +1094,35 @@ func TestAgentPoolUpdateRenameRefusedKeepsPrior(t *testing.T) {
 		t.Fatalf("refreshed cpu_limit = %q, want the prior 500m", refreshed.Attributes["cpu_limit"])
 	}
 }
+
+// TestAgentPoolStockCreateReadBackFails pins R-21 F-04: a create with no native setting configured,
+// whose read-back fails, keeps the pool id and asks for a refresh, and its warning describes only the
+// writes that ran: no list of applied settings, since none was sent.
+func TestAgentPoolStockCreateReadBackFails(t *testing.T) {
+	api := &agentPoolAPI{failNativeRead: true}
+	meta := startAgentPoolAPI(t, api)
+	state, diags := agentPoolApply(t, meta, nil, map[string]any{"name": "pool-a", "organization": "acme"})
+	if diags.HasError() {
+		t.Fatalf("the create returned an error: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary + " " + diags[0].Detail
+	for _, w := range []string{"apool-1", "the API is restarting", "refresh"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("warning %q does not contain %q", msg, w)
+		}
+	}
+	if strings.Contains(msg, "applied") {
+		t.Errorf("warning %q claims applied settings, though no native setting was sent", msg)
+	}
+	for _, w := range writes(api.take()) {
+		if !w.goTFE {
+			t.Errorf("a native write was sent for a stock create: %+v", w)
+		}
+	}
+	if state == nil || state.ID != "apool-1" {
+		t.Fatalf("state = %+v, want the created pool", state)
+	}
+}

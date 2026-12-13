@@ -429,11 +429,16 @@ func agentPoolCreateDiagnostics(id string, keys []string, patchErr, readErr erro
 				"and the next plan shows any setting that did not apply as an in-place update.", id, outcome),
 		}}
 	case patchErr == nil:
+		// Describe only the writes that ran: a stock create sends no native PATCH (R-21 F-04).
+		wrote := fmt.Sprintf("Stackweaver created agent pool %s", id)
+		if len(keys) > 0 {
+			wrote += " and applied its native settings " + settings
+		}
 		return diag.Diagnostics{{
 			Severity: diag.Warning,
 			Summary:  "Agent pool created but not read back",
-			Detail: fmt.Sprintf("Stackweaver created agent pool %s and applied %s, but reading it back failed: %s. "+
-				"The pool is saved with the configured values; refresh it (terraform apply -refresh-only) to read what Stackweaver holds.", id, settings, readErr),
+			Detail: fmt.Sprintf("%s, but reading it back failed: %s. "+
+				"The pool is saved with the configured values; refresh it (terraform apply -refresh-only) to read what Stackweaver holds.", wrote, readErr),
 		}}
 	default:
 		return diag.Diagnostics{{
