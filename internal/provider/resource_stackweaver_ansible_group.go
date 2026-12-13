@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -133,7 +134,8 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				Computed:    true,
 			},
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Changing it moves the group in place; removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place; removing it from an existing group, or setting it to \"\", fails at plan, because Stackweaver cannot detach a group from its parent in place.",
+				Validators:  []validator.String{groupParentNotEmpty{}},
 				Optional:    true,
 			},
 			"source_id": schema.StringAttribute{
@@ -285,13 +287,40 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 // planned parent can: the API has no way to detach a group from its parent in place (its group
 // update never clears the parent), so the removal would otherwise apply as a no-op and the parent
 // would return on the next refresh (R-7 F-01). Reparenting to another group works in place.
+// An explicit "" counts as a removal (R-8 F-05).
 func groupParentRemovalError(state, plan types.String) string {
-	if state.IsNull() || state.IsUnknown() || state.ValueString() == "" || !plan.IsNull() {
+	if state.IsNull() || state.IsUnknown() || state.ValueString() == "" || plan.IsUnknown() ||
+		(!plan.IsNull() && plan.ValueString() != "") {
 		return ""
 	}
-	return "Stackweaver cannot detach a group from its parent in place. Keep parent_id, set it to " +
-		"another group of the inventory, or replace the group with terraform apply -replace to " +
-		"recreate it without a parent (the new group starts without the old group's hosts and children)."
+	return groupParentDetachMessage
+}
+
+// groupParentDetachMessage says why a group cannot lose its parent in place and what to do instead.
+const groupParentDetachMessage = "Stackweaver cannot detach a group from its parent in place. Keep parent_id, set it to " +
+	"another group of the inventory, or replace the group with terraform apply -replace to " +
+	"recreate it without a parent (the new group starts without the old group's hosts and children)."
+
+// groupParentNotEmpty refuses parent_id = "" at plan on every group: "" names no group, so on an
+// attached group it would apply as a no-op that leaves the parent, and on a new group it would read
+// back null (R-8 F-05).
+type groupParentNotEmpty struct{}
+
+const groupParentEmptyMessage = "parent_id must name a group; leave parent_id out for a group without a parent. "
+
+func (groupParentNotEmpty) Description(context.Context) string {
+	return groupParentEmptyMessage + groupParentDetachMessage
+}
+
+func (v groupParentNotEmpty) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (groupParentNotEmpty) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != "" {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 }
 
 // ModifyPlan refuses removing an existing parent_id (groupParentRemovalError).
