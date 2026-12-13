@@ -54,5 +54,6 @@ the rest of the pool:
 
 When Stackweaver refuses the queue depth, or cannot return it (a server error or a lost response),
 the data source still returns the pool and its settings, leaves the queue-depth attributes null and
-returns a warning with the reason. A failure to find the pool or read its settings still fails the
-lookup.
+returns a warning with the reason. If the pool is found but its settings cannot be read, the data
+source returns the pool with the settings and the queue depth null and a warning. A failure to find
+the pool still fails the lookup.

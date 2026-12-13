@@ -66,13 +66,20 @@ fallback:
      `level`.
 2. Add the new image in its own resource block, with its own name, the same `kind` and the same
    `organization`, and apply.
-3. Point each recorded selection at the new image. Terraform changes `run_image_id` on a
-   `stackweaver_workspace` (a `tofu` image) and `tofu_run_image_id` or `ansible_run_image_id` on a
-   `stackweaver_project` or `stackweaver_organization`. A job template or inventory source that
-   selects an image directly has no provider argument for it in this version: change it in the
-   Stackweaver UI, or with `PATCH /api/v2/ansible/job-templates/:id` or
-   `PATCH /api/v2/ansible/inventory-sources/:id` and the `run-image-id` attribute.
-4. Read every recorded selection again the same way. Each must now be the new image's ID, not just
+3. Change the selections where they are made, using the `level` you recorded:
+   * A project's or organization's selection, and an object whose `level` is its own (`workspace`,
+     `job-template` or `inventory-source`), selects the image directly: point that selection at the
+     new image. Terraform changes `run_image_id` on a `stackweaver_workspace` (a `tofu` image) and
+     `tofu_run_image_id` or `ansible_run_image_id` on a `stackweaver_project` or
+     `stackweaver_organization`. A job template or inventory source that selects an image directly has
+     no provider argument for it in this version: change it in the Stackweaver UI, or with
+     `PATCH /api/v2/ansible/job-templates/:id` or `PATCH /api/v2/ansible/inventory-sources/:id` and
+     the `run-image-id` attribute.
+   * An object whose `level` is `project` or `organization` inherits the image: leave it alone. It
+     follows when you change that project or organization, and a selection written on it would stop
+     it following later changes there.
+4. Read every recorded selection again the same way, inherited ones included. Each must now be the
+   new image's ID, at the same `level` as before, not just
    something other than the old one: an empty value, a default or another image means that consumer
    would run in a different image.
 5. Remove the old image's block, and apply.

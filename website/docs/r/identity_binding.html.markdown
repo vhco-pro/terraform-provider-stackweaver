@@ -99,11 +99,20 @@ To move consumers to a new binding on the same pool without the fallback:
      `inventory_source` or `inventory`), which covers only these objects, and note each one whose
      `settings.identity_binding_id.value` is the old binding, with its `level`.
 2. Add the new binding in its own resource block, with its own name, and apply.
-3. Point each recorded selection at the new binding: the provider arguments above, and the UI or API
-   for job templates, inventory sources and inventories.
-4. Read every recorded selection again the same way. Each must now be the new binding's ID, not just
-   something other than the old one: an empty value, a default or another binding means that
-   consumer would run with a different identity.
+3. Change the selections where they are made, using the `level` you recorded:
+   * A project's or organization's selection, and an object whose `level` is its own (`workspace`,
+     `job-template`, `inventory-source` or `inventory`), selects the binding directly: point that
+     selection at the new binding, with the provider arguments above or, for job templates, inventory
+     sources and VCS inventories, the UI or API.
+   * An object whose `level` is `project` or `organization` inherits the binding: leave it alone. It
+     follows when you change that project or organization, and a selection written on it would stop
+     it following later changes there.
+
+   Only a VCS inventory can select a binding directly; Stackweaver refuses `identity-binding-id` on
+   any other inventory, which always inherits from its project or organization.
+4. Read every recorded selection again the same way, inherited ones included. Each must now be the
+   new binding's ID, at the same `level` as before, not just something other than the old one: an
+   empty value, a default or another binding means that consumer would run with a different identity.
 5. Remove the old binding's block, and apply.
 
 ### Moving a workspace to another pool

@@ -64,7 +64,10 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   `ansible-run-image-id`), and workspaces, job templates and inventory sources with
   `stackweaver_effective_settings`, which covers only workspaces, job templates, inventory sources and
   inventories (`routes/routes.go:552-555`). Before the old image is deleted, each recorded selection
-  is read again and must be the new image's id, not merely another value.
+  is read again and must be the new image's id, not merely another value. The `level`
+  `stackweaver_effective_settings` reports separates a direct selection, changed on the object
+  itself, from an inherited one (`project` or `organization`), which follows the parent's change and
+  is only verified.
 - **JSON:API type:** `run-images`. The API's 422 sentences reach the diagnostic unchanged, such as
   "digest must be sha256:<64 lowercase hex characters>".
 - **Import:** `<organization>/<run image id>`. Any other form fails with "the run image import ID must

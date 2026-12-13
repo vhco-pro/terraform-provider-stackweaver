@@ -84,7 +84,14 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   `GET /api/v2/organizations/:name`), and workspaces, job templates, inventory sources and
   inventories with `stackweaver_effective_settings`, which covers only those four kinds
   (`routes/routes.go:552-555`; all at `70610744d`). Before the old binding is deleted, each recorded
-  selection is read again and must be the new binding's id, not merely another value.
+  selection is read again and must be the new binding's id, not merely another value. The `level`
+  `stackweaver_effective_settings` reports separates a direct selection, changed on the object
+  itself, from an inherited one (`project` or `organization`), which follows the parent's change and
+  is only verified; writing a selection on an inheriting object would stop it following the parent.
+  Only a VCS inventory takes a direct `identity-binding-id`: the API refuses it on any other
+  inventory with 422 "identity-binding-id is set only on an inventory of type vcs; ..."
+  (`handlers/ansible/inventories.go:47-53,595-603` at `70610744d`), so such an inventory is moved at
+  its project or organization.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

@@ -76,7 +76,12 @@ resource does not expose it in its schema, so it is not a resource attribute her
   from state (on update), by wire key `keep-failed-jobs-for`, `cpu-limit`, `memory-limit`,
   `limits-required`, `local-readthrough`; no request when there are none. On update go-tfe is called
   only when `name` or `organization_scoped` changed, so a change of native settings alone sends only
-  the native PATCH. After every read, a native `GET /agent-pools/:id` reads them back.
+  the native PATCH. After every read, a native `GET /agent-pools/:id` reads them back; go-tfe's
+  `AgentPool` carries none of the settings, although the API's pool document includes them, so this
+  second read cannot be dropped without forking go-tfe. When go-tfe reads the pool but the settings
+  read fails (a 5xx, a transport error, or a 404 for a pool go-tfe found), a refresh keeps the pool
+  and its last known settings and warns "Agent pool settings not confirmed"; the next refresh reads
+  them again. A go-tfe 404 on an ordinary refresh removes the pool from state.
 - **Native settings after a create:** neither a failed native PATCH nor a failed read-back fails the
   create, which would taint the new pool; the create returns one warning that agrees with the saved
   state (`agentPoolCreateDiagnostics`). The PATCH is reported as refused when the API answered 4xx,
@@ -85,7 +90,8 @@ resource does not expose it in its schema, so it is not a resource attribute her
   saved with the values Stackweaver holds, so the next plan shows any setting that did not apply as
   an in-place update. Without it, the warning is "Agent pool created with unconfirmed native
   settings" (or "Agent pool created but not read back" when the PATCH succeeded): the pool id is
-  kept, the state holds the configured values, which the warning names as not confirmed, and it asks
+  kept, also when the read-back right after the create answers 404, which is reported as "agent pool
+  <id> was not found when read back right after its creation" instead of clearing the id, the state holds the configured values, which the warning names as not confirmed, and it asks
   for a refresh (`terraform apply -refresh-only`) before the next apply. On update a refused native
   PATCH is an error.
 - **JSON:API type:** `agent-pools`. No write-only fields. The `allowed-workspaces` /

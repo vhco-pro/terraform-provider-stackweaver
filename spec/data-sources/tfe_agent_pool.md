@@ -61,7 +61,11 @@ refused queue-depth read can be a warning.
   `allowed_workspace_ids`/`allowed_project_ids`/`excluded_workspace_ids` collapsed from the
   `allowed-workspaces` / `allowed-projects` / `excluded-workspaces` relations to id sets. No write-only
   or divergent fields.
-- **Native settings:** `GET /agent-pools/:id` (native) after the lookup; any error fails the lookup.
+- **Native settings:** `GET /agent-pools/:id` (native) after the lookup. go-tfe's `AgentPool` carries
+  none of the settings, so this read cannot be dropped without forking go-tfe. When it fails (a 5xx,
+  a transport error, or a 404 for a pool go-tfe found), the lookup keeps the pool, leaves the settings
+  and the queue depth null and warns "Agent pool settings not read" with the reason; a configuration
+  that uses only the pool's id still plans. A failed go-tfe lookup still fails it.
 - **Queue depth:** `GET /agent-pools/:id/queue-depth` (type `queue-depths`): `pending-by-engine`
   (`tofu`, `ansible`, `any`), `capacity`, `in-flight`, `headroom`. This route authorizes differently
   from the pool read, by credential type (`authorizeQueueDepth` in `backend/internal/api/v2/handlers/agent_pools.go`,

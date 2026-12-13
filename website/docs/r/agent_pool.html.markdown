@@ -84,8 +84,12 @@ that request fails after a create, the pool is still created, and the apply retu
 * If Stackweaver refused the settings, or the outcome of the request is unknown (a server error or a
   lost response), and the pool could be read back, the pool is saved with the values Stackweaver
   holds, and the next plan shows any setting that did not apply as an in-place update.
-* If the pool could not be read back, it is saved with the configured values, which the warning
-  names as not confirmed. Refresh it (`terraform apply -refresh-only`) before the next apply.
+* If the pool could not be read back, including when Stackweaver does not find it right after
+  creating it, it is saved with the configured values, which the warning names as not confirmed.
+  Refresh it (`terraform apply -refresh-only`) before the next apply.
+
+When a refresh reads the pool but not its settings, the pool keeps its last known settings and the
+plan shows a warning that they are not confirmed; the next refresh reads them again.
 
 If Stackweaver refuses the settings on an update, the apply fails.
 
