@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Draft revised for spec reviews R-8 to R-21 (latest R-21: a separate service_account name for a replacement binding, the three agent pool request sequences, the pull Secret proof scope, the stock create warning); criteria reset; a scoped spec re-review and owner re-acceptance remain."
+status: planned
+status_description: "Accepted by the owner at 1cc6b9c on 2026-12-13 with R-22 F-01 to F-03 deferred (#64 to #66); implementation is on feat/runner-resources; criteria evidence and an implementation review follow."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
