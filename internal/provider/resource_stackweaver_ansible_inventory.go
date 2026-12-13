@@ -154,15 +154,60 @@ func inventoryIdentityForUpdate(typ string, plan, state types.String) (*string, 
 	return nil, false
 }
 
-// ValidateConfig refuses identity_binding_id on an inventory that is not of type vcs.
+var _ resource.ResourceWithModifyPlan = &resourceStackweaverAnsibleInventory{}
+
+// knownOrNull is v, or null when v is unknown (a computed type the API fills on create).
+func knownOrNull(v types.String) types.String {
+	if v.IsUnknown() {
+		return types.StringNull()
+	}
+	return v
+}
+
+// inventoryEffectiveType is the type the binding rule judges: the configured type, else the state's
+// type on an update (type is Optional and Computed, so an omitted one keeps the stored type), else
+// the static default on a create (R-17 F-04).
+func inventoryEffectiveType(config, state types.String) types.String {
+	if !config.IsNull() {
+		return config
+	}
+	if !state.IsNull() && !state.IsUnknown() {
+		return state
+	}
+	return types.StringValue("static")
+}
+
+// ValidateConfig refuses identity_binding_id with an explicit type other than vcs; with the type
+// omitted, ModifyPlan judges the effective type.
 func (r *resourceStackweaverAnsibleInventory) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var typ, binding types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &typ)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
-	if resp.Diagnostics.HasError() {
+	if resp.Diagnostics.HasError() || typ.IsNull() {
 		return
 	}
 	if msg := inventoryIdentityConfigError(typ, binding); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+	}
+}
+
+// ModifyPlan refuses identity_binding_id when the configuration omits type and the effective type,
+// the stored one on an update or static on a create, is not vcs.
+func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var configType, binding types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &configType)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
+	if resp.Diagnostics.HasError() || !configType.IsNull() {
+		return
+	}
+	stateType := types.StringNull()
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	}
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(configType, stateType), binding); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
 	}
 }
@@ -391,7 +436,7 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		resp.Diagnostics.Append(d...)
 		return
 	}
-	if msg := inventoryIdentityConfigError(plan.Type, plan.IdentityBindingID); msg != "" {
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
 		return
 	}
@@ -494,7 +539,7 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		resp.Diagnostics.Append(d...)
 		return
 	}
-	if msg := inventoryIdentityConfigError(plan.Type, plan.IdentityBindingID); msg != "" {
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
 		return
 	}
