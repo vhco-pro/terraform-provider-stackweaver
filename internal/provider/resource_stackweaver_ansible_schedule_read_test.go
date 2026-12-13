@@ -169,3 +169,26 @@ func TestScheduleRefreshClearsDeletedTargets(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleUpgradeThenRefreshReadsStoredNumber pins R-18 F-04: when 0.4.1 or the API already
+// rounded a large extra_vars number, the state upgrade keeps the text it finds, and the next refresh
+// reads the value the API stores. A configuration holding the exact value then differs from state,
+// so the plan sends the configured value back as a corrective update.
+func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
+	upgraded, resp := upgradeScheduleState(t, scheduleStateV0(types.StringValue(`{"extra_vars":{"big":9007199254740993}}`)))
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if v := upgraded.ExtraVars.Elements()["big"].(types.String).ValueString(); v != "9007199254740993" {
+		t.Fatalf("upgraded extra_vars.big = %s, want the text state held, 9007199254740993", v)
+	}
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{"extra_vars":{"big":9007199254740992}}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"job-templates"}}}}}`
+	got := refreshScheduleWith(t, doc, func(p *modelStackweaverAnsibleSchedule) { *p = upgraded })
+	if v := got.ExtraVars.Elements()["big"].(types.String).ValueString(); v != "9007199254740992" {
+		t.Errorf("refreshed extra_vars.big = %s, want the API's stored 9007199254740992, which differs from a configured 9007199254740993 and plans a correction", v)
+	}
+}
