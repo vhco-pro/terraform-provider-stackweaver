@@ -778,6 +778,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-16 | spec | `4dae9fa` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 1 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-17 | spec | `d32ef11` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-18 | spec | `8724575` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 3 blocking, 1 should-fix; revising, with the cross-pool guide for non-Terraform consumers narrowed to a stated limit |
+| 2026-12-13 | R-19 | spec | `bd16a28` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 2 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1690,3 +1691,33 @@ SEVERITY: blocking
 WHERE: Context, Background on pull Secrets. Design D1, pull Secret destroy. Test Plan AC-12. Task T16, Stackweaver provider plan table.
 EVIDENCE: The Stackweaver provider plan cited by T16 says a pull Secret declared by another manager rejects deletion with 409 (`f60bade30`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:250`). The API refuses deletion only when `DeclaredExternally` is true and `Reference` is false (`70610744d`, `backend/internal/api/v2/handlers/pull_secrets.go:321-338`). D1 describes that distinction correctly. AC-12 checks the provider's resource spec and registry page but can pass with the incorrect refusal rule in the Stackweaver table.
 PROPOSAL: Correct the Stackweaver table's deletion rule and include the externally declared reference case in the AC-12 documentation check.
+
+### R-19
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, same-pool identity binding replacement. Test Plan AC-01 and AC-12. `website/docs/r/identity_binding.html.markdown:89-105`. `spec/resources/stackweaver_identity_binding.md:58-66`.
+EVIDENCE: The replacement procedure requires a new binding name but allows both launcher-managed bindings to use the same Kubernetes ServiceAccount. Stackweaver `70610744d` makes the binding name unique within the pool, then sends every create-mode binding to the launcher by ServiceAccount name with its annotations (`core/models/identity_binding.go:35-48`, `core/repository/identity_binding.go:381-384`, `backend/internal/api/v2/handlers/runner_agent_bindings.go:219-231`). The launcher applies both to the same namespace and name (`backend/internal/launcher/driver/kubernetes.go:708-751`). For a binding without per-job accounts, a pod selects that ServiceAccount by name (`core/runnerdriver/kubernetes/identity.go:48-57`). Staging an Azure replacement with a different client ID can therefore change the identity available to newly launched jobs that still select the old binding. The AC-01 move test uses two reference bindings to the same account and checks binding IDs, so it cannot detect the overwrite (`internal/provider/resource_stackweaver_identity_binding_test.go:541-585`).
+PROPOSAL: Require a separate ServiceAccount when the old and new bindings need different cloud identities during the migration. Check that the replacement account is ready before switching consumers, and cover the launcher-managed case in the proof.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, Ansible placement. Test Plan AC-12. Task T67. `website/docs/r/identity_binding.html.markdown:122-127`. `spec/resources/stackweaver_identity_binding.md:80-84`.
+EVIDENCE: The R-18 revision says newly queued Ansible work uses the new binding's pool. At Stackweaver `70610744d`, a job template's launch uses the template's pool or its execution defaults (`core/services/ansible/job.go:1191-1198`), and a dynamic inventory sync uses project or organization execution defaults or hosted capacity (`core/services/ansible/work_items.go:603,715-724`). A new sync can therefore queue on the old pool and fail when the runner checks the new binding against that pool (`backend/internal/api/v2/handlers/runner_agent_bindings.go:157-170,195-198`). The named AC-12 test exercises a VCS inventory file sync, whose placement does follow the binding (`core/services/ansible/work_items.go:364-418`).
+PROPOSAL: Limit the placement statement and its proof to newly requested VCS inventory file syncs that pass Stackweaver's placement checks. For job templates and dynamic inventory sources, state that selecting a binding alone leaves the execution pool unchanged.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary. Design D2, update failure and refresh. Test Plan AC-04. Task T66. `spec/resources/tfe_agent_pool.md:74-97`.
+EVIDENCE: The R-18 recovery resets prior native settings only after the native PATCH fails. A mixed update that changes the pool name and `cpu_limit` returns earlier if go-tfe refuses the rename, before any native PATCH or state reset (`internal/provider/resource_tfe_agent_pool.go:228-263`). A duplicate name is a real 409 path at Stackweaver `70610744d` (`backend/internal/api/v2/handlers/agent_pools.go:1055-1068`). SDKv2 2.41.1 returns the resource state with the error and can take untouched values from the planned diff (`helper/schema/resource.go:976-994`, `helper/schema/resource_data.go:453-468,613-635`). A subsequent refresh with an unavailable native read can then retain a `cpu_limit` that was never sent. T66 changes only the native setting and cannot exercise this branch.
+PROPOSAL: Define how a failed go-tfe update preserves prior state for native settings it never attempted. Add a mixed rename and CPU-limit case that refuses the rename, confirms no native PATCH was sent, and verifies that a failed refresh retains the prior limit.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, direct Ansible selections in the same-pool replacement. Test Plan AC-12. Task T67. `website/docs/r/identity_binding.html.markdown:82-105`. `spec/resources/stackweaver_identity_binding.md:58-66`.
+EVIDENCE: The AC-12 row still asks both the identity binding and run image docs to give the route and attribute pairs for direct Ansible selections. The R-18 revision removed those pairs from the identity binding design and docs. The same row's identity-specific check now asks only for a generic UI or API reference. The two instructions give different pass conditions for the same-pool replacement docs.
+PROPOSAL: Give AC-12 one explicit pass condition for direct identity binding selections during a same-pool replacement. Apply that condition to both the registry page and the resource spec.
