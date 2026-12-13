@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -245,7 +244,7 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(0),
-				Validators:  []validator.Int64{int64validator.Between(0, 86400)},
+				Validators:  []validator.Int64{syncTimeoutRange{}},
 			},
 			"run_image_id": schema.StringAttribute{
 				Description: "ID of an Ansible run image of the organization that this source's syncs run in. " +
@@ -321,6 +320,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 	// here before any request (R-12 F-02).
 	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
 		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := syncTimeoutError(plan.SyncTimeout); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
 		return
 	}
 
@@ -408,6 +411,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 	// here before any request (R-12 F-02).
 	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
 		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := syncTimeoutError(plan.SyncTimeout); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
 		return
 	}
 
@@ -498,4 +505,29 @@ func syncTimeoutPtr(v types.Int64) *int {
 	}
 	n := int(v.ValueInt64())
 	return &n
+}
+
+// syncTimeoutError states the API's rule for sync-timeout (CheckRunTimeout in core/settings/timeout.go
+// at 70610744d) when a known value is outside 0 to 86400, or returns "".
+func syncTimeoutError(v types.Int64) string {
+	if v.IsNull() || v.IsUnknown() || (v.ValueInt64() >= 0 && v.ValueInt64() <= 86400) {
+		return ""
+	}
+	return "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours). Set sync_timeout between 0 and 86400."
+}
+
+// syncTimeoutRange refuses a sync_timeout outside 0 to 86400 at plan with the API's sentence; a value
+// only known at apply is refused there, before any request (R-13 F-01).
+type syncTimeoutRange struct{}
+
+func (syncTimeoutRange) Description(context.Context) string {
+	return "must be zero (inherit) or a number of seconds up to 86400 (24 hours)"
+}
+
+func (v syncTimeoutRange) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (syncTimeoutRange) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if msg := syncTimeoutError(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid sync_timeout", msg)
+	}
 }
