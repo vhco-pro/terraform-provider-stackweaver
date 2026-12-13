@@ -1,0 +1,122 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// modifyPlanAPI answers GET of the schedule with the given config and GET of known targets; any other
+// path is 404. It records each request.
+type modifyPlanAPI struct {
+	mu       sync.Mutex
+	config   string
+	targets  map[string]bool
+	requests []string
+}
+
+func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := strings.TrimPrefix(r.URL.Path, "/api/v2")
+	a.requests = append(a.requests, r.Method+" "+p)
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	switch {
+	case r.Method == http.MethodGet && p == "/ansible/schedules/sch-1":
+		_, _ = w.Write([]byte(`{"data":{"id":"sch-1","type":"schedules","attributes":{"name":"nightly","schedule-type":"job_template",
+		  "cron-expression":"0 4 * * *","timezone":"UTC","status":"disabled","config":` + a.config + `},
+		  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`))
+	case r.Method == http.MethodGet && a.targets[p]:
+		_, _ = w.Write([]byte(`{"data":{"id":"x","type":"t","attributes":{}}}`))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// scheduleModifyPlan runs the resource's ModifyPlan from state to plan with the given replacement
+// paths already planned, against api.
+func scheduleModifyPlan(t *testing.T, api *modifyPlanAPI, state, plan modelStackweaverAnsibleSchedule, replace ...string) *resource.ModifyPlanResponse {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &resourceStackweaverAnsibleSchedule{}
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &resource.ConfigureResponse{})
+	ctx := context.Background()
+	sch := scheduleSchema(1)
+	p, s := tfsdk.Plan{Schema: sch}, tfsdk.State{Schema: sch}
+	if d := p.Set(ctx, plan); d.HasError() {
+		t.Fatal(d)
+	}
+	if d := s.Set(ctx, state); d.HasError() {
+		t.Fatal(d)
+	}
+	resp := &resource.ModifyPlanResponse{Plan: p}
+	for _, a := range replace {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root(a))
+	}
+	r.ModifyPlan(ctx, resource.ModifyPlanRequest{State: s, Plan: p}, resp)
+	return resp
+}
+
+// TestSchedulePlanRefusesMissingTarget pins R-30 F-01: when refresh found the schedule's own target
+// cleared and the configuration still names a known id, the plan reads that target; while it is
+// missing (404) the plan fails and nothing is replaced. A target that exists passes.
+func TestSchedulePlanRefusesMissingTarget(t *testing.T) {
+	const jt = "5c1e0a3e-7d42-4b8f-9a10-000000000001"
+	state := scheduleStoredState("")
+	state.JobTemplateID = types.StringNull()
+	plan := state
+	plan.JobTemplateID = types.StringValue(jt)
+	api := &modifyPlanAPI{config: "{}"}
+	resp := scheduleModifyPlan(t, api, state, plan, "job_template_id")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), jt) {
+		t.Fatalf("diagnostics = %v, want the plan refused naming the missing job template", resp.Diagnostics)
+	}
+	api = &modifyPlanAPI{config: "{}", targets: map[string]bool{"/ansible/job-templates/" + jt: true}}
+	if resp := scheduleModifyPlan(t, api, state, plan, "job_template_id"); resp.Diagnostics.HasError() {
+		t.Fatalf("an existing target: %v, want the replacement allowed", resp.Diagnostics)
+	}
+}
+
+// TestSchedulePlanRefusesLegacyConfigReplacement pins R-30 F-02: a replacement deletes the schedule and
+// creates it from the four typed launch values, so while its stored config holds values Terraform
+// cannot manage, the plan is refused and the original keeps its config. Without a replacement, or with
+// a clean config, the plan passes.
+func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
+	state := scheduleStoredState("")
+	plan := state
+	plan.StartDateTime = types.StringValue("2027-01-01T00:00:00Z")
+	api := &modifyPlanAPI{config: `{"limit":"web","forks":5}`}
+	resp := scheduleModifyPlan(t, api, state, plan, "start_date_time")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
+		t.Fatalf("diagnostics = %v, want the replacement refused naming forks", resp.Diagnostics)
+	}
+	for _, req := range api.requests {
+		if !strings.HasPrefix(req, "GET") {
+			t.Errorf("sent %s, want only reads", req)
+		}
+	}
+	api = &modifyPlanAPI{config: `{"limit":"web"}`}
+	if resp := scheduleModifyPlan(t, api, state, plan, "start_date_time"); resp.Diagnostics.HasError() {
+		t.Fatalf("a clean config: %v, want the replacement allowed", resp.Diagnostics)
+	}
+	api = &modifyPlanAPI{config: `{"forks":5}`}
+	if resp := scheduleModifyPlan(t, api, state, state); resp.Diagnostics.HasError() || len(api.requests) != 0 {
+		t.Fatalf("no replacement: %v, requests %v; want no refusal and no read", resp.Diagnostics, api.requests)
+	}
+}

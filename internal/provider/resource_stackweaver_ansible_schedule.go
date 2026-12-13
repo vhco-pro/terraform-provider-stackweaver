@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"io"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -451,6 +452,92 @@ func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types
 		"(apply its source first, for example with -target); to change the target, give the new id as a known value."
 }
 
+// scheduleClearedTargetRefusal reads the configured own target of a schedule whose target refresh found
+// cleared, and fails the plan while it is missing (404) (R-30 F-01).
+func scheduleClearedTargetRefusal(ctx context.Context, svc *stackweaver.AnsibleSchedulesService, typ types.String, targets scheduleTargets, prior types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok || typ.IsUnknown() || typ.IsNull() || (!prior.IsNull() && prior.ValueString() != "") {
+		return diags
+	}
+	target := *targets.field(rule.argument)
+	base, ok := scheduleTargetPaths[rule.argument]
+	if !ok || target.IsNull() || target.IsUnknown() || target.ValueString() == "" {
+		return diags
+	}
+	exists, err := svc.TargetExists(ctx, base+url.PathEscape(target.ValueString()))
+	if err != nil {
+		diags.AddError("Error reading the schedule's target", err.Error())
+		return diags
+	}
+	if !exists {
+		diags.AddAttributeError(path.Root(rule.argument), "Schedule target not found",
+			fmt.Sprintf("%s %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
+				"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
+				"Set %s to an existing target, or recreate the target first, then apply again.",
+				rule.argument, target.ValueString(), rule.argument))
+	}
+	return diags
+}
+
+// scheduleTargetPaths are the API reads of each target a cleared target can be checked against
+// (R-30 F-01). A workflow target is never cleared from state, the read having no workflow relationship.
+var scheduleTargetPaths = map[string]string{
+	"job_template_id": "/ansible/job-templates/", "inventory_source_id": "/ansible/inventory-sources/",
+	"playbook_id": "/ansible/playbooks/", "inventory_id": "/ansible/inventories/",
+}
+
+// replacementRefusals guards a planned replacement, which deletes the schedule before the create, so a
+// create Stackweaver would refuse would leave nothing (R-30). When refresh found the own target cleared
+// and the configuration names a known id, that target is read and a missing one (404) fails the plan
+// (F-01). When the stored config holds values Terraform cannot manage, the replacement would create the
+// schedule without them and the delete would remove their only copy, so the plan fails (F-02).
+func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse,
+	typ types.String, targets scheduleTargets, prior types.String,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if len(resp.RequiresReplace) == 0 {
+		return diags
+	}
+	client, err := r.client()
+	if err != nil {
+		return diags
+	}
+	svc := stackweaver.NewAnsibleSchedulesService(client)
+	var stateType types.String
+	diags.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	if diags.HasError() {
+		return diags
+	}
+	// Only a target refresh found cleared on a schedule of the same type: a type change names a new
+	// target, which the create checks as before (R-20 F-03).
+	if typ.Equal(stateType) {
+		diags.Append(scheduleClearedTargetRefusal(ctx, svc, typ, targets, prior)...)
+		if diags.HasError() {
+			return diags
+		}
+	}
+	var id types.String
+	diags.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
+	if diags.HasError() || id.IsNull() || id.IsUnknown() {
+		return diags
+	}
+	current, err := svc.Read(ctx, id.ValueString())
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			return diags
+		}
+		diags.AddError("Error reading ansible schedule", err.Error())
+		return diags
+	}
+	if issues := scheduleConfigIssues(ctx, current.Config); issues != "" {
+		diags.AddError("Schedule config holds values Terraform cannot manage",
+			scheduleLegacyConfigDetail(id.ValueString(), issues)+" A replacement creates the schedule from extra_vars, limit, "+
+				"tags and skip_tags only and deletes the original, so this plan is refused as well.")
+	}
+	return diags
+}
+
 // ModifyPlan refuses an existing schedule whose own target is unknown at plan (scheduleUnknownTargetError).
 func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -476,6 +563,10 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 		rule := scheduleTargetSentences[typ.ValueString()]
 		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
 	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, resp, typ, targets, prior)...)
 }
 
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not

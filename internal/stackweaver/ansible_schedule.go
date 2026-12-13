@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -341,4 +342,17 @@ func (s *AnsibleSchedulesService) decode(body []byte) (*AnsibleSchedule, error) 
 		return nil, err
 	}
 	return resource.toModel(), nil
+}
+
+// TargetExists reports whether the resource at path, relative to /api/v2 (such as
+// /ansible/job-templates/<id>), answers a GET: false on 404, an error on any other failure. The provider
+// uses it at plan to check that a schedule's configured target exists before a replacement.
+func (s *AnsibleSchedulesService) TargetExists(ctx context.Context, path string) (bool, error) {
+	if _, err := s.client.do(ctx, http.MethodGet, path, nil); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
