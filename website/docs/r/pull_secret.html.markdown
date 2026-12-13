@@ -8,9 +8,13 @@ description: |-
 
 # stackweaver_pull_secret
 
-Manages a pull Secret on a customer agent pool: the Kubernetes registry Secret the pool's jobs pull
-their run images with. Stackweaver either creates the Secret from a registry credential of the
-organization, or refers to a Secret declared elsewhere.
+Manages a pull Secret on a customer agent pool: Stackweaver's record of the Kubernetes registry
+Secret the pool's jobs pull their run images with. The pool's launcher either creates the Secret
+from a registry credential of the organization, or refers to a Secret declared elsewhere.
+
+Destroying the resource deletes the Stackweaver record only. A Kubernetes Secret the launcher created
+stays in the cluster, holding the registry credential; remove it with your cluster tooling once no
+job needs it. A Secret declared elsewhere (`reference = true`) is never touched.
 
 This is a native Stackweaver resource with no Terraform Enterprise equivalent.
 

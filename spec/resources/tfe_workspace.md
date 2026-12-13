@@ -158,6 +158,11 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   mode is restored, so the state keeps the prior values and no unapplied planned value, and the error
   says the state may not match and asks for a refresh (`terraform apply -refresh-only`) before a
   retry.
+- **Move with an unknown outcome:** the move PATCH itself can fail after the API committed it, for
+  example when its response is lost. The workspace is then read back, so the state holds what
+  Stackweaver has; when that read fails too, partial mode keeps the prior state, with no planned value
+  that was not applied, and the error says the move may have been applied and asks for a refresh
+  before a retry (`workspaceMoveFailed`).
 
 ## Acceptance criteria (these ARE the test)
 

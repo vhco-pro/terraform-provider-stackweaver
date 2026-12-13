@@ -14,9 +14,11 @@ compat_doc: n/a (native surface; source of record is this spec + core/models/pul
 ---
 # stackweaver_pull_secret
 
-**Native resource - no TFE equivalent.** A pull Secret is the Kubernetes registry Secret a customer
-agent pool's jobs pull their run images with. Stackweaver either creates it from a registry
-credential of the organization, or refers to a Secret declared elsewhere (`reference = true`).
+**Native resource - no TFE equivalent.** A pull Secret is Stackweaver's record of the Kubernetes
+registry Secret a customer agent pool's jobs pull their run images with. Stackweaver's launcher either
+creates that Secret from a registry credential of the organization, or refers to a Secret declared
+elsewhere (`reference = true`). The resource manages the record; the provider never manages the
+Kubernetes Secret itself.
 Registered as `stackweaver_pull_secret` only (no `tfe_` alias).
 
 ## Client approach
@@ -49,7 +51,12 @@ Create, Read, Update, Delete), a framework resource in
   empty or starts or ends with whitespace fails at plan.
 - **Update:** `PATCH /pull-secrets/:id` with only the changed attributes; a removed
   `registry_credential_id` is sent as `""`, a removed `reference` as `false`.
-- **Delete:** `DELETE /pull-secrets/:id`; a 404 counts as deleted.
+- **Delete:** `DELETE /pull-secrets/:id`; a 404 counts as deleted. It removes the Stackweaver
+  record only: a Kubernetes Secret the launcher created stays in the cluster for the operator to
+  remove, as a reference-mode one always does (`PullSecretRepository.Delete` in
+  `core/repository/pull_secret.go:55-58` at `70610744d`). A record declared outside Stackweaver
+  that is not a reference refuses the delete with 409 "the pull Secret is declared outside
+  Stackweaver (<manager>); remove it there, or reference it instead" (`pull_secrets.go:321-333`).
 - **JSON:API type:** `pull-secrets`. The API's sentences reach the diagnostic unchanged, among them
   "a pull Secret Stackweaver creates needs registry-credential-id, a registry credential; set
   reference to use a Secret declared elsewhere" (422) and the 409 refusing a change to a Secret
