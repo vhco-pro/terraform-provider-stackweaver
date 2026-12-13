@@ -447,7 +447,32 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
 				},
-				Check: resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					func(s *terraform.State) error {
+						scheduleID = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				// Switching the type to job_template while keeping only inventory_id fails at plan
+				// with the API's sentence, so the schedule is not replaced (R-15 F-01).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, `type            = "job_template"`, 1),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`job-template-id\s+is\s+required\s+for\s+job_template\s+schedules`),
+			},
+			{
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the refused type change answers %d, %v; want 200", status, err)
+					}
+				},
+				Config:           testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)}},
+				Check:            resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
 			},
 			{
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
@@ -707,6 +732,13 @@ resource "stackweaver_ansible_schedule" "s" {
 		_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
 		return status, err
 	}
+	mustBeGone := func(when string) func() {
+		return func() {
+			if status, err := readable(); err != nil || status != http.StatusNotFound {
+				t.Fatalf("%s: the original schedule answers %d, %v; want 404 (destroyed before the refused create)", when, status, err)
+			}
+		}
+	}
 	mustExist := func(when string) func() {
 		return func() {
 			if status, err := readable(); err != nil || status != http.StatusOK {
@@ -764,8 +796,44 @@ resource "stackweaver_ansible_schedule" "s" {
 					if s.RootModule().Resources[addr].Primary.ID == originalID {
 						return fmt.Errorf("the schedule kept id %s, want a new one", originalID)
 					}
+					originalID = s.RootModule().Resources[addr].Primary.ID
 					return nil
 				},
+			},
+			{
+				// Late launch values in Terraform's default order: the new schedule is refused at
+				// apply before any write, but the old one was destroyed first (R-15 F-03).
+				Config:      invalid("terraform_data.late.output", ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				PreConfig: mustBeGone("after a default-order late launch value refusal"),
+				Config:    original,
+				Check: func(s *terraform.State) error {
+					originalID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// Late target refusal in the default order: the type resolves to job_template, but the
+				// only target is inventory_source_id; refused before the create, after the destroy.
+				Config: base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "job_template"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = terraform_data.late.output
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 5 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`job-template-id\s+is\s+required\s+for\s+job_template\s+schedules`),
+			},
+			{
+				PreConfig: mustBeGone("after a default-order late target refusal"),
+				Config:    original,
 			},
 		},
 	})

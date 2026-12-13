@@ -181,41 +181,21 @@ func TestSleepContextStopsOnCancel(t *testing.T) {
 	}
 }
 
-// busyThenSignalServer answers every request with the busy 409 and signals after the first answer
-// is written, so the test can cancel once the client has entered its backoff.
-type busyThenSignalServer struct {
-	mu       sync.Mutex
-	requests int
-	answered chan struct{}
-}
-
-func (s *busyThenSignalServer) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	s.mu.Lock()
-	s.requests++
-	first := s.requests == 1
-	s.mu.Unlock()
-	w.Header().Set("Content-Type", "application/vnd.api+json")
-	w.WriteHeader(http.StatusConflict)
-	_, _ = io.WriteString(w, `{"errors":[{"status":"409","code":"inventory-busy","title":"Conflict","detail":"`+busyDetail+`"}]}`)
-	if first {
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		close(s.answered)
-	}
-}
-
-// TestClientCancelDuringBusyBackoff pins R-13 F-04 and R-14 F-06 through the client with its
-// production wait: the server answers the busy 409 and signals; the test then waits briefly, so the
-// client is inside its one-second backoff, and cancels. The client must return the context's error
-// promptly, within the test's own deadline, after exactly one request.
+// TestClientCancelDuringBusyBackoff pins R-13 F-04, R-14 F-06 and R-15 F-04 through the client: the
+// production wait (sleepContext) is wrapped only to signal when the client enters it after the busy
+// 409; the test then cancels and requires a prompt context.Canceled and exactly one request.
 func TestClientCancelDuringBusyBackoff(t *testing.T) {
-	rs := &busyThenSignalServer{answered: make(chan struct{})}
+	rs := &recordingServer{answers: []answer{{409, busyDetail, busyCode}}}
 	srv := httptest.NewServer(rs)
 	defer srv.Close()
 	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
+	}
+	entered := make(chan time.Duration, 1)
+	c.sleep = func(ctx context.Context, d time.Duration) error {
+		entered <- d
+		return sleepContext(ctx, d)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -225,11 +205,13 @@ func TestClientCancelDuringBusyBackoff(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-rs.answered:
+	case d := <-entered:
+		if d != time.Second {
+			t.Errorf("first backoff = %v, want 1s", d)
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the server never answered")
+		t.Fatal("the client never entered its backoff")
 	}
-	time.Sleep(100 * time.Millisecond) // the client is now waiting out its first backoff
 	cancelled := time.Now()
 	cancel()
 	select {
@@ -243,11 +225,8 @@ func TestClientCancelDuringBusyBackoff(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the client did not return within three seconds of the cancel")
 	}
-	time.Sleep(1200 * time.Millisecond)
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if rs.requests != 1 {
-		t.Errorf("requests = %d, want exactly 1", rs.requests)
+	if n := len(rs.requests()); n != 1 {
+		t.Errorf("requests = %d, want exactly 1", n)
 	}
 }
 

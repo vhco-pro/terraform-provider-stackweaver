@@ -235,3 +235,42 @@ func TestScheduleLaunchValueUnknownAtPlan(t *testing.T) {
 	plan, _ = objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": s("web")})
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "config is not accepted for playbook_sync schedules")
 }
+
+// TestScheduleTargetRequired pins R-15 F-01: the selected type's own target is required, with the
+// API's sentence, at plan when known and at apply before any write when late.
+func TestScheduleTargetRequired(t *testing.T) {
+	s := types.StringValue
+	null := types.StringNull()
+	for _, c := range []struct {
+		typ     string
+		targets scheduleTargets
+		want    string
+	}{
+		{"job_template", scheduleTargets{InventoryID: s("inv-1")}, "job-template-id is required for job_template schedules"},
+		{"inventory_source", scheduleTargets{PlaybookID: s("pb-1")}, "inventory-source-id is required for inventory_source schedules"},
+		{"playbook_sync", scheduleTargets{JobTemplateID: s("jt-1")}, "playbook-id is required for playbook_sync schedules"},
+		{"workflow", scheduleTargets{InventorySourceID: s("src-1")}, "workflow-id is required for workflow schedules"},
+		{"inventory_sync", scheduleTargets{}, "inventory_id is required for inventory_sync schedules"},
+	} {
+		if got := scheduleTargetRequiredError(s(c.typ), c.targets); !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.typ, got, c.want)
+		}
+	}
+	ok := scheduleTargets{JobTemplateID: s("jt-1"), InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if got := scheduleTargetRequiredError(s("job_template"), ok); got != "" {
+		t.Errorf("job_template with its target: %q", got)
+	}
+	late := scheduleTargets{JobTemplateID: types.StringUnknown(), InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if got := scheduleTargetRequiredError(s("job_template"), late); got != "" {
+		t.Errorf("job_template with an unknown target: %q, want it judged at apply", got)
+	}
+	if got := scheduleTargetRequiredError(types.StringUnknown(), ok); got != "" {
+		t.Errorf("unknown type: %q", got)
+	}
+
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	plan, state := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("job_template"), "inventory_id": s("inv-1"), "cron_expression": s("0 4 * * *")})
+	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "job-template-id is required for job_template schedules")
+	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "job-template-id is required for job_template schedules")
+}
