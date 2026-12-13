@@ -602,6 +602,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-9 | spec | `6b9602c` | gpt-6.2-sol | procedural | re-review of the R-8 revision: 5 blocking, 5 should-fix; revising as draft |
 | 2026-12-13 | R-10 | spec | `d051f91` | gpt-6.2-sol | procedural | re-review of the R-9 revision: 6 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-11 | spec | `b9ebd6b` | gpt-6.2-sol | procedural | re-review of the R-10 revision: 3 blocking, 3 should-fix; F-01 and F-02 are pre-existing workspace sequencing limits put to the owner for deferral |
+| 2026-12-13 | R-12 | spec | `78592b3` | gpt-6.2-sol | procedural | scoped re-review of the R-11 revision: 5 blocking, 2 should-fix, 1 nit; revising |
 
 ### R-1
 
@@ -1241,3 +1242,61 @@ SEVERITY: should-fix
 WHERE: Context Owner summary, proof and permissions. Test Plan AC-05 and AC-09. Tasks T22, T29 and T35.
 EVIDENCE: The summary calls T22 pending even though T22 is checked and T35 records a later rerun at `8e69bdb`. It also says queue-depth and JIT access were proven with a scoped key. T29 and `internal/provider/data_source_agent_pool_native_test.go:122-178` describe a mocked queue-depth refusal and a live successful lookup with the normal acceptance credential. The scoped-key acceptance case covers JIT minting.
 PROPOSAL: Bring the summary up to date with the recorded T35 run and its commit. State that the queue-depth refusal is covered by a mock and that the scoped-key acceptance case exercises JIT minting.
+
+### R-12
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, inherited-binding move. Test Plan AC-01 and AC-12. `spec/resources/stackweaver_identity_binding.md:65-67`, `spec/resources/tfe_workspace.md:142-145` and `website/docs/r/identity_binding.html.markdown:92-97`.
+EVIDENCE: The procedure offered under the no-fallback move says operators can “change that level first.” At Stackweaver `70610744d`, `handlers/projects.go:147-153` and `handlers/organizations.go:223-232` accept a binding in the same organization without checking every inheriting workspace's pool. If the operator points the shared setting at pool B's binding first, workspaces still on pool A immediately resolve that binding and new runs receive 422 (`handlers/terraform/runs.go:779-792`, `core/repository/identity_binding.go:183-202`). Clearing the shared setting first can instead make those workspaces fall back to another identity. The AC-01 proof leaves the shared setting alone, and AC-12 only checks that the caveat appears.
+PROPOSAL: Give the workspace-level pool and binding change as the procedure that keeps the selected identity valid. Explain how to verify every inheriting consumer before changing a shared binding.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, binding and image replacement. Acceptance Criteria AC-12. Test Plan AC-12. `spec/resources/stackweaver_identity_binding.md:53-59`, `spec/resources/stackweaver_run_image.md:50-57`, `website/docs/r/identity_binding.html.markdown:78-87` and `website/docs/r/run_image.html.markdown:49-64`.
+EVIDENCE: The replacement instructions tell readers to repoint every consumer and apply before deleting the old object. The exported `resource_stackweaver_ansible_job_template.go`, `resource_stackweaver_ansible_inventory_source.go` and `resource_stackweaver_ansible_inventory.go` schemas lack the arguments needed to change direct Ansible selections. Stackweaver `70610744d` accepts them through `handlers/ansible/playbooks.go:336-337`, `handlers/ansible/inventory_sources.go:165-166` and `handlers/ansible/job_types.go:425`. A reader can follow the Terraform steps for the other consumers and still clear a direct Ansible selection when deleting the old object. The AC-12 heading and attribute checks allow that procedure to pass.
+PROPOSAL: Identify which selections Terraform can change and give a supported Stackweaver procedure for direct Ansible selections. Verify those selections point to the replacement before deleting the old object.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, recovery after the move. Design D3. Test Plan AC-13. Task T36. `spec/resources/tfe_workspace.md:145-149`.
+EVIDENCE: The R-11 revision promises saved state that matches Stackweaver after the move and a later write failure. `internal/provider/resource_tfe_workspace.go:752-760,935-965` commits the move before VCS detachment, whose error path keeps the prior state and omits the move from the diagnostic. When `UpdateByID` fails, the provider disables partial mode before reading back. If that read also fails, the diagnostic still claims the state matches Stackweaver, and SDKv2 2.41.1 `helper/schema/resource_data.go:298-307,453-468` can retain unapplied planned values. `TestWorkspaceMoveThenUpdateFailure` only refuses `UpdateByID` and lets the read succeed.
+PROPOSAL: Define state and diagnostics for failures after a confirmed move, including a failed read-back. Add checks for a refused VCS detach and an unavailable read-back, and require a successful refresh before retrying when the server state could not be confirmed.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D3, repeated pool assignment and refusal. Test Plan AC-13. Task T36. `spec/resources/tfe_workspace.md:137-149`.
+EVIDENCE: The API-parity lens applies. D3 first says the repeated pool saves “without a new check,” then correctly says a policy change can cause the second request to fail. At Stackweaver `70610744d`, `handlers/terraform/workspaces.go:169-200,349-357,2664-2673` can skip the binding check while still checking pool eligibility. The AC-13 fake returns “agent pool apool-b does not allow this workspace,” but `CheckPoolAccess` at lines 212-236 returns “Workspace is not allowed to use this agent pool” or “Workspace is excluded from this agent pool.”
+PROPOSAL: State which check can be skipped and which still runs. Use a refusal sentence from the selected API path in the fixture, and assert that it reaches the diagnostic alongside the destination pool and binding.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D2, reset values. Acceptance Criteria AC-04. Test Plan AC-04. `spec/resources/tfe_agent_pool.md:49-59` and `website/docs/r/agent_pool.html.markdown:57-75`.
+EVIDENCE: The API-parity lens applies. D2 says a user clears an individual limit by setting it to `""` and can leave the other settings in place. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/agent_pools.go:949-975` refuses clearing the last limit while `limits-required` remains true, with “limits-required needs a cpu-limit or a memory-limit.” AC-04 resets the limits and the flag together, so its proof misses the individual reset refusal.
+PROPOSAL: State that clearing the last limit requires setting `limits_required = false` in the same change or retaining another limit. Cover the refusal and the supported reset in AC-04.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, #1261 spec files. Test Plan AC-12. Task T15.
+EVIDENCE: Scope includes `tfe_workspace.md` among the updated #1261 contracts. The AC-12 written check requires the `data` array and `[]` clearing rule “for the #1261 files.” `spec/resources/tfe_workspace.md:126-132` correctly describes clearing a workspace pool through `execution-mode: remote`. The workspace operation has no relationship array to clear, so the written check fails a correct workspace spec.
+PROPOSAL: Apply the typed-array and `[]` checks to the three agent pool relationship specs. Check the workspace spec for the mode and pool assignment rules.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, delivery. Test Plan AC-12. Tasks T15 and T17.
+EVIDENCE: The pinned `conventions/delivery.md`, Feature delivery, requires the feature document to name the affected release artifacts and a pre-merge check that rebuilds them through the release path. The summary describes CI and automatic tagging. The plan checks the README version line and runs provider tests, but it does not name a packaging check for the Terraform Registry ZIPs, manifest and checksums built by `.github/workflows/release.yml:4-20` and `.goreleaser.yml:10-47`.
+PROPOSAL: Name the Registry packaging workflow and add a pre-merge package build using its GoReleaser configuration.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: nit
+WHERE: Frontmatter `status_description`. Context Owner summary, proof. Tasks T17, T35 and T36.
+EVIDENCE: The frontmatter still describes revision after R-8 and R-9. The summary says “every `TestAccStackweaver` test passed” while T17 and T35 each record one skip. T36 records a later targeted workspace and identity binding run on a different commit.
+PROPOSAL: Update the status description for this revision. Give the two suite runs with their pass and skip counts, and identify T36 as the later targeted run.
