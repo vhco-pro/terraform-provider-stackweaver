@@ -437,6 +437,7 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | 2026-12-09 | R-5 | implementation | `0784004` | claude-opus-5-5 | procedural | 9 of 10 criteria met; AC-10 not met (README minimum version waits for the API release); 2 nits |
 | 2026-12-13 | R-6 | implementation | `869d969` | gpt-6.2-sol | procedural | all 10 criteria met after merging provider main and adding the README release line; 1 should-fix (numeric extra_vars rewritten as strings on an unrelated update), 1 nit |
 | 2026-12-13 | R-7 | spec | `b662706` | gpt-6.2-sol | procedural | full pass of the revision after R-6: 6 blocking, 3 should-fix; revising as draft |
+| 2026-12-13 | R-8 | spec | `46a3b67` | gpt-6.2-sol | procedural | full pass of the R-7 revision: 10 blocking, 2 should-fix; owner direction requested on scope |
 
 ### R-1
 
@@ -731,3 +732,89 @@ SEVERITY: should-fix
 WHERE: Owner summary, frontmatter `status_description`, Design Compatibility and rollback, Tasks T16, T18 and T19
 EVIDENCE: The owner summary says the API changes are still on branches and nothing has been executed. The local Stackweaver tag `5.143.0` resolves to `bbe361db5` and contains `6f96951fe`, and the document already records earlier acceptance runs and remaining verification. The summary also says existing configurations need only a rename, while D5 replaces one JSON argument with up to four typed arguments and defines upgrade error cases.
 PROPOSAL: Update the owner summary with the shipped API floor, distinguish prior runs from checks pending on this revision, and explain the configuration rewrite and state upgrade conditions before asking for acceptance.
+
+### R-8
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-07, Test Plan AC-07 row, `spec/resources/stackweaver_ansible_schedule.md` read contract
+EVIDENCE: D7 says refresh reads `inventory_id` from the API. Stackweaver 5.143.0 clears the schedule's inventory foreign key when the inventory is deleted (`core/models/fk_delete_rules.go:187`) and omits `inventory-id` from GET after that (`backend/internal/api/v2/handlers/ansible/schedules.go:340-342`). The provider retains the prior ID on ordinary refresh and reads the API value only on import (`internal/provider/resource_stackweaver_ansible_schedule.go:686-709`). Terraform can report an empty plan for a schedule that no longer has a target. The AC-07 proof uses a healthy target throughout refresh and passes with this behavior.
+PROPOSAL: Specify that refresh clears `inventory_id` when the API omits it. Extend AC-07 to check that deleting the target out of band exposes the missing target and that configuring an eligible replacement plans to replace the schedule.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, Open Questions, Test Plan AC-05 row, `spec/resources/stackweaver_ansible_schedule.md` update contract
+EVIDENCE: D5 says omitting `config` on an unrelated edit preserves the stored launch values. Stackweaver 5.143.0 loads the schedule, applies the patch to that copy and writes back every column except the run columns and inventory target (`core/services/ansible/scheduler.go:1059-1095`, `core/repository/ansible_schedule.go:147-160`, `core/repository/update_loaded.go:12-17`). A description edit can restore an older `config` or undo a concurrent disable if that other write lands between the load and save. The AC-05 proof has no concurrent writer.
+PROPOSAL: State the preservation guarantee for sequential updates and document the concurrent-write limit. If concurrent preservation is required, make Stackweaver update only the fields the patch names and prove that a concurrent launch-value edit and disable both survive.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `goal`, Owner summary, Scope schedule item, Open Questions, Task T25, `spec/resources/stackweaver_ansible_schedule.md` schema and actions
+EVIDENCE: The revision leaves the schedule enablement decision in a bullet beginning `OQ-1`. The pinned convention recognizes only headings matching `^### Q\d+: `, and applying that expression to the section found zero questions. The gate can therefore proceed without the decision the owner summary says is pending. The resource spec also promises a configurable `status`, while the provider schema makes it computed-only (`internal/provider/resource_stackweaver_ansible_schedule.go:347-350`).
+PROPOSAL: Record the decision under a recognized `### Q1: ...` heading and fold the owner's answer into the goal, scope and resource spec. If the owner includes declarative enablement, define what happens between create and disable, since Stackweaver creates schedules enabled.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9 and Compatibility and rollback, AC-09, Test Plan AC-09 row, README compatibility
+EVIDENCE: Compatibility says D9 works against `d3c04fd82`. At that revision the API loads and rewrites the host or group row (`core/services/ansible/inventory.go:349-375,440-472`, `core/repository/ansible_inventory.go:645-646,729-730`). Sending fewer PATCH attributes cannot preserve an unsent field changed during that server-side read and write. Stackweaver 5.143.0 uses the locked, named-column path (`core/services/ansible/inventory.go:412-447,570-617`), and the test plan runs against a stack with that change.
+PROPOSAL: State that the provider can send a changed-only PATCH to the older API and that the concurrent-write guarantee requires #1165. Keep the compatibility statement aligned with the README's supported floor.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9, AC-09, Test Plan AC-09 row, Task T22, group resource spec and registry page
+EVIDENCE: The revision rejects null `parent_id` but accepts `parent_id = ""` (`internal/provider/resource_stackweaver_ansible_group.go:284-309`). The client omits the parent relationship for `""` (`internal/stackweaver/ansible_group.go:184-191`), and the provider records the planned empty string after the update (`internal/provider/resource_stackweaver_ansible_group.go:335-346`). A module that uses `""` to indicate no parent can therefore get a successful apply while the group remains attached. The test only removes the argument.
+PROPOSAL: Define and enforce the contract for an explicit empty `parent_id`, including when a module supplies it. Test that changing an attached group to `""` fails at plan and leaves its parent unchanged.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `goal`, Scope, Design D9, AC-09, inventory, host and group resource specs
+EVIDENCE: The goal promises every user-configurable API attribute, but Stackweaver 5.143.0 accepts arbitrary JSON values in inventory, host and group `variables` (`core/models/ansible_inventory.go:24-25` and the respective request handlers). The provider converts numbers, booleans and objects to strings on read (`internal/stackweaver/ansible_inventory.go:190-205`) and sends string-valued maps on write. For example, changing a group's variables through Terraform can turn an Ansible integer into a string even when the user meant to keep that key unchanged. The inventory resource spec advertises `map(string→any)` at line 49.
+PROPOSAL: Either preserve JSON types in the affected resources or narrow the parity promise and describe the string-map behavior in their contracts. Add a check using a non-string inventory variable so the promised behavior is observable.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and Compatibility and rollback, AC-06, Test Plan AC-06 row, README upgrade section, schedule resource spec and registry page
+EVIDENCE: AC-06 promises that state written by 0.4.1 with a `config` string upgrades with the same values. D5 and the test plan explicitly require upgrade failure for an unknown key. Provider 0.4.1 accepts arbitrary JSON object keys (`v0.4.1:internal/provider/stackweaver_json.go:21-32`), so state written by that provider against a permissive server can hit the failure path. Rewriting the HCL alone leaves the old state string for the upgrader to reject.
+PROPOSAL: Limit AC-06's successful migration promise to the supported legacy object shape. Add a separate check for rejected state and document a verified recovery path for affected users.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background on inventories, Design D3, AC-03, Test Plan AC-03 row, Task T7, `spec/resources/stackweaver_ansible_inventory.md`
+EVIDENCE: AC-03 calls for the API's rule, and the resource spec presents the sentence as such. The cited Stackweaver handler begins `identity-binding-id is set only on an inventory of type vcs` (`d3c04fd82:backend/internal/api/v2/handlers/ansible/inventories.go:47-53`). The provider and acceptance regex use `identity_binding_id` in the sentence (`internal/provider/resource_stackweaver_ansible_inventory.go:121-123`, `internal/provider/resource_stackweaver_ansible_inventory_test.go:128`). The proof would reject the exact API sentence.
+PROPOSAL: Use the API sentence in the diagnostic and proof. Name the Terraform argument separately in the remediation text.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D6, AC-07 and AC-10, Test Plan AC-07 and AC-10 rows, schedule schema, resource spec and registry page
+EVIDENCE: The schema and registry page say `last_work_item_id` is empty outside `inventory_sync` runs (`internal/provider/resource_stackweaver_ansible_schedule.go:406-408`, `website/docs/r/ansible_schedule.html.markdown:114-115`). Stackweaver 5.143.0 also records a work item for `inventory_source` and `playbook_sync` runs (`core/services/ansible/scheduler.go:422-451,476-477`), and the provider maps that relationship without filtering by schedule type. AC-10's attribute-presence check accepts the incorrect description.
+PROPOSAL: Describe `last_work_item_id` as the work item recorded for the last run when one exists. Make the documentation check verify which schedule types can populate it.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `covers`, Design D1 and D3, Task T21
+EVIDENCE: T21 added `internal/provider/stackweaver_level_reference.go` and its test. The changed resource schemas delegate their empty-ID validation to that helper. Neither file matches `covers`, so a later change to the validator or its proof alone can escape the pinned convention's review freshness check.
+PROPOSAL: Add both files to `covers` so changes to the shared validator or its proof affect review freshness.
+
+FINDING: F-11
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D9, AC-09, Test Plan AC-09 row, Tasks T14 and T15
+EVIDENCE: The host proof covers a response that differs from the planned state and a concurrent edit after planning. The group proof covers the PATCH body, and its live test covers parent removal. Returning the full response from the group update would still pass those checks but can fail Terraform apply when another writer changed an unsent group field. R-6 records a group race check run through a temporary overlay. That check is absent from the current proof.
+PROPOSAL: Keep a repeatable group check that exercises the resource update with a changed unsent response field. Assert both that the other writer's value survives on the server and that Terraform accepts the apply.
+
+FINDING: F-12
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design Compatibility and rollback, AC-10, Test Plan AC-10 row, Tasks T16 and T17
+EVIDENCE: The pinned `conventions/delivery.md:111-117` requires the feature document to name affected release artifacts and a pre-merge check that rebuilds them through their publication path. This plan checks source, runs acceptance tests with the in-process provider and greps the docs. It gives no release-path check for the signed provider packages that `.github/workflows/release.yml` publishes for Terraform Registry ingestion.
+PROPOSAL: Name the provider packages and Registry documentation, link their release path, and add a pre-merge package build check that exercises the release configuration without publishing.
