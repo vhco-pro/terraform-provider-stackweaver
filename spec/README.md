@@ -213,7 +213,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_workflow` | ansible | **DEFERRED** - workflow engine unused/unverified (not built) |
 | `stackweaver_ansible_workflow_node` | ansible | **DEFERRED** - with the workflow engine |
 | `stackweaver_ansible_workflow_edge` | ansible | **DEFERRED** - with the workflow engine |
-| `stackweaver_ansible_schedule` | ansible | cron; 4 target types |
+| `stackweaver_ansible_schedule` | ansible | cron; 5 target types (`job_template`, `inventory_source`, `playbook_sync`, `workflow`, `inventory_sync`); organization from the provider |
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
 | `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |

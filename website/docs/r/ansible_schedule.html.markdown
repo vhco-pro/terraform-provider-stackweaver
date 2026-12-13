@@ -72,8 +72,9 @@ The following arguments are supported:
 * `workflow_id` - (Optional) Target workflow (set iff `type = workflow`). Changing this forces a new
   schedule.
 * `inventory_id` - (Optional) Target inventory (set iff `type = inventory_sync`). The inventory must be a
-  VCS inventory of the organization with a repository and path, and must have synced successfully at
-  least once; otherwise the apply fails with the API's reason. Changing this forces a new schedule.
+  VCS inventory of the organization with a VCS connection, a repository and a path, and must have
+  synced successfully at least once; otherwise the apply fails with the API's reason, such as "only a
+  VCS inventory with a repository and path can be synced on a schedule". Changing this forces a new schedule.
 * `description` - (Optional) A human-readable description of the schedule.
 * `timezone` - (Optional) IANA timezone for the cron expression (e.g. `America/New_York`). Defaults to
   `UTC`.
@@ -90,6 +91,22 @@ The following arguments are supported:
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
+
+Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
+must be set, and it must match `type`. An `inventory_sync` schedule takes only `inventory_id`: naming
+another target with that type fails with "an inventory_sync schedule takes only inventory-id", at plan
+when the type is known, otherwise at apply before any request.
+
+`extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
+schedule; setting one on a schedule of another type fails with "config is not accepted for <type>
+schedules; send an empty config", at plan when the type is known, otherwise at apply before any
+request. An unset launch value leaves the job template's value in place. Removing a launch value from
+configuration removes it from the schedule, so the job uses the template's value again.
+
+## Attributes Reference
+
+In addition to all arguments above, the following attributes are exported:
+
 * `id` - The schedule ID.
 * `status` - `enabled` or `disabled`, as Stackweaver reports it. Read only: Stackweaver's enable and
   disable actions change it. Stackweaver creates every schedule enabled.
@@ -123,11 +140,11 @@ limit      = "webservers"
 ```
 
 The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches. A stored `config` that is empty, blank, the JSON literal `null` or `{}` upgrades to no launch values.
-Every `extra_vars` value becomes a string: a number or boolean its text, an object or array its JSON
-text. A stored `config` that is not JSON or not a JSON object, holds any other key, has an
-`extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that is not a string, fails
-the upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
+attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
+its JSON text. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
+`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
 so keep the newer provider once you have applied with it.
 
 ## Import

@@ -76,10 +76,10 @@ The following arguments are supported:
 * `run_image_id` - (Optional) ID of an Ansible run image of the organization that this template's jobs
   run in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
   returns the template to inheriting. Another organization's image or an OpenTofu image is refused by the
-  API. Setting it to `""` fails at plan; remove the argument to inherit.
+  API. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
 * `identity_binding_id` - (Optional) ID of the identity binding this template's jobs run as. The agent
   pool the template runs on must offer it, or the API refuses it. Leave it unset to inherit the binding of
-  the project, organization or deployment; removing it returns the template to inheriting. Setting it to `""` fails at plan; remove the argument to inherit.
+  the project, organization or deployment; removing it returns the template to inheriting. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
 * `description` - (Optional) Human-readable description of the job template.
 * `extra_vars` - (Optional) A map of extra variables passed to the playbook run. Defaults to an empty map.
 * `limit` - (Optional) Host pattern limit (`--limit`).

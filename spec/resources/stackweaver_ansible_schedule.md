@@ -34,20 +34,19 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
-| `organization_id` | string (uuid) | Required | yes | - | no | owning org (URL is `/organizations/:name/...`; provider resolves name→scope) |
 | `name` | string | Required | no | - | no | display name |
-| `description` | string | Optional | no | `""` | no | |
+| `description` | string | Optional+Computed | no | - | no | left out, the provider does not manage it and keeps the value Stackweaver holds; an update never sends an unknown value |
 | `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` \| `inventory_sync` (wire key `schedule-type`); determines which target id is required |
 | `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type` |
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |
 | `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow` |
-| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a repository and path that has synced successfully once, else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails at plan with the API's own sentence "an inventory_sync schedule takes only inventory-id" |
+| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a VCS connection, a repository and a path that has synced successfully once (`inventoryEligible`, `core/services/ansible/scheduler.go:887-902` at `70610744d`), else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails, at plan when known, otherwise at apply before any request, with the API's own sentence "an inventory_sync schedule takes only inventory-id" |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
-| `timezone` | string | Required | no | `UTC` | no | IANA tz (e.g. `America/New_York`); server default `UTC` |
+| `timezone` | string | Optional+Computed | no | `UTC` | no | IANA tz (e.g. `America/New_York`); defaults to `UTC` |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
 | `end_date_time` | string (RFC3339) | Optional | yes | - | no | schedule stops after this instant; the update document carries no window |
-| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only (plan-time check); key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); a non-string value stored by another client reads back as its JSON text |
+| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only: another type is refused with the API's sentence "config is not accepted for <type> schedules; send an empty config" and the Terraform remedy, at plan when the type is known, otherwise at apply before any request; key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); a non-string value stored by another client reads back as its JSON text |
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
@@ -61,8 +60,8 @@ state upgrader from version 0 parses the stored `config` string and moves its `e
 and `skip_tags` keys into the typed attributes. A null, empty or blank `config`, the JSON literal
 `null` and `{}` (all forms provider 0.4.1 could store for no launch values) upgrade to unset launch
 arguments; each `extra_vars` value becomes a string (a number or boolean its text, an object or array
-its JSON text, the string-map limit of D-03). Text that is not JSON, a JSON value that is not an
-object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
+its JSON text, the string-map limit of D-03). Apart from those empty forms, text that is not JSON, a
+JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
 is not a string fails the upgrade with an error naming the schedule, rather than dropping a value.
 
 ## Wire contract
@@ -98,8 +97,8 @@ is not a string fails the upgrade with an error naming the schedule, rather than
 
 ## Acceptance criteria (these ARE the test)
 
-1. `apply` of `{organization_id, name, type = "job_template", job_template_id, cron_expression, timezone}`
-   creates the schedule; `id`, `name`, `type`, `cron_expression`, `timezone`, `status` round-trip into
+1. `apply` of `{name, type = "job_template", job_template_id, cron_expression}`, with the organization
+   from the provider configuration, creates the schedule; `id`, `name`, `type`, `cron_expression`, `timezone`, `status` round-trip into
    state.
 2. Re-`plan` after apply shows **no drift** - computed `next_run_at`/`last_*`/`run_count` fields must
    not produce a perpetual diff.

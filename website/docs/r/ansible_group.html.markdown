@@ -67,7 +67,7 @@ The following arguments are supported:
   values (not encrypted at rest).
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
   moves the group under the other parent in place. Removing it from an existing
-  group, or setting it to `""`, fails at plan, because Stackweaver cannot detach a
+  group, or setting it to `""`, fails at plan, or at apply before any request when a value is only known then, because Stackweaver cannot detach a
   group from its parent in place. To make the group top-level:
 
   1. Remove the group's resource block, and apply. Stackweaver deletes the group:
