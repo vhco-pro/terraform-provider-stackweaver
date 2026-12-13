@@ -819,6 +819,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-20 | spec | `3a2deb3` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 3 blocking, 1 should-fix; identity readiness guidance narrowed to Stackweaver's guide |
 | 2026-12-13 | R-21 | spec | `2d892db` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-22 | spec | `d8bd9ae` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 0 blocking, 3 should-fix, 1 nit; acceptance requested |
+| 2026-12-13 | R-22 | spec | `1cc6b9c` | n/a | n/a | accepted by owner |
 
 ### R-1
 
