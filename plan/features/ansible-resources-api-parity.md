@@ -988,6 +988,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-22 | spec | `9d4e60a` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-23 | spec | `42166b4` | gpt-6.2-sol | procedural | scoped re-review of the R-22 revision: 3 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-24 | spec | `148723f` | gpt-6.2-sol | procedural | scoped re-review of the R-23 revision: 5 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-25 | spec | `c51aa6d` | gpt-6.2-sol | procedural | scoped re-review of the R-24 revision: 5 blocking; revising |
 
 ### R-1
 
@@ -2051,3 +2052,40 @@ SEVERITY: should-fix
 WHERE: Design D9, AC-09 and AC-10, Test Plan AC-09 and AC-10, group registry page
 EVIDENCE: The registry page says a plan to create a VCS group fails with the API's 409 (`website/docs/r/ansible_group.html.markdown:47-53`). The same page's move guidance and D9 say the plan cannot check the destination type and that the API refuses the create after the default replacement order has deleted the source (`website/docs/r/ansible_group.html.markdown:62-73`, Design D9). An operator can read the first statement as a guarantee that planning protects the source group.
 PROPOSAL: Correct the VCS paragraph to say the API refuses the write during apply. Have the AC-10 docs check verify that both passages describe the same refusal stage.
+
+### R-25
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, T114, group schema, group resource spec and registry page
+EVIDENCE: The R-24 revision promises that another spelling of the same inventory UUID preserves the group and its links. D9 also requires replacement when `inventory_id` is unknown at plan, and `groupReplaced` does so before comparing UUIDs (`internal/provider/resource_stackweaver_ansible_group.go:111-123,343-348`). An expression that resolves during apply to the existing inventory UUID can therefore replace the group in that same inventory and remove its links. The acceptance test changes to `upper(...)` of an inventory ID already known at plan (`internal/provider/resource_stackweaver_ansible_group_test.go:954-967`).
+PROPOSAL: Specify what happens when the inventory ID is unknown at plan, and align the same-UUID guarantee and operator guidance with that behavior. Add a Terraform case whose inventory ID resolves during apply to the existing UUID.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: A known malformed `inventory_id` triggers replacement, and a known malformed non-empty `parent_id` passes the parent validator (`internal/provider/resource_stackweaver_ansible_group.go:111-123,145-148,346-348,371-375`). Stackweaver rejects those inputs with `Invalid inventory ID` or `Invalid parent group ID` during create (`70610744d:backend/internal/api/v2/handlers/ansible/groups.go:140-165`). Terraform's default order has already deleted the original group and its links by then. Both syntax checks can run at plan without reading the destination.
+PROPOSAL: Validate both IDs at plan using the API's UUID parser and refusal text. Cover malformed IDs in replacement plans and verify that the original group, host membership and child link remain intact.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D9, AC-09, Test Plan AC-09, T113 and T114, group schema, group resource spec and registry page
+EVIDENCE: The R-24 revision says a name checked only during apply means the move "destroys nothing" (`plan/features/ansible-resources-api-parity.md:568-574`). The check runs in Create after Terraform's default replacement order has deleted the source (`internal/provider/resource_stackweaver_ansible_group.go:175-190` and the Design introduction). The overlength unit case checks that Create sends no request, and the acceptance case supplies a known name and proves preservation at plan. Neither establishes preservation when the name resolves during apply.
+PROPOSAL: State that a known invalid name protects the source at plan and that a late invalid name follows the documented replacement order. Add a Terraform case that resolves an invalid name during replacement and checks the source group and its links.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, T113 and T114, group resource spec and registry page
+EVIDENCE: The R-24 Design says `parent_id` is compared by UUID value. `groupUpdateOptions` compares its raw strings and sends the parent relationship when only the spelling changes (`internal/provider/resource_stackweaver_ansible_group.go:401-410`). If another writer moves the group to a different parent after the plan, Stackweaver treats the spelling-only PATCH as a move back to the old parent (`70610744d:core/services/ansible/inventory.go:578-594,609-617`). The uppercase parent case in T114 covers Create.
+PROPOSAL: Compare parent UUIDs when deciding whether to send the relationship, and preserve the configured spelling in state. Add an update check that changes only the spelling and verifies that the request omits the parent relationship.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-05, Test Plan AC-05, T113 and T115, schedule resource spec
+EVIDENCE: The R-24 revision requires the provider to refuse `timezone = ""` at plan and, for late values, before sending a create or update. The AC-05 proof covers those paths, but AC-05 itself only requires the invalid cron and name checks. The schedule resource spec also says in its `type` row that timezone validation is performed only by the API, while its `timezone` row describes the provider check (`spec/resources/stackweaver_ansible_schedule.md:39,46`). The criterion can be met even if the empty-timezone guard disappears.
+PROPOSAL: Put the empty-timezone refusal and the omitted-timezone UTC default in AC-05. Make D7 and both schema rows agree on which checks run in the provider and which run in Stackweaver.
