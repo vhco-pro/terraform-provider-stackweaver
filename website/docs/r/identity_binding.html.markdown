@@ -79,22 +79,43 @@ A binding declared outside Stackweaver refuses any change to `mechanism`, `servi
 
 Deleting a binding clears it from every workspace, project, organization, job template, inventory source and inventory that selected it, and each of them falls back to the binding of the next level up, or to none. Changing `agent_pool_id` deletes the binding through its replacement in the same way.
 
-To move consumers to a new binding without that fallback:
+Terraform can change these selections with this provider:
 
-1. Add the new binding in its own resource block, with its own name.
-2. Point each consumer's `identity_binding_id` at the new binding, and apply.
-3. Remove the old binding's block, and apply.
+* `identity_binding_id` on `stackweaver_workspace`, `stackweaver_project` and `stackweaver_organization`.
 
-A consumer selects only a binding of the pool it runs on. To move a workspace to a binding on
-another pool, change its `agent_pool_id` and its `identity_binding_id` in the same apply: the
-provider sends both to Stackweaver in one request, so the workspace moves without falling back.
+A job template, an inventory source or a VCS inventory that selects a binding directly has no
+provider argument for it in this version. Change those selections in the Stackweaver UI, or with the
+API: `PATCH /api/v2/ansible/job-templates/:id`, `PATCH /api/v2/ansible/inventory-sources/:id` or
+`PATCH /api/v2/ansible/inventories/:id` with the `identity-binding-id` attribute.
+
+To move consumers to a new binding on the same pool without the fallback:
+
+1. Add the new binding in its own resource block, with its own name, and apply.
+2. Point each consumer that selects the old binding at the new one: the provider arguments above, and
+   the UI or API for job templates, inventory sources and inventories.
+3. Check each consumer with the `stackweaver_effective_settings` data source (`object` of
+   `workspace`, `job_template`, `inventory_source` or `inventory`): `settings.identity_binding_id.value`
+   must be the new binding.
+4. Remove the old binding's block, and apply.
+
+### Moving a workspace to another pool
+
+A consumer selects only a binding of the pool it runs on. Change the workspace's `agent_pool_id` and
+its `identity_binding_id` together, in the same apply: the provider sends both to Stackweaver in one
+request, so the workspace moves to the new pool's binding without falling back. This is the way to
+move a workspace, including one that inherits a binding from its project or organization.
 
 A workspace that selects no binding of its own runs with the binding its project or organization
-selects. Read it with the `stackweaver_effective_settings` data source (`object = "workspace"`):
-`settings.identity_binding_id.value` and its `level`. If that binding is on the old pool, Stackweaver
-refuses a change of the pool alone. Select a binding of the new pool on the workspace in the same
-apply, or change that level first; a change at the project or organization level applies to every
-workspace that inherits it.
+selects, and Stackweaver refuses a change of its pool alone while that binding is on the old pool.
+Give the workspace its own binding of the new pool in the same apply.
+
+Do not move the shared binding first. A project or organization binding applies to every workspace,
+job template, inventory source and inventory that inherits it, and Stackweaver accepts a change there
+without checking their pools. If it points at the new pool's binding, the consumers still on the old
+pool get runs refused; if it is cleared, they fall back to the next level or to none. Before changing
+or clearing a shared binding, read `stackweaver_effective_settings` for every consumer under that
+project or organization, and move each one whose `settings.identity_binding_id.level` is `project` or
+`organization` first.
 
 ## Import
 

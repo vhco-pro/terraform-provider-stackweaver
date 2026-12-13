@@ -74,6 +74,10 @@ a setting, set its reset value, which returns it to what a new pool has:
 `cpu_limit` and `memory_limit` must not start or end with whitespace, because Stackweaver trims
 them; a whitespace-only value fails at plan instead of clearing the limit. Use `""` to reset one.
 
+While `limits_required` is `true`, the pool needs at least one limit: clearing the last one is refused
+with "limits-required needs a cpu-limit or a memory-limit". Set `limits_required = false` in the same
+change, or keep the other limit.
+
 The provider applies these settings in a second request after it creates or updates the pool. If
 Stackweaver refuses them when the pool is created, the pool is still created and saved with the
 values Stackweaver holds, the apply returns a warning naming the settings it could not apply, and

@@ -49,7 +49,7 @@ warning.
 | `keep_failed_jobs_for` | int | Optional+Computed | no | none | no | seconds a failed job's container or pod is kept; reset value `0` |
 | `cpu_limit` | string | Optional+Computed | no | none | no | each job's CPU limit (`0.5`, `500m`); reset value `""`; a value that starts or ends with whitespace, Unicode included, fails at plan (`validateAgentPoolLimit`), because the API trims it |
 | `memory_limit` | string | Optional+Computed | no | none | no | each job's memory limit (`512Mi`); reset value `""`; a value that starts or ends with whitespace, Unicode included, fails at plan, because the API trims it |
-| `limits_required` | bool | Optional+Computed | no | none | no | refuse a placement that cannot enforce the limits; reset value `false` |
+| `limits_required` | bool | Optional+Computed | no | none | no | refuse a placement that cannot enforce the limits; reset value `false`; while true the API refuses clearing the last limit with "limits-required needs a cpu-limit or a memory-limit" (`agent_pools.go:949-975` at `70610744d`), so clearing it needs `limits_required = false` in the same change or the other limit kept |
 | `local_readthrough` | bool | Optional+Computed | no | none | no | launchers keep a node-local read-through cache copy; reset value `true` (a new pool reads it on) |
 
 The five native settings have no default, so a configuration that names none of them, a

@@ -56,12 +56,17 @@ To move selections to a new image of the same `kind` in the same organization wi
 fallback:
 
 1. Add the new image in its own resource block, with its own name, the same `kind` and the same
-   `organization`.
-2. Point each consumer's selection at the new image, and apply: `run_image_id` on a
-   `stackweaver_workspace` (a `tofu` image), `tofu_run_image_id` or `ansible_run_image_id` on a
-   `stackweaver_project` or `stackweaver_organization`, and the selection of a job template or
-   inventory source (an `ansible` image).
-3. Remove the old image's block, and apply.
+   `organization`, and apply.
+2. Point each consumer that selects the old image at the new one. Terraform changes
+   `run_image_id` on a `stackweaver_workspace` (a `tofu` image) and `tofu_run_image_id` or
+   `ansible_run_image_id` on a `stackweaver_project` or `stackweaver_organization`. A job template or
+   inventory source that selects an image directly has no provider argument for it in this version:
+   change it in the Stackweaver UI, or with `PATCH /api/v2/ansible/job-templates/:id` or
+   `PATCH /api/v2/ansible/inventory-sources/:id` and the `run-image-id` attribute.
+3. Check each consumer with the `stackweaver_effective_settings` data source (`object` of
+   `workspace`, `job_template` or `inventory_source`): `settings.run_image_id.value` must be the new
+   image.
+4. Remove the old image's block, and apply.
 
 A change of `kind` or `organization` cannot keep the selections: a consumer selects only an image of
 its own organization, and a workspace only a `tofu` image, a job template or inventory source only an

@@ -62,9 +62,20 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   `backend/internal/api/v2/handlers/terraform/workspaces.go`). The API accepts a pool and binding
   change together, and the provider sends them in one native PATCH when an update changes both
   (`workspacePoolBindingMove`, `spec/resources/tfe_workspace.md`), so a workspace moves to a binding
-  on another pool in one apply without the fallback. A workspace that inherits a project or
-  organization binding on the old pool cannot change its pool alone; selecting the new pool's
-  binding in the same apply, or changing that level first, moves it.
+  on another pool in one apply without the fallback; that is the documented move, including for a
+  workspace that inherits a project or organization binding on the old pool, which cannot change its
+  pool alone. A shared binding is not moved first: the API accepts a project or organization binding
+  without checking the pools of the consumers that inherit it (`handlers/projects.go:147-153`,
+  `handlers/organizations.go:223-232`), and a run of a consumer whose pool does not offer the
+  resolved binding is refused (`handlers/terraform/runs.go:779-792`), while clearing it makes them
+  fall back. The registry page says to read `stackweaver_effective_settings` for every consumer that
+  inherits a shared binding and move those first. Terraform changes the selections of workspaces,
+  projects and organizations; a job template's, inventory source's or VCS inventory's direct
+  selection has no provider argument in this version and changes through the UI or
+  `PATCH /api/v2/ansible/job-templates/:id`, `/ansible/inventory-sources/:id` or
+  `/ansible/inventories/:id` with `identity-binding-id` (`handlers/ansible/playbooks.go:336-337`,
+  `inventory_sources.go:165-166`, `job_types.go:425`), checked with `stackweaver_effective_settings`
+  before the old binding is deleted (all at `70610744d`).
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

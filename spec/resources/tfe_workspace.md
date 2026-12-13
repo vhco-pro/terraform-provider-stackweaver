@@ -141,12 +141,23 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   always sent (`testdata/workspace_gotfe_pool_move.golden`), and no second native PATCH repeats the
   binding. The move applies in one step, without passing through the fallback. A workspace that
   selects no binding of its own and inherits one on the old pool cannot change its pool alone: the
-  API refuses it until the workspace selects a binding of the new pool, in the same apply, or that
-  level changes. If the go-tfe update fails after the move committed (a pool policy edit between the
-  two requests makes the API refuse the repeated pool), the error names the move ("Stackweaver had
-  already moved it to agent pool <pool> with identity binding ..."), partial mode is turned off and the
-  workspace is read back, so the saved state holds the moved pool and binding as Stackweaver has them;
-  a refresh and retry then update the rest in place without a second move or a replacement.
+  API refuses it until the workspace selects a binding of the new pool in the same apply, which is
+  the documented move; moving the shared binding first would break or fall back for the other
+  consumers that inherit it.
+- **Repeated pool:** on the go-tfe update that repeats the pool, the API skips the identity binding
+  check, because neither the pool, the binding nor the mode changes (`checkIdentityBindingOffered`,
+  `workspaces.go:349-357`), but still checks the pool's eligibility under the pool lock
+  (`saveWorkspace` and `checkPoolLocked`, `workspaces.go:169-200`, `CheckPoolAccess`, `:212-236`, at
+  `70610744d`). A pool policy edit between the two requests can therefore refuse it with 422 "Workspace
+  is not allowed to use this agent pool" or "Workspace is excluded from this agent pool".
+- **Failure after the move:** any error after the move committed (a refused VCS detach, the go-tfe
+  update, a later write) names the move ("Stackweaver had already moved workspace <id> to agent pool
+  <pool> with identity binding ..."), partial mode is turned off and the workspace is read back, so the
+  saved state holds what Stackweaver has, and a refresh and retry update the rest in place without a
+  second move or a replacement (`workspaceFailedAfterMove`). When the read-back fails too, partial
+  mode is restored, so the state keeps the prior values and no unapplied planned value, and the error
+  says the state may not match and asks for a refresh (`terraform apply -refresh-only`) before a
+  retry.
 
 ## Acceptance criteria (these ARE the test)
 
