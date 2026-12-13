@@ -579,6 +579,12 @@ None.
 - D-01: The `stackweaver_hosted_capacity` resource, waiting for a Stackweaver route a platform administrator can use without organization membership, tracked in [michielvha/stackweaver#1285](https://github.com/michielvha/stackweaver/issues/1285). From: owner cut on 2026-12-08. Verdict: pending.
 - D-02: The run image data source requires `organization` for both lookup forms and finds an id within that organization's list, so its `organization` equals the resource's; AC-08 compares all attributes; implementation follow-up. From: R-4 F-01, deferred at acceptance. Verdict: pending.
 - D-03: A run image import lists the named organization's run images and fails, naming both values, when the id is not among them; implementation follow-up. From: R-4 F-02, deferred at acceptance. Verdict: pending.
+- D-04: Moving an agent workspace to `remote` while clearing its customer identity binding in the same apply is refused, because the go-tfe mode change reaches the API before the native binding reset. From: R-11 F-01, deferred at acceptance. Verdict: pending.
+- D-05: Creating a workspace on one pool with its own binding on that pool is refused when its project or organization supplies a binding on another pool, because the go-tfe create reaches the API before the native binding is set. From: R-11 F-02, deferred at acceptance. Verdict: pending.
+
+The owner deferred D-04 and D-05 to follow-ups on 2026-12-13, in their words: "those providers things
+can be defered to follow ups but fix them sooner then later thanks" (relayed by the orchestrating
+session). Each has its own issue, marked as next up.
 
 ## Review Log
 
