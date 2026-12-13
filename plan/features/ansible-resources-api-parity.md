@@ -613,6 +613,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-11 | spec | `1c0cba3` | gpt-6.2-sol | procedural | scoped re-review of the R-10 revision: 6 blocking, 2 should-fix; four on the `enabled` argument, put to the owner |
 | 2026-12-13 | R-12 | spec | `3a6ef15` | gpt-6.2-sol | procedural | scoped re-review after `enabled` moved to a follow-up: 4 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-13 | spec | `5c53295` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 4 should-fix; revising |
+| 2026-12-13 | R-14 | spec | `6b3cadf` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 3 blocking, 3 should-fix; revising |
 
 ### R-1
 
@@ -1262,3 +1263,47 @@ SEVERITY: should-fix
 WHERE: Frontmatter `covers`, Test Plan AC-01, AC-03, AC-05, AC-07, AC-09 and AC-10, Tasks T46 and T48
 EVIDENCE: The pinned convention requires `covers` to list paths whose changes can affect the feature. The list omits `internal/provider/stackweaver_apply_refusals_test.go`, which T46 and five proof rows rely on, and `spec/README.md`, which T48 and AC-10's proof require. Changes to either can invalidate the feature's proof without matching a covered path.
 PROPOSAL: Add both paths to `covers`.
+
+### R-14
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background, Scope host and group item, Design D8 and Compatibility and rollback, AC-08, Test Plan AC-08 and AC-10, Tasks T2, T3 and T16, host and group resource specs and registry pages
+EVIDENCE: The API-parity lens requires the provider to follow Stackweaver's retry contract. At Stackweaver `bbe361db5`, `backend/internal/api/v2/handlers/ansible/hosts.go:355-372` defines `inventory-busy` as the JSON:API error code clients retry, and `docs/internal/plans/features/ansible/inventory-hand-edit-sync-ordering.md:348` explicitly applies that rule to this provider. D8 keys the retry on the detail sentence. The client follows D8 and discards the error code (`internal/stackweaver/client.go:150-156,206-220`). The proof can pass while a legitimate busy response with revised wording fails without a retry.
+PROPOSAL: Require HTTP 409 with JSON:API code `inventory-busy` and preserve the detail in the final diagnostic. Prove that the code still triggers a retry with different wording and that the same wording without the code fails immediately.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction, D5 and D7, AC-05, Test Plan AC-05 and AC-07, Task T46, schedule resource spec and registry page
+EVIDENCE: The design promises late validation before any write, while the schedule schema makes `type` and its target IDs replacement attributes (`internal/provider/resource_stackweaver_ansible_schedule.go:300-343,399-404`). When an existing job-template schedule is replaced and the new type resolves to `playbook_sync` with `limit` still set, Terraform's default replacement order can delete the old schedule before the replacement reaches the refusal. The provider sends the DELETE independently of the guard in Create (`:524-535,675-695`). The live proof starts with no schedule to preserve (`internal/provider/resource_stackweaver_ansible_schedule_test.go:601-645`). [Terraform replacement ordering](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy)
+PROPOSAL: Specify how a replacement with late-invalid inputs preserves the existing schedule, and test that its original ID is still readable after the refusal. If the provider cannot guarantee that under Terraform's default replacement order, state the boundary in the criterion and document a procedure that preserves the schedule.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D5, AC-05, Test Plan AC-05, Task T46, schedule resource spec and registry page
+EVIDENCE: The design defers validation when a relevant value is unknown. `scheduleLaunchValues.any()` nevertheless counts an unknown launch value as present, and `ValidateConfig` uses that result to reject a known non-job type (`internal/provider/resource_stackweaver_ansible_schedule.go:113-116,181-187,435-449`). A module can pass an optional `limit` expression that is unknown at plan and resolves to null at apply. The plan rejects that valid configuration. The late-value proof makes the schedule type unknown and supplies a known `limit`, so it misses the reverse case.
+PROPOSAL: Reject known non-null launch values at plan and check unresolved values once they become known. Prove that a known non-job type with a late null passes and that the same configuration with a late non-null value receives the refusal before a schedule write.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope `extra_vars` limit, Design D5, AC-06, Test Plan AC-06, schedule upgrade guidance
+EVIDENCE: Scope says “a nested value is read back as its JSON text,” and AC-06 requires a number to become its text. Provider 0.4.1 could store the original JSON string verbatim (`v0.4.1:internal/provider/stackweaver_json.go:60-68`). The upgrader decodes it into `map[string]any` with `json.Unmarshal` and then re-encodes each non-string value (`internal/provider/resource_stackweaver_ansible_schedule.go:139-161,246-253`). The intermediate `float64` turns `9007199254740993` into `9007199254740992`, including inside nested values. Schedule reads use the same numeric decoding (`internal/stackweaver/ansible_schedule.go:176,319-325`, `internal/stackweaver/codec.go:64-76`). The AC-06 proof uses only small integers.
+PROPOSAL: Preserve numeric precision when converting stored JSON to strings, and test a large integer both directly and inside an object. Keep the existing string-map limit.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-02 and AC-10, Tasks T51 and T52, inventory source resource spec and registry page
+EVIDENCE: The registry page says an out-of-range `sync_timeout` fails at plan (`website/docs/r/ansible_inventory_source.html.markdown:81-83`), and the resource spec describes only plan-time validation (`spec/resources/stackweaver_ansible_inventory_source.md:57`). D2, AC-02 and the late-value acceptance step also place the refusal at apply when the value is unknown at plan. The AC-10 check can pass by finding the attribute without checking when the refusal occurs.
+PROPOSAL: State both validation paths in the two published references and check that wording under AC-10.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-08 and Task T53
+EVIDENCE: `TestClientCancelDuringBusyBackoff` starts the 100 ms deadline before sending the request (`internal/stackweaver/client_test.go:178-199`). If the server receives the request but the deadline expires before the client consumes the 409, `Client.do` can return a wrapped deadline error with one recorded request without entering backoff (`internal/stackweaver/client.go:150-159,184-192`). That satisfies the test. The separate `sleepContext` test calls a one-hour wait synchronously and checks elapsed time only after it returns (`internal/stackweaver/client_test.go:159-169`).
+PROPOSAL: Trigger cancellation after the client enters its real backoff and give the test an independent short deadline. Require the context error and exactly one request.
