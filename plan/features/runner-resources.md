@@ -471,6 +471,7 @@ None.
 | 2026-12-09 | R-5 | implementation | `c32ad41` | claude-opus-5-5 | procedural | 11 of 12 criteria met; AC-12 not met (README release line and Stackweaver plan table); 1 should-fix, 1 nit |
 | 2026-12-09 | R-6 | implementation | `44f3d41` | claude-opus-5-5 | procedural | re-check of AC-09 and AC-12: 11 of 12 criteria met, R-5 F-01 resolved; AC-12 waits for the README release line; 2 nits |
 | 2026-12-13 | R-7 | implementation | `7c14af9` | gpt-6.2-sol | procedural | all 12 criteria met after merging provider main and adding the README release line; 2 nits |
+| 2026-12-13 | R-8 | spec | `683742c` | gpt-6.2-sol | procedural | full pass after merging provider main: 3 blocking, 4 should-fix; revising |
 
 ### R-1
 
@@ -885,3 +886,54 @@ SEVERITY: nit
 WHERE: `website/docs/d/agent_pool.html.markdown:26`
 EVIDENCE: The registry page marks `organization` required. `internal/provider/data_source_agent_pool.go:34` makes it optional, and `internal/provider/provider.go:42` uses the provider's organization when the argument is omitted.
 PROPOSAL: Mark `organization` optional and document the provider default.
+
+### R-8
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, run image `digest` row and validation paragraph; Acceptance Criteria AC-03; Test Plan AC-03; Tasks T4 and T5
+EVIDENCE: D1 leaves validation beyond a non-empty check to the API. At Stackweaver `d3c04fd82`, `backend/internal/api/v2/handlers/run_images.go:171-173` trims the digest, and `:141-142` accepts an empty result. The provider validator at `internal/provider/resource_stackweaver_run_image.go:139` and `:167-170` accepts whitespace. Updating a pinned image with a whitespace-only digest can therefore clear the pin on the server before Terraform rejects the null response as inconsistent with the plan. AC-03 checks literal `""` and intentional removal, so both checks can pass while this remains possible.
+PROPOSAL: Reject a configured digest that becomes empty after trimming, and keep omission as the explicit way to clear a pin. Add a proof that a whitespace-only update fails before the existing pin changes.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, identity binding `agent_pool_id` row and deletion consequences; Acceptance Criteria AC-01; Test Plan AC-01; `spec/resources/stackweaver_identity_binding.md`; `website/docs/r/identity_binding.html.markdown:55`
+EVIDENCE: D1 describes the selections lost when a run image is deleted and omits the corresponding effect for identity bindings. At Stackweaver `d3c04fd82`, `core/repository/identity_binding.go:89-103` clears the binding from workspaces, projects, organizations, job templates, inventory sources and inventories. Changing a binding's pool replaces it, so consumers configured outside the same Terraform state can silently fall back to another workload identity. A replacement test on a binding with no consumers passes without revealing that effect.
+PROPOSAL: State the cascade in the feature and resource docs. Describe how to move consumers to a new binding before deleting the old one, and verify the resulting effective identity on a consumer.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: blocking
+WHERE: Context Owner summary, agent pool paragraph; Design D2, failed create PATCH; Acceptance Criteria AC-04; Test Plan AC-04; Tasks T8 and T9
+EVIDENCE: D2 promises an untainted pool after a failed native PATCH but assumes the read-back succeeds. `internal/provider/resource_tfe_agent_pool.go:127-138` saves the ID and appends the read-back diagnostics to the create result. At `:165-166` and `:351-356`, a transient failure on the native GET can turn that result into a create error and taint the pool. The planned 422 case and `TestAgentPoolCreateNativeRefusedWarns` use a successful read-back, so they can pass while an API outage makes the next apply replace a pool the server already created.
+PROPOSAL: Define how the provider retains the created pool ID and reconciles unconfirmed native settings on the next refresh. Test a successful create followed by a failed PATCH and a transient read-back failure, then verify the next plan retains the pool.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-09; Test Plan AC-09; Tasks T13 and T17; `spec/ephemeral-resources/stackweaver_agent_pool_jit_token.md:47`
+EVIDENCE: AC-09 requires the token to be absent from persisted state. The proof checks `terraform show -json`, and `internal/provider/ephemeral_resource_stackweaver_agent_pool_jit_token_test.go:267-283` searches a re-encoded test state object. Terraform's JSON display is a projection of the state file. A token written into a provider's private state could survive both checks. [Terraform JSON output format](https://developer.hashicorp.com/terraform/internals/json-format)
+PROPOSAL: Check the persisted state as well as the display output, including decoding any provider-private state before searching it. Keep the token out of test diagnostics.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-01, AC-02 and AC-03; Test Plan AC-01, AC-02 and AC-03; Tasks T4 and T17
+EVIDENCE: The three criteria require destroy, but the proof rows end at import, update or replacement. The named acceptance tests in `internal/provider/resource_stackweaver_identity_binding_test.go`, `internal/provider/resource_stackweaver_pull_secret_test.go` and `internal/provider/resource_stackweaver_run_image_test.go` supply no `CheckDestroy`. The test harness calls destroy, but a provider that reports success without deleting the remote object can still pass that step.
+PROPOSAL: After destroy, read each recorded resource ID directly from the API and require a 404. Include the old IDs from the replacement steps.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Compatibility and rollback; Acceptance Criteria AC-12; Test Plan AC-12; Tasks T15 and T17
+EVIDENCE: The rollback paragraph tells operators to remove new resources from state before downgrading. Their resource, data source and ephemeral blocks can still be present in configuration, and the previous provider has no schema for those types. Leaving managed resource blocks in place after forgetting their state can also cause Terraform to plan recreation if the newer provider is used again. The release documentation proof only checks the Stackweaver version floor. [Terraform state rm documentation](https://developer.hashicorp.com/terraform/cli/commands/state/rm)
+PROPOSAL: Document how to preserve the state and import IDs, remove the unsupported configuration and its references, and verify a downgrade plan leaves the server objects intact. Describe how to resume management after restoring the newer provider.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, agent pool policy and validation paragraphs; frontmatter `status_description`; Tasks T15 and T17
+EVIDENCE: The unchanged summary says #1261 is still on a branch and that no validation has run. The later frontmatter and task entries describe completion-era validation, and the Stackweaver `5.142.1` tag resolves to the #1261 merge `e4bbfbd5981f3375ae0a07b7fb1d25581733a560`. The summary also gives blanket owner-only merge guidance, while the revised `AGENTS.md` assigns contract-verified merges to the agent when the configured conditions hold.
+PROPOSAL: Update the summary with the confirmed API release, the evidence recorded for earlier provider commits, and the review still needed at the current commit. State the current conditional merge authority and the separate release boundary.
