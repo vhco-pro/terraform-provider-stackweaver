@@ -606,3 +606,148 @@ data "stackweaver_effective_settings" "w" {
 		},
 	})
 }
+
+// testAccCrossPoolConfig is a workspace in its own project with a binding on each of two pools. The
+// workspace runs on pool and selects selected ("" to inherit, or a binding label); the project
+// selects projectBinding: a binding label, "" to clear the project's selection, or "-" to leave the
+// argument out.
+func testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, pool, selected, projectBinding string) string {
+	ref := func(label string) string {
+		if label == "" {
+			return `""`
+		}
+		return "stackweaver_identity_binding." + label + ".id"
+	}
+	project := ""
+	if projectBinding != "-" {
+		project = "  identity_binding_id = " + ref(projectBinding)
+	}
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_identity_binding" "old" {
+  agent_pool_id   = %[2]q
+  name            = %[4]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-cross"
+  reference       = true
+}
+
+resource "stackweaver_identity_binding" "new" {
+  agent_pool_id   = %[3]q
+  name            = %[5]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-cross"
+  reference       = true
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[6]q
+%[10]s
+}
+
+resource "stackweaver_workspace" "w" {
+  organization        = %[1]q
+  project_id          = stackweaver_project.p.id
+  name                = %[7]q
+  execution_mode      = "agent"
+  agent_pool_id       = %[8]q
+  identity_binding_id = %[9]s
+}
+
+data "stackweaver_effective_settings" "w" {
+  object     = "workspace"
+  id         = stackweaver_workspace.w.id
+  depends_on = [stackweaver_project.p]
+}
+`, org, poolA, poolB, oldName, newName, projName, wsName, pool, ref(selected), project)
+}
+
+// TestAccStackweaverIdentityBinding_crossPoolMove proves the documented move of a workspace to a
+// binding on another pool (R-9 F-02, R-10 F-01): reset its selection with "", change its pool,
+// then select the new pool's binding, each as its own apply. Between the first and the last apply
+// the workspace runs with what it inherits, here the platform identity.
+func TestAccStackweaverIdentityBinding_crossPoolMove(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	oldName, newName := testAccName("xpool-old"), testAccName("xpool-new")
+	projName, wsName := testAccName("xpool"), testAccName("xpool-ws")
+	config := func(pool, selected string) string {
+		return testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, pool, selected, "-")
+	}
+	const eff = "data.stackweaver_effective_settings.w"
+	var ids testAccIDs
+	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/identity-bindings/"),
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config(poolA, "old"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record("stackweaver_identity_binding.old"), ids.record("stackweaver_identity_binding.new"),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.old", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
+			},
+			{
+				// 1. Reset the workspace's selection; it inherits nothing here.
+				Config: config(poolA, ""),
+				Check:  tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.value", ""),
+			},
+			{
+				// 2. Move the pool.
+				Config: config(poolB, ""),
+				Check:  tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+			},
+			{
+				// 3. Select the new pool's binding.
+				Config: config(poolB, "new"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks proves the restriction the docs state
+// (R-10 F-01): with the workspace's selection reset, a binding its project selects on the old pool
+// is still what the workspace resolves, so the API refuses the pool change.
+func TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	oldName, newName := testAccName("xinh-old"), testAccName("xinh-new")
+	projName, wsName := testAccName("xinh"), testAccName("xinh-ws")
+	const eff = "data.stackweaver_effective_settings.w"
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolA, "", "old"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.old", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "project")),
+			},
+			{
+				Config:      testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolB, "", "old"),
+				ExpectError: regexp.MustCompile(`belongs\s+to\s+another\s+pool\s+than\s+the\s+one\s+the\s+job\s+runs\s+on`),
+			},
+			{
+				// Clearing the project's selection, as its own apply, leaves the workspace
+				// inheriting nothing ...
+				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolA, "", ""),
+				Check:  tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.value", ""),
+			},
+			{
+				// ... and the pool change then goes through.
+				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolB, "", ""),
+				Check:  tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+			},
+		},
+	})
+}

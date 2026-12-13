@@ -402,14 +402,10 @@ func (b *syncBuffer) String() string {
 // sentence reaches the diagnostic unchanged.
 func TestAccStackweaverAgentPoolJITToken_refused(t *testing.T) {
 	testAccRunnerPreCheck(t)
-	member := testAccRequireEnv(t, "STACKWEAVER_ACC_MEMBER_TOKEN")[0]
+	tokens := testAccRequireEnv(t, "STACKWEAVER_ACC_MEMBER_TOKEN", "STACKWEAVER_ACC_MEMBER_RUNNER_TOKEN")
 	pool := testAccAgentPoolFixture(t)
-	tfresource.Test(t, tfresource.TestCase{
-		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps: []tfresource.TestStep{
-			{
-				Config: fmt.Sprintf(`
+	config := func(token string) string {
+		return fmt.Sprintf(`
 provider "stackweaver" {
   token = %q
 }
@@ -424,8 +420,22 @@ resource "terraform_data" "use" {
     environment = { TOKEN = ephemeral.stackweaver_agent_pool_jit_token.test.token }
   }
 }
-`, member, pool),
+`, token, pool)
+	}
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				// A member's own token: the user may not manage the organization's agent pools.
+				Config:      config(tokens[0]),
 				ExpectError: regexp.MustCompile(`You\s+do\s+not\s+have\s+permission\s+to\s+manage\s+agent\s+pools`),
+			},
+			{
+				// The same member's organization key scoped to runner:register passes the scope
+				// check and fails the owner-permission check (R-10 F-06).
+				Config:      config(tokens[1]),
+				ExpectError: regexp.MustCompile(`the\s+owner\s+of\s+this\s+key\s+may\s+not\s+manage\s+the\s+organization's\s+agent\s+pools`),
 			},
 		},
 	})
