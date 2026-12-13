@@ -397,8 +397,8 @@ func scheduleSchema(version int64) schema.Schema {
 		return sch
 	}
 	sch.Attributes["inventory_id"] = schema.StringAttribute{
-		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a repository and path, " +
-			"and have synced successfully once. Changing this forces a new schedule.",
+		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a VCS connection, " +
+			"a repository and a path, and have synced successfully once. Changing this forces a new schedule.",
 		Optional:      true,
 		PlanModifiers: forceNewString,
 	}
