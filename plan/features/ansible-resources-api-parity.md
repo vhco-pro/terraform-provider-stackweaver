@@ -270,7 +270,7 @@ state, as reads already do.
 
 A provider with this feature against an older Stackweaver: D1 to D6 and D9 work against the current
 API (`d3c04fd82`); D7 needs the #1112 API; D8 never triggers against an API that does not send the
-busy sentence. Rolling the provider back to 0.4.x fails on state written at schema version 1 for
+busy sentence. Rolling the provider back to 0.5.x fails on state written at schema version 1 for
 schedules; the release notes say to keep the newer provider once applied.
 
 ## Acceptance Criteria

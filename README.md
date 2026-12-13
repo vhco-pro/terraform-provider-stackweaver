@@ -70,14 +70,14 @@ The platform administration and discovery surfaces work with Stackweaver 5.137.1
 of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
 need a user token minted with the platform administrator checkbox.
 
-### Upgrading from 0.4.x: schedule launch values
+### Upgrading from 0.5.x and earlier: schedule launch values
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
 `config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
 first plan and moves the stored values into the new attributes, so the plan shows no change once your
 configuration matches. A stored `config` that is not a JSON object, or that holds any other key, fails
-the upgrade with an error naming the schedule. A 0.4.x provider cannot read the upgraded state, so keep
+the upgrade with an error naming the schedule. A 0.5.x or earlier provider cannot read the upgraded state, so keep
 the newer provider once you have applied with it.
 
 ## Documentation

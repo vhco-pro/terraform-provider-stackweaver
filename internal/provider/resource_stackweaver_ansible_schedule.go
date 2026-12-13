@@ -73,7 +73,7 @@ type modelStackweaverAnsibleSchedule struct {
 	RunCount          types.Int64  `tfsdk:"run_count"`
 }
 
-// modelStackweaverAnsibleScheduleV0 is the schema version 0 state (provider 0.4.x and earlier),
+// modelStackweaverAnsibleScheduleV0 is the schema version 0 state (provider 0.5.x and earlier),
 // with the launch values in a raw config JSON string.
 type modelStackweaverAnsibleScheduleV0 struct {
 	ID                types.String `tfsdk:"id"`
@@ -242,7 +242,7 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 }
 
 // scheduleSchema returns the schedule schema at the given version: 1 has the typed launch values
-// and tracking attributes, 0 (provider 0.4.x) the raw config string.
+// and tracking attributes, 0 (provider 0.5.x and earlier) the raw config string.
 func scheduleSchema(version int64) schema.Schema {
 	forceNewString := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	sch := schema.Schema{

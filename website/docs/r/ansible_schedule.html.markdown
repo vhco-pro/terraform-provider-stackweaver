@@ -112,7 +112,7 @@ In addition to all arguments above, the following attributes are exported:
 * `last_run_error` - Why the last run requested no work. Empty when it did.
 * `run_count` - Total number of executions.
 
-## Upgrading from 0.4.x
+## Upgrading from 0.5.x and earlier
 
 The `config` argument is replaced by `extra_vars`, `limit`, `tags` and `skip_tags`. Replace `config` in
 your configuration with those arguments before you plan:
@@ -132,7 +132,7 @@ limit      = "webservers"
 The provider upgrades existing state on the first plan and moves the stored values into the new
 attributes, so the plan shows no change once the configuration matches. A stored `config` that is not a
 JSON object, or that holds keys other than `extra_vars`, `limit`, `tags` and `skip_tags`, fails the
-upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.4.x provider,
+upgrade with an error naming the schedule. State upgraded this way cannot be read by a 0.5.x or earlier provider,
 so keep the newer provider once you have applied with it.
 
 ## Import
