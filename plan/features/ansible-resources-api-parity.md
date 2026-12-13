@@ -1142,6 +1142,8 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-11: An existing schedule whose `type` is unknown at plan is replaced (Stackweaver creates the replacement enabled) even when it resolves to its current type; a late-value edge case on the existing schedule resource; tracked in [vhco-pro/terraform-provider-stackweaver#70](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/70). From: R-28 F-03, deferred at acceptance. Verdict: pending.
 - D-12: The host and group docs describe `source_id` as the dynamic source that owns the object, but the pinned API omits source ownership from both responses and the provider always reads it as null, imported source-owned objects included; pre-existing documentation; tracked in [vhco-pro/terraform-provider-stackweaver#71](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/71). From: R-29 F-04, deferred at acceptance. Verdict: pending.
 - D-13: An acceptance proof of the busy retry against a real coded 409, holding the inventory's sync lock as Stackweaver's own hand-write test does, then releasing it and checking the same apply stores the edit; it needs a lock-holding hook the provider's acceptance harness does not have; tracked in [vhco-pro/terraform-provider-stackweaver#72](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/72). From: R-30 F-03, deferred at acceptance. Verdict: pending.
+- D-14: Gaps in the cleared-target replacement check of a schedule: an `inventory_sync` target judged by `last-sync-at` that predates applied sync sequences, no organization comparison for the named target, and a type change after the target was deleted; tracked in [vhco-pro/terraform-provider-stackweaver#73](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/73). From: R-32 F-01, deferred at acceptance. Verdict: pending.
+- D-15: A replacement Terraform selects through `lifecycle.replace_triggered_by` skips the stored-config check and deletes values Terraform cannot represent with the schedule; tracked in [vhco-pro/terraform-provider-stackweaver#74](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/74). From: R-32 F-02, deferred at acceptance. Verdict: pending.
 
 The owner bounded this feature's spec reviews on 2026-12-13, in their words: "bound G1 as suggested"
 (relayed by the orchestrating session). After the R-27 fixes, one more scoped spec review runs. Its
@@ -1185,6 +1187,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-13 | R-29 | spec | `59b8de3` | gpt-6.2-sol | procedural | confirming review after the bounded round: 4 blocking, 2 should-fix; F-01 to F-03, F-05, F-06 fixed as regressions or data-loss paths of this feature, F-04 deferred under the bound |
 | 2026-12-14 | R-30 | spec | `5d31ef6` | gpt-6.2-sol | procedural | scoped review: 2 blocking (data-loss paths of this feature, fixed), 1 should-fix deferred |
 | 2026-12-14 | R-31 | spec | `b5778e3` | gpt-6.2-sol | procedural | scoped review: 3 blocking; F-02 and F-03 fixed, F-01 (an operator-forced `-replace`) answered with a stated limit |
+| 2026-12-14 | R-32 | spec | `46a78c1` | gpt-6.2-sol | procedural | scoped review: 5 blocking, all replacement-order edge cases on the existing schedule resource; deferred under the owner's bound as D-14, D-15 and the existing D-03 |
 
 ### R-1
 
@@ -2451,3 +2454,40 @@ SEVERITY: blocking
 WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule resource spec Wire contract, schedule registry page Replacing a schedule
 EVIDENCE: AC-05 says a well-formed ID for a missing target passes plan and leaves the original schedule deleted when create fails. The R-30 change in D7 requires the opposite when refresh cleared the old target, the schedule type stays the same and the known ID returns 404. The AC-07 proof exercises that exception, but AC-07's criterion omits it. The owner summary and resource spec still say a cleared target leads to replacement, and the registry page gives both outcomes without qualifying its general rule (`plan/features/ansible-resources-api-parity.md:76-78,478-481,526-533,687-689,714-725`, `spec/resources/stackweaver_ansible_schedule.md:80-84`, `website/docs/r/ansible_schedule.html.markdown:128-151`).
 PROPOSAL: Qualify the create-time refusal rule wherever it appears. Add the cleared-target 404 case to AC-07 so its existing proof checks an explicit acceptance requirement to preserve the schedule and its run record.
+
+### R-32
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D7, AC-07 and its Test Plan row, T156, schedule resource spec `type` and `inventory_id`, schedule registry page Replacing a schedule
+EVIDENCE: R-31 treats `last-sync-at` as proof that `AppliedSyncSequence` is positive. An inventory synced before sequence tracking can retain its timestamp while the new column defaults to zero. The earlier runtime recorded the timestamp on success (`0679fd3c7^:core/services/ansible/work_item_runtime.go:283-292`), and `0679fd3c7` adds the sequence with default zero. The provider accepts that inventory at plan (`resource_stackweaver_ansible_schedule.go:493-514`), then Stackweaver refuses the create (`70610744d:core/services/ansible/scheduler.go:887-902`) after Terraform has deleted the old schedule and its run record. The test treats a timestamp as proof of an applied sequence, so it passes with this gap.
+PROPOSAL: Base the plan check on an API field or validation operation that establishes current eligibility. Add an upgrade fixture with a retained timestamp and no applied sequence, and require the failed plan to preserve the schedule and its run record.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, Design D5, AC-05 and its Test Plan row, T150, T154, T158, README schedule upgrade guidance, schedule resource spec Wire contract, schedule registry page Replacing a schedule and Import
+EVIDENCE: The R-31 limit names “an explicit -replace or destroy” and says “the plan-time guard covers replacements the configuration causes.” A normal apply can also replace a schedule when a resource named in `lifecycle.replace_triggered_by` changes. With the schedule's own arguments unchanged, `scheduleReplacementPlanned` skips the config check. Terraform selects replacement after the provider's first plan call and replans with null prior state, which `ModifyPlan` skips. Delete then removes the original and its only copy of the omitted config. The test changes `start_date_time`, so it passes without covering this path (`resource_stackweaver_ansible_schedule.go:524-557,598-602,1178-1198`, `resource_stackweaver_ansible_schedule_modifyplan_test.go:103-124`). [Terraform lifecycle trigger](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_plan_instance.go#L509-L534) [Terraform replacement planning](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_abstract_instance.go#L1038-L1101)
+PROPOSAL: Protect stored config before a lifecycle-triggered replacement can delete it. Add a Terraform planning test that changes only the referenced resource and verifies that the original schedule and its config are preserved.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope `extra_vars` limit, Design D5, AC-05 and AC-06 and their Test Plan rows, README schedule upgrade guidance, schedule resource spec Wire contract, schedule registry page Replacing a schedule and Import
+EVIDENCE: Scope says “A number or nested value the API holds is written back as a string only when that schedule's launch values change.” An imported job-template schedule can hold a nested object that reads into Terraform as JSON text. A change to `start_date_time` alone forces replacement. The guard accepts the stored `extra_vars` because its outer value is an object, then Create writes its entries from the string map (`resource_stackweaver_ansible_schedule.go:134-192,240-251,582-594,821-829,1020-1044`). The replacement stores a string where Ansible previously received an object, and the original typed value is lost even though the configured launch values stayed the same.
+PROPOSAL: Preserve untouched typed entries across replacement or refuse the replacement while they would be discarded. Add a date-only replacement case and assert the stored JSON type, since Terraform reads the object and its JSON-text string as the same value.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-07 and its Test Plan row, T156, schedule resource spec `type` and `inventory_id`, schedule registry page Replacing a schedule
+EVIDENCE: The cleared-target preflight checks whether the caller can read the target and, for `inventory_sync`, checks its VCS fields and timestamp. It never compares the target's organization with the organization used to create the replacement (`resource_stackweaver_ansible_schedule.go:457-514,1025-1034`). An operator with access to two organizations can read a synced inventory from the other organization and pass the plan. The API authorizes that GET against the inventory's own organization and returns its organization relationship, but schedule creation rejects the mismatch after Terraform deletes the old schedule (`70610744d:backend/internal/api/v2/handlers/ansible/inventories.go:480-508,998-1000`, `70610744d:core/services/ansible/scheduler.go:887-902`).
+PROPOSAL: Validate the target against the destination schedule organization during cleared-target recovery. Add a case where the same token can read both organizations and require the failed plan to retain the schedule and its run record.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, T159, schedule resource spec `type`, schedule registry page Replacing a schedule
+EVIDENCE: AC-05 and AC-07 promise a plan-time refusal for a missing replacement target when Stackweaver cleared the old target. D7 limits that protection to schedules whose type stays the same, and the provider enforces the limit with `typ.Equal(stateType)` (`resource_stackweaver_ansible_schedule.go:565-576`). A schedule whose inventory source was deleted can therefore be changed to `job_template` with a well-formed ID for a missing template. The plan passes, then the default replacement order deletes the original before Create fails. The named stale-target tests keep the schedule type unchanged.
+PROPOSAL: Specify one rule for a type change after target deletion and apply it consistently across both criteria and the operator guidance. Add a case that changes the type and names a missing target, checking the original schedule and its run record.
