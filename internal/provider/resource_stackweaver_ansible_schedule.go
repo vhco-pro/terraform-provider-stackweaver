@@ -219,11 +219,21 @@ func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) strin
 		return ""
 	}
 	for _, other := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID} {
-		if !other.IsNull() && !other.IsUnknown() {
+		if !other.IsNull() && !other.IsUnknown() && other.ValueString() != "" {
 			return "an inventory_sync schedule takes only inventory-id. Set only the inventory_id argument, and remove job_template_id, inventory_source_id, playbook_id and workflow_id."
 		}
 	}
 	return ""
+}
+
+// refreshTarget is a target id after a refresh: the API's id in the configured spelling, null when the
+// API holds none, and a configured "" kept as it is, since an empty target is the same as none
+// (R-17 F-05).
+func refreshTarget(prior, api types.String) types.String {
+	if api.IsNull() && !prior.IsNull() && !prior.IsUnknown() && prior.ValueString() == "" {
+		return prior
+	}
+	return keepIDSpelling(prior, api)
 }
 
 // scheduleTargetSentences are the API's refusals of a schedule without its type's target
@@ -257,19 +267,30 @@ func scheduleTargetRequiredError(typ types.String, t scheduleTargets) string {
 	return rule.sentence + ". Set " + rule.argument + " for a " + typ.ValueString() + " schedule."
 }
 
+// scheduleTargetChangeReplaces reports whether a target's planned change is a change of target: null
+// and "" are both no target, and two spellings of one UUID are one target (R-17 F-05).
+func scheduleTargetChangeReplaces(state, plan types.String) bool {
+	empty := func(v types.String) bool { return v.IsNull() || (!v.IsUnknown() && v.ValueString() == "") }
+	if empty(state) && empty(plan) {
+		return false
+	}
+	return !keepIDSpelling(state, plan).Equal(state)
+}
+
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
-// set (R-16 F-01); with an unknown target the count waits for apply.
+// set (R-16 F-01). Two known targets fail whatever another target resolves to; otherwise an unknown
+// target leaves the count to apply (R-17 F-03).
 func scheduleExactlyOneTargetError(t scheduleTargets) string {
-	set := 0
+	set, unknown := 0, false
 	for _, v := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID, t.InventoryID} {
-		if v.IsUnknown() {
-			return ""
-		}
-		if !v.IsNull() && v.ValueString() != "" {
+		switch {
+		case v.IsUnknown():
+			unknown = true
+		case !v.IsNull() && v.ValueString() != "":
 			set++
 		}
 	}
-	if set == 1 {
+	if set == 1 || (unknown && set < 2) {
 		return ""
 	}
 	return "Exactly one of job_template_id, inventory_source_id, playbook_id, workflow_id or inventory_id must be set to a non-empty id, the one the schedule's type names."
@@ -366,6 +387,13 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 // and tracking attributes, 0 (provider 0.5.x and earlier) the raw config string.
 func scheduleSchema(version int64) schema.Schema {
 	forceNewString := []planmodifier.String{stringplanmodifier.RequiresReplace()}
+	targetForceNew := []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			resp.RequiresReplace = scheduleTargetChangeReplaces(req.StateValue, req.PlanValue)
+		},
+		"A change of target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target.",
+		"A change of target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target.",
+	)}
 	sch := schema.Schema{
 		Version:     version,
 		Description: "A declarative cron schedule that periodically triggers an Ansible target (job template, inventory-source sync, playbook sync, or workflow). The organization is taken from the provider configuration.",
@@ -392,22 +420,22 @@ func scheduleSchema(version int64) schema.Schema {
 			"job_template_id": schema.StringAttribute{
 				Description:   "Target job template (set iff type = job_template). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"inventory_source_id": schema.StringAttribute{
 				Description:   "Target inventory source (set iff type = inventory_source). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"playbook_id": schema.StringAttribute{
 				Description:   "Target playbook (set iff type = playbook_sync). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"workflow_id": schema.StringAttribute{
 				Description:   "Target workflow (set iff type = workflow). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"cron_expression": schema.StringAttribute{
 				Description: "Standard 5-field cron expression (minute hour day month weekday).",
@@ -467,7 +495,7 @@ func scheduleSchema(version int64) schema.Schema {
 		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a VCS connection, " +
 			"a repository and a path, and have synced successfully once. Changing this forces a new schedule.",
 		Optional:      true,
-		PlanModifiers: forceNewString,
+		PlanModifiers: targetForceNew,
 	}
 	sch.Attributes["extra_vars"] = schema.MapAttribute{
 		Description: "Extra variables merged key by key over the job template's when the schedule launches: a key set here wins, a template key left out still applies, " +
@@ -802,7 +830,14 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		// The API echoes inventory-id while the inventory exists and omits it once the
 		// inventory is deleted (the foreign key clears it), so a refresh reads it: a
 		// configuration still naming the deleted inventory then plans a replacement.
-		m.InventoryID = keepIDSpelling(prior.InventoryID, stringOrNull(s.InventoryID))
+		m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
+		// The API clears a target when it is deleted and omits its relationship, so the other
+		// targets it exposes are read too: a deleted job template, inventory source or playbook
+		// then plans a replacement (R-17 F-02). A workflow target has no relationship on the read,
+		// so it is kept from state (Scope, Not handled).
+		m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
+		m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
+		m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
 		// Import begins with only an ID. Read the target and window from the
 		// service so a matching configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
