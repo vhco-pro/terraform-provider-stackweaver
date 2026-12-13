@@ -904,7 +904,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `d0ff7c8`.
 - [x] T111 the group and schedule pages and specs - R-23 docs (D7, D9)
       Evidence (pre-acceptance): `5e1725e`.
-- [ ] T112 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T112 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `5e1725e` (head `1e06170`): 32 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
