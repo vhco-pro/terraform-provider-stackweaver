@@ -84,11 +84,9 @@ Terraform can change these selections with this provider:
 * `identity_binding_id` on `stackweaver_workspace`, `stackweaver_project` and `stackweaver_organization`.
 
 A job template, an inventory source or a VCS inventory that selects a binding directly has no
-provider argument for it in this version. Change those selections in the Stackweaver UI, or with the
-API: `PATCH /api/v2/ansible/job-templates/:id`, `PATCH /api/v2/ansible/inventory-sources/:id` or
-`PATCH /api/v2/ansible/inventories/:id` with the `identity-binding-id` attribute.
+provider argument for it in this version; change those selections in the Stackweaver UI or API.
 
-To move consumers to a new binding on the same pool without the fallback:
+To replace a binding with a new one on the same pool without the fallback:
 
 1. Record every selection of the old binding before you change anything:
    * Projects and organizations: read their selection directly, as `identity_binding_id` of the
@@ -99,59 +97,34 @@ To move consumers to a new binding on the same pool without the fallback:
      `inventory_source` or `inventory`), which covers only these objects, and note each one whose
      `settings.identity_binding_id.value` is the old binding, with its `level`.
 2. Add the new binding in its own resource block, with its own name, and apply.
-3. Change the selections where they are made, using the `level` you recorded:
-   * A project's or organization's selection, and an object whose `level` is its own (`workspace`,
-     `job-template`, `inventory-source` or `inventory`), selects the binding directly: point that
-     selection at the new binding, with the provider arguments above or, for job templates, inventory
-     sources and VCS inventories, the UI or API.
-   * An object whose `level` is `project` or `organization` inherits the binding: leave it alone. It
-     follows when you change that project or organization, and a selection written on it would stop
-     it following later changes there.
-
-   Only a VCS inventory can select a binding directly; Stackweaver refuses `identity-binding-id` on
-   any other inventory, which always inherits from its project or organization.
+3. Change each selection where it is made: a project's or organization's, and an object whose
+   `level` is its own. An object whose `level` is `project` or `organization` inherits the binding:
+   leave it alone, it follows the change of that level.
 4. Read every recorded selection again the same way, inherited ones included. Each must now be the
-   new binding's ID, at the same `level` as before, not just something other than the old one: an
-   empty value, a default or another binding means that consumer would run with a different identity.
+   new binding's ID, at the same `level` as before, not just something other than the old one.
 5. Remove the old binding's block, and apply.
 
 ### Moving a workspace to another pool
 
-A consumer selects only a binding of the pool it runs on. Change the workspace's `agent_pool_id` and
-its `identity_binding_id` together, in the same apply, and set `execution_mode = "agent"` in that
-apply unless the workspace's own `execution_mode` is already `agent`: the provider sends all three to
+A workspace selects only a binding of the pool it runs on. Change its `agent_pool_id` and its
+`identity_binding_id` together, in the same apply, and set `execution_mode = "agent"` in that apply
+unless the workspace's own `execution_mode` is already `agent`: the provider sends all three to
 Stackweaver in one request, so the workspace moves to the new pool's binding without falling back.
-This is the way to move a workspace, including one that inherits a binding from its project or
-organization.
 
 A workspace can run on an agent pool through its project's or organization's default execution
-settings while its own `execution_mode` stays `remote`. Stackweaver refuses a pool for such a
-workspace unless the same request sets the mode to `agent`, so without `execution_mode = "agent"` the
-move fails with "agent-pool-id needs execution-mode agent".
+settings while its own `execution_mode` stays `remote`; without `execution_mode = "agent"` the move
+fails with "agent-pool-id needs execution-mode agent". A workspace that selects no binding of its
+own runs with its project's or organization's binding, and Stackweaver refuses a change of its pool
+alone while that binding is on the old pool: give the workspace its own binding of the new pool in
+the same apply. Do not move a project's or organization's binding to another pool before the
+workspaces that inherit it have moved, or their runs are refused.
 
-A workspace that selects no binding of its own runs with the binding its project or organization
-selects, and Stackweaver refuses a change of its pool alone while that binding is on the old pool.
-Give the workspace its own binding of the new pool in the same apply.
+### Ansible consumers on another pool
 
-Do not move the shared binding first. A project or organization binding applies to every workspace,
-job template, inventory source and inventory that inherits it, and Stackweaver accepts a change there
-without checking their pools. If it points at the new pool's binding, the consumers still on the old
-pool get runs refused; if it is cleared, they fall back to the next level or to none. Before changing
-or clearing a shared binding, read `stackweaver_effective_settings` for every workspace, job template,
-inventory source and inventory under that project or organization, and move each one whose
-`settings.identity_binding_id.level` is `project` or `organization` first.
-
-A VCS inventory that keeps inheriting moves with the shared binding: its file syncs run on the pool
-of the binding it resolves, so changing the project's or organization's binding moves them to the new
-binding's pool. Before you change it, check for each such inventory:
-
-* The new binding's pool lets the inventory use it: the pool is organization-scoped, or its
-  `stackweaver_agent_pool_allowed_projects` include the inventory's project. Otherwise Stackweaver
-  refuses the inventory's syncs, saying the binding "places this file sync on agent pool ..., which
-  does not let the inventory's project use it".
-* If the inventory's VCS connection holds a stored credential, the organization allows stored VCS
-  credentials on agent pools (`allow_stored_vcs_credentials_on_agent_pools` on
-  `stackweaver_organization`). Otherwise Stackweaver refuses its syncs on any agent pool.
+Moving job templates, inventory sources and inventories to a binding on another pool, including the
+file syncs of VCS inventories that inherit a binding, follows Stackweaver's placement rules: newly
+queued work uses the new binding's pool, and work already queued may fail and need requesting again.
+Stackweaver's documentation describes it.
 
 ## Import
 
