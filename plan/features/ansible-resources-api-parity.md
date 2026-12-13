@@ -817,6 +817,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-17 | spec | `e25e5bd` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-18 | spec | `6d8934a` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-19 | spec | `7f73165` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 6 blocking; revising |
+| 2026-12-13 | R-20 | spec | `670880a` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 5 blocking; F-01 needs a Stackweaver change, the rest revising |
 
 ### R-1
 
@@ -1688,3 +1689,40 @@ SEVERITY: blocking
 WHERE: Design D4, AC-04 and AC-10, Test Plan AC-04 and AC-10, T16 and T79, credential resource spec Overview and Wire contract
 EVIDENCE: The credential spec still says secret material is “never returned by the API” and includes `password` among the “write-only” attributes (`spec/resources/stackweaver_ansible_credential.md:17-22,85-102`). Its password row and D4 correctly document the launcher response, which can return the decrypted registry password (`70610744d:backend/internal/api/v2/handlers/runner_agent_images.go:153-172`). The AC-04 proof requires consistent wording across the documentation, but T79's regression test reads only the index row.
 PROPOSAL: Limit the no-readback statement to credential CRUD responses and state separately that Terraform retains the sensitive value and authorized launchers can receive the registry password. Check the credential spec's overview and wire contract along with its schema row.
+
+### R-20
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D1, AC-01, Test Plan AC-01, T81, README upgrade guidance, job template resource spec and registry page
+EVIDENCE: Omitting `retention-days` protects a change committed before Stackweaver reads the template. The API reads the row and later writes `retention_days` from that snapshot even when the PATCH omits the key (`70610744d:backend/internal/api/v2/handlers/ansible/playbooks.go:1229,1334-1339,1430-1434`, `70610744d:core/repository/ansible_playbook.go:495-535`). If another writer sets `0` between that read and save, an unrelated edit can restore the old positive retention. Cleanup can then permanently delete old jobs and their events (`70610744d:core/repository/ansible_job.go:612-649`). The AC-01 test writes `0` in `PreApply`, before the provider sends its PATCH, so it can pass with this race intact (`internal/provider/resource_stackweaver_ansible_job_template_test.go:394-407`).
+PROPOSAL: Make Stackweaver leave the retention column out of the database update when the request omits it. Keep the saved-plan test and add an API test that commits `0` after the unrelated PATCH reads the row and before it saves.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: The draft applies the in-place detach refusal to an attached group even when changing `inventory_id` already requires a replacement. `ModifyPlan` compares the old and new parent without checking whether the inventory changed (`internal/provider/resource_stackweaver_ansible_group.go:111-116,343-356`). Stackweaver accepts an omitted parent on create (`70610744d:backend/internal/api/v2/handlers/ansible/groups.go:158-175`, `70610744d:core/services/ansible/inventory.go:544-551`). Moving an attached group to another static inventory as a top-level group therefore fails if the parent is already known to be null, while the same create can proceed if the parent resolves to null during apply. The test only covers a late empty string (`internal/provider/resource_stackweaver_ansible_group_test.go:397-409`).
+PROPOSAL: Limit the null-parent refusal to in-place updates and keep the empty-string refusal for creates and updates. Test a move to another inventory with `parent_id` omitted and keep the separate test for an in-place detach.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05, Test Plan AC-05 and AC-07, schedule registry page Replacing a schedule
+EVIDENCE: The replacement guidance lists late values and an ineligible `inventory_sync` target as the two cases that pass plan and fail at create. A known, valid UUID for a deleted job template also passes the provider's target checks, but Stackweaver rejects the missing template (`internal/provider/resource_stackweaver_ansible_schedule.go:575-610`, `70610744d:core/services/ansible/scheduler.go:817-827,986-1001`). With the default replacement order, Terraform can delete the working schedule before that refusal even after the operator follows the page's advice to make the value known at plan. The malformed-UUID and inventory-eligibility tests do not exercise this case.
+PROPOSAL: State that target syntax is checked at plan and target existence and organization membership are checked at create for all target types. Extend the replacement guidance and test a well-formed UUID for a missing target.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D9, AC-09, Test Plan AC-09, T82 and T84, group schema, group resource spec and registry page
+EVIDENCE: AC-09 requires a refused replacement to leave the old group deleted, its host membership removed and its child group top-level. D9 and the registry page say that with `create_before_destroy` the refused apply instead leaves the old group deposed until a later deletion. The test exercises only the default order (`internal/provider/resource_stackweaver_ansible_group_test.go:397-429`). The schema and resource spec also suggest `create_before_destroy` without the registry page's warning to check the next plan for deletion (`internal/provider/resource_stackweaver_ansible_group.go:136-139`, `spec/resources/stackweaver_ansible_group.md:42`, `website/docs/r/ansible_group.html.markdown:80-88`).
+PROPOSAL: Qualify AC-09's deletion outcome with the default replacement order. Give the same deposed-object guidance in the schema and resource spec, and verify the group's memberships and child links after a refused `create_before_destroy` replacement and after its later cleanup.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, AC-06, Test Plan AC-06, README and schedule registry upgrade guidance, schedule resource spec Schema
+EVIDENCE: AC-06 says a schedule of another type is updated in place with an empty config without requiring it to hold obsolete launch values. The same criterion requires an already-empty config to upgrade to unset arguments, and D5 sends no `config` when the planned and stored launch values match. The proof starts with `{"limit":"web"}`, so it can pass while the criterion still requires a write for an already-empty schedule (`internal/provider/resource_stackweaver_ansible_schedule_update_test.go:145-178`). The resource spec correctly limits the corrective PATCH to a schedule whose stored config holds launch values (`spec/resources/stackweaver_ansible_schedule.md:58-65`).
+PROPOSAL: Apply the in-place corrective update only to non-job-template schedules with obsolete launch values. State that an already-empty config needs no PATCH, and put the string conversion rule with the state-upgrade requirement.
