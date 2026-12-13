@@ -664,6 +664,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-13 | spec | `5c53295` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-14 | spec | `6b3cadf` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 3 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-15 | spec | `d99e961` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-16 | spec | `e66884d` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 4 blocking; revising |
 
 ### R-1
 
@@ -1387,3 +1388,33 @@ SEVERITY: should-fix
 WHERE: Design D8, AC-08, Test Plan AC-08, Tasks T53 and T56
 EVIDENCE: The AC-08 proof still calls for `context.DeadlineExceeded` before 900 ms and then requires `context.Canceled` within 500 ms for the same test. The R-14 revision added the second expectation without removing the first. The revised test waits for the server to flush the response, sleeps 100 ms and cancels. The signal comes from the server, so it leaves open whether the client has finished reading the error and entered backoff. A cancellation during the response read can also return `context.Canceled` with one recorded request (`internal/stackweaver/client_test.go:192-250`, `internal/stackweaver/client.go:155-165,189-197`).
 PROPOSAL: Replace the superseded procedure with one expectation. Signal from the client when it enters the production wait, then cancel and require a prompt `context.Canceled` result and exactly one request.
+
+### R-16
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05, Test Plan AC-05 and AC-07, Task T61, schedule resource spec Schema, registry page Argument Reference and Replacing a schedule
+EVIDENCE: `scheduleTargetRequiredError` accepts a known empty string because it checks only `IsNull()`. The exactly-one validator counts the empty string as a set target, and the create client omits it from the request (`internal/provider/resource_stackweaver_ansible_schedule.go:244-259,555-565`, `internal/stackweaver/ansible_schedule.go:126-130`). Stackweaver treats an empty target as missing (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:183-253`, `core/services/ansible/scheduler.go:905-910`). A replacement with `inventory_id = ""` can therefore delete the old schedule before the API refuses the create, even though the value was known at plan. The AC-07 proof uses null targets for the missing-target cases.
+PROPOSAL: Treat an empty target as missing at plan and apply, using the API's missing-target sentence. Add a replacement test with a known empty target that requires the plan to fail and the original schedule to remain readable.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-07, Test Plan AC-07, schedule resource spec Schema and Read, registry page `inventory_id`
+EVIDENCE: Stackweaver accepts uppercase UUIDs through `uuid.Parse` and serializes the inventory ID in lowercase with `.String()` (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:246-252,340-342`). The provider echoes the configured spelling after create, then overwrites it with the API spelling on refresh. `inventory_id` is a plain string with `RequiresReplace` (`internal/provider/resource_stackweaver_ansible_schedule.go:447-452,777-796`). A valid uppercase inventory ID can therefore replace the schedule on every subsequent plan even though the target never changed.
+PROPOSAL: Compare inventory IDs by UUID value while retaining the configured spelling when it names the same target. Prove that an uppercase ID settles to an empty plan and that a different UUID or a deleted target still plans replacement.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5, AC-06, Test Plan AC-06, Tasks T10, T11 and T43, README and schedule upgrade guidance
+EVIDENCE: AC-06 promises a no-change plan after migrating a legacy object containing the four supported keys. Provider 0.4.1 sent a parsed `config` for any schedule type (`v0.4.1:internal/provider/resource_stackweaver_ansible_schedule.go:216-236`), and the older API stored it without checking the type (`be102f244:core/services/ansible/scheduler.go:602-654`). A stored `playbook_sync` schedule with `{"limit":"web"}` qualifies under AC-06, but D5 refuses the equivalent typed configuration. Stackweaver also refuses to run that schedule until its stored config is cleared (`70610744d:core/services/ansible/scheduler.go:396-405`, `core/services/ansible/schedule_config.go:40-47`). The upgrade acceptance test covers a job template only (`internal/provider/resource_stackweaver_ansible_schedule_test.go:229-257`).
+PROPOSAL: Limit the no-change promise for nonempty legacy config to job-template schedules. Document and test an in-place cleanup for other schedule types that clears the obsolete config and keeps the existing schedule ID.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter goal, Scope, Design D1, AC-01, Test Plan AC-01, job template schema, resource spec and registry page `retention_days`
+EVIDENCE: The goal promises parity for every user-configurable job-template attribute, and the job-template docs tell users to omit `retention_days` to inherit. On update, omission produces a nil pointer and the client leaves out `retention-days`, so the API retains the override (`internal/provider/resource_stackweaver_ansible_job_template.go:389-395,590`, `internal/stackweaver/ansible_job_template.go:385-387`). The API clears an override only when it receives a negative value, then reads it back as null (`70610744d:backend/internal/api/v2/handlers/ansible/playbooks.go:1334-1339,1675`). Configuring a negative value directly leaves Terraform with a known negative plan value and a null result. The proposed job-template proofs exercise clearing the two new references only.
+PROPOSAL: Include retention inheritance in the parity criteria. When a configured override is removed, send the API clear value and verify that the API returns null and the next plan is empty.
