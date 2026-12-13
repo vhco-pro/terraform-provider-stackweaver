@@ -120,7 +120,8 @@ during apply, such as one taken from a resource created in the same run, fails a
 Terraform could not compare it and would replace the schedule, losing its status (for example
 disabled) and run history, even when it resolves to the same target. Take the id from a value known at
 plan (apply its source first, for example with `-target`). A new schedule may take its target from a
-resource created in the same run.
+resource created in the same run, and so may a schedule whose target was deleted, which has to be
+replaced anyway.
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
 matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
