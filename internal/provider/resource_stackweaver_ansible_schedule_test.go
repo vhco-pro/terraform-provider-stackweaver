@@ -960,3 +960,68 @@ func (c testAccExpectDeposedDelete) CheckPlan(_ context.Context, req plancheck.C
 	}
 	resp.Error = fmt.Errorf("the plan deletes no deposed object of %s", c.addr)
 }
+
+// TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber proves the corrective-update case of
+// AC-06 (R-19 F-05): provider 0.4.1 writes extra_vars.big = 9007199254740993 as a JSON number, which
+// Stackweaver stores rounded; the current provider with the original digits plans an in-place update,
+// the apply stores the digits as a JSON string, and the next plan is empty.
+func TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-round")
+	addr := "stackweaver_ansible_schedule.s"
+	typed := testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars = { big = "9007199254740993" }
+`)
+	var id string
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  config = "{\"extra_vars\":{\"big\":9007199254740993}}"
+`),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					out, _, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil {
+						return err
+					}
+					cfg, _ := testAccAttribute(out, "config").(map[string]any)
+					vars, _ := cfg["extra_vars"].(map[string]any)
+					if _, ok := vars["big"].(float64); !ok {
+						return fmt.Errorf("0.4.1 stored big as %#v, want a JSON number", vars["big"])
+					}
+					return nil
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   typed,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckScheduleConfig(addr, map[string]any{"extra_vars": map[string]any{"big": "9007199254740993"}}),
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+							return fmt.Errorf("schedule id %s, want %s kept (an in-place update)", got, id)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   typed,
+				PlanOnly:                 true,
+			},
+		},
+	})
+}
