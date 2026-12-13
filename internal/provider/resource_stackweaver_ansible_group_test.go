@@ -389,7 +389,7 @@ resource "stackweaver_ansible_group" "g" {
 					hostID, childID = res["stackweaver_ansible_host.h"].Primary.ID, res["stackweaver_ansible_group.child"].Primary.ID
 					_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+oldID, nil, token)
 					if err != nil || status >= 300 {
-						return fmt.Errorf("adding the host to the group: status %d, %v", status, err)
+						return fmt.Errorf("adding the host to the group: status %d, %w", status, err)
 					}
 					return nil
 				},
