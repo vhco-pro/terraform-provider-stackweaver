@@ -349,3 +349,36 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule proves through Terraform that an
+// inventory_sync schedule naming another target fails at plan with the API's rule, before any
+// request.
+func TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = "tf-acc-inv-sync-target-rule"
+  type            = "inventory_sync"
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+}
+`, org),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`an\s+inventory_sync\s+schedule\s+takes\s+only\s+inventory_id`),
+			},
+		},
+	})
+}

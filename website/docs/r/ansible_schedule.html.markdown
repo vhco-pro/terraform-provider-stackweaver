@@ -89,7 +89,8 @@ The following arguments are supported:
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 
 Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
-must be set, and it must match `type`.
+must be set, and it must match `type`. An `inventory_sync` schedule takes only `inventory_id`: naming
+another target with that type fails at plan.
 
 `extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
 schedule; setting one on a schedule of another type fails at plan. An unset launch value leaves the job

@@ -186,6 +186,30 @@ func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
 	return fmt.Sprintf("extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a %s schedule takes none", typ.ValueString())
 }
 
+// scheduleTargets holds a schedule configuration's target ids.
+type scheduleTargets struct {
+	JobTemplateID     types.String
+	InventorySourceID types.String
+	PlaybookID        types.String
+	WorkflowID        types.String
+	InventoryID       types.String
+}
+
+// scheduleInventorySyncTargetError states the API's rule that an inventory_sync schedule takes only
+// inventory-id, when typ is inventory_sync and another target is set. An unknown type or target is
+// not judged.
+func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) string {
+	if typ.IsUnknown() || typ.IsNull() || typ.ValueString() != "inventory_sync" {
+		return ""
+	}
+	for _, other := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID} {
+		if !other.IsNull() && !other.IsUnknown() {
+			return "an inventory_sync schedule takes only inventory_id; remove job_template_id, inventory_source_id, playbook_id and workflow_id"
+		}
+	}
+	return ""
+}
+
 // upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
 // unparseable string or a key with no attribute fails, naming the schedule, rather than dropping
 // a value silently.
@@ -391,6 +415,19 @@ func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context,
 	}
 	if msg := scheduleLaunchValuesConfigError(typ, lv.any()); msg != "" {
 		resp.Diagnostics.AddError("Invalid launch values", msg)
+	}
+	var targets scheduleTargets
+	for name, v := range map[string]*types.String{
+		"job_template_id": &targets.JobTemplateID, "inventory_source_id": &targets.InventorySourceID,
+		"playbook_id": &targets.PlaybookID, "workflow_id": &targets.WorkflowID, "inventory_id": &targets.InventoryID,
+	} {
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), v)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleInventorySyncTargetError(typ, targets); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
 	}
 }
 

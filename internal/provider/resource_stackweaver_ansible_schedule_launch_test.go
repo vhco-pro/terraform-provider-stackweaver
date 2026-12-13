@@ -100,3 +100,30 @@ func TestScheduleConfigUpgradeV0(t *testing.T) {
 		t.Errorf("unparseable config: err = %v, want an error naming the schedule", err)
 	}
 }
+
+// TestScheduleInventorySyncTargetRule pins the API's rule that an inventory_sync schedule takes only
+// inventory-id: another target with that type fails at plan with the API's sentence.
+func TestScheduleInventorySyncTargetRule(t *testing.T) {
+	const want = "an inventory_sync schedule takes only inventory_id"
+	set, unset := types.StringValue("id-1"), types.StringNull()
+	for _, c := range []struct {
+		name    string
+		typ     types.String
+		targets scheduleTargets
+		want    string
+	}{
+		{"inventory source", types.StringValue("inventory_sync"), scheduleTargets{InventorySourceID: set}, want},
+		{"playbook", types.StringValue("inventory_sync"), scheduleTargets{PlaybookID: set}, want},
+		{"job template", types.StringValue("inventory_sync"), scheduleTargets{JobTemplateID: set}, want},
+		{"workflow", types.StringValue("inventory_sync"), scheduleTargets{WorkflowID: set}, want},
+		{"inventory only", types.StringValue("inventory_sync"), scheduleTargets{InventoryID: set, PlaybookID: unset}, ""},
+		{"other type", types.StringValue("playbook_sync"), scheduleTargets{PlaybookID: set}, ""},
+		{"unknown type", types.StringUnknown(), scheduleTargets{PlaybookID: set}, ""},
+		{"unknown target", types.StringValue("inventory_sync"), scheduleTargets{PlaybookID: types.StringUnknown()}, ""},
+	} {
+		got := scheduleInventorySyncTargetError(c.typ, c.targets)
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
