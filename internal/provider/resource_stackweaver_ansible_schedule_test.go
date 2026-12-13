@@ -170,6 +170,10 @@ func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
   tags       = "patch"
   skip_tags  = ""
 `
+	withoutLimit := `  extra_vars = { reboot = "true" }
+  tags       = "patch"
+  skip_tags  = ""
+`
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
@@ -202,6 +206,14 @@ resource "stackweaver_ansible_schedule" "bad" {
 				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], changed),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "true"}, "limit": "db", "tags": "patch", "skip_tags": "",
+				}),
+			},
+			{
+				// Removing limit alone removes it on the server and keeps the other launch values
+				// (R-13 F-03).
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], withoutLimit),
+				Check: testAccCheckScheduleConfig(addr, map[string]any{
+					"extra_vars": map[string]any{"reboot": "true"}, "tags": "patch", "skip_tags": "",
 				}),
 			},
 			{
