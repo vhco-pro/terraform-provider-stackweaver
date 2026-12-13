@@ -228,6 +228,37 @@ func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) strin
 	return ""
 }
 
+// scheduleTargetSentences are the API's refusals of a schedule without its type's target
+// (backend/internal/api/v2/handlers/ansible/schedules.go and, for inventory_sync,
+// core/services/ansible/scheduler.go at 70610744d), with the Terraform argument to set.
+var scheduleTargetSentences = map[string]struct{ sentence, argument string }{
+	"job_template":     {"job-template-id is required for job_template schedules", "job_template_id"},
+	"inventory_source": {"inventory-source-id is required for inventory_source schedules", "inventory_source_id"},
+	"playbook_sync":    {"playbook-id is required for playbook_sync schedules", "playbook_id"},
+	"workflow":         {"workflow-id is required for workflow schedules", "workflow_id"},
+	"inventory_sync":   {"inventory_id is required for inventory_sync schedules", "inventory_id"},
+}
+
+// scheduleTargetRequiredError states the API's rule when a known type's own target is null, or
+// returns "". An unknown type or target is judged once known (R-15 F-01).
+func scheduleTargetRequiredError(typ types.String, t scheduleTargets) string {
+	if typ.IsUnknown() || typ.IsNull() {
+		return ""
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok {
+		return ""
+	}
+	target := map[string]types.String{
+		"job_template_id": t.JobTemplateID, "inventory_source_id": t.InventorySourceID,
+		"playbook_id": t.PlaybookID, "workflow_id": t.WorkflowID, "inventory_id": t.InventoryID,
+	}[rule.argument]
+	if !target.IsNull() {
+		return ""
+	}
+	return rule.sentence + ". Set " + rule.argument + " for a " + typ.ValueString() + " schedule."
+}
+
 // scheduleRefusalsAtApply repeats the plan-time refusals on the values known at apply: the launch
 // values outside a job_template schedule and another target on an inventory_sync schedule.
 func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnostics {
@@ -241,6 +272,9 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	}
 	if msg := scheduleInventorySyncTargetError(plan.Type, targets); msg != "" {
 		diags.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
+	}
+	if msg := scheduleTargetRequiredError(plan.Type, targets); msg != "" {
+		diags.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
 	}
 	return diags
 }
@@ -473,6 +507,9 @@ func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context,
 	}
 	if msg := scheduleInventorySyncTargetError(typ, targets); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
+	}
+	if msg := scheduleTargetRequiredError(typ, targets); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
 	}
 }
 
