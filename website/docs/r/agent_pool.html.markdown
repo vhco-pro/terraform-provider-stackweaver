@@ -78,8 +78,11 @@ While `limits_required` is `true`, the pool needs at least one limit: clearing t
 with "limits-required needs a cpu-limit or a memory-limit". Set `limits_required = false` in the same
 change, or keep the other limit.
 
-The provider applies these settings in a second request after it creates or updates the pool. When
-that request fails after a create, the pool is still created, and the apply returns one warning:
+The provider writes these settings in a separate request. A create sends the pool, then one request
+with every setting you configured. An update that changes `name` or `organization_scoped` sends that
+change, then one request with the settings that changed; an update of these settings alone sends only
+that request. When the settings request fails after a create, the pool is still created, and the
+apply returns one warning:
 
 * If Stackweaver refused the settings, or the outcome of the request is unknown (a server error or a
   lost response), and the pool could be read back, the pool is saved with the values Stackweaver

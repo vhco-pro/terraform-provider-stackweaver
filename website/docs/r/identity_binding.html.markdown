@@ -96,7 +96,9 @@ To replace a binding with a new one on the same pool without the fallback:
      `stackweaver_effective_settings` data source (`object` of `workspace`, `job_template`,
      `inventory_source` or `inventory`), which covers only these objects, and note each one whose
      `settings.identity_binding_id.value` is the old binding, with its `level`.
-2. Add the new binding in its own resource block, with its own name, and apply. Prepare its
+2. Add the new binding in its own resource block, with its own name and its own `service_account`
+   name, never the old binding's, and apply. Staging it then cannot change the account jobs on the
+   old binding use, and both identities exist side by side until you switch. Prepare its
    identity, its ServiceAccount and the cloud trust for it, as Stackweaver's
    [identity bindings guide](https://stackweaver.sh/docs/user-guides/launchers/identity-bindings-and-pull-secrets) describes, and confirm that a job using the new binding
    authenticates as intended before you switch any consumer.

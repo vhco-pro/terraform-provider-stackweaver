@@ -71,12 +71,12 @@ resource does not expose it in its schema, so it is not a resource attribute her
 - **Update:** `AgentPools.Update(id, AgentPoolUpdateOptions)` → `PATCH /agent-pools/:id` - `name` and
   `organization_scoped` in place.
 - **Delete:** `AgentPools.Delete(id)` → `DELETE /agent-pools/:id`.
-- **Native settings:** after the go-tfe create or update, one `PATCH /agent-pools/:id` (type
-  `agent-pools`) carrying only the native attributes the configuration sets (on create) or that differ
-  from state (on update), by wire key `keep-failed-jobs-for`, `cpu-limit`, `memory-limit`,
-  `limits-required`, `local-readthrough`; no request when there are none. On update go-tfe is called
-  only when `name` or `organization_scoped` changed, so a change of native settings alone sends only
-  the native PATCH. After every read, a native `GET /agent-pools/:id` reads them back; go-tfe's
+- **Native settings:** wire keys `keep-failed-jobs-for`, `cpu-limit`, `memory-limit`,
+  `limits-required`, `local-readthrough`, written in one `PATCH /agent-pools/:id` (type
+  `agent-pools`). Three sequences: a create sends the go-tfe create, then one native PATCH with every
+  native setting the configuration sets (none when it sets none); an update that changes `name` or
+  `organization_scoped` sends the go-tfe update, then one native PATCH with the native settings that
+  changed (none when none did); an update of native settings alone sends only the native PATCH. After every read, a native `GET /agent-pools/:id` reads them back; go-tfe's
   `AgentPool` carries none of the settings, although the API's pool document includes them, so this
   second read cannot be dropped without forking go-tfe. When go-tfe reads the pool but the settings
   read fails (a 5xx, a transport error, or a 404 for a pool go-tfe found), a refresh keeps the pool

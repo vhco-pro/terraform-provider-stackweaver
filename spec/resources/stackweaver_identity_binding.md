@@ -81,7 +81,9 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   a binding on another pool depends on Stackweaver's placement of Ansible work, which differs by kind
   of work and which the provider does not drive; the provider docs make no placement claim and point
   to Stackweaver's documentation (michielvha/stackweaver#1328).
-- **Replacement identity:** the replacement binding's ServiceAccount and cloud trust are prepared as
+- **Replacement identity:** the replacement binding gets its own `service_account` name, never the
+  old binding's, so staging it cannot change the account jobs on the old binding use, and both
+  identities coexist until cutover. Its ServiceAccount and cloud trust are prepared as
   Stackweaver's identity bindings guide describes (https://stackweaver.sh/docs/user-guides/launchers/identity-bindings-and-pull-secrets),
   and a job using it is confirmed to authenticate as intended before consumers switch. The provider
   docs leave those mechanics to that guide.
