@@ -339,9 +339,12 @@ func scheduleTargetReplaces(typ types.String, argument string, state, plan types
 		return scheduleTargetChangeReplaces(state, plan)
 	}
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
-	// Another target never replaces, and an existing schedule's own target unknown at plan is
-	// refused by ModifyPlan instead, so neither replaces the schedule (R-21 F-03, R-27 F-01).
-	if ok && (rule.argument != argument || plan.IsUnknown()) {
+	// Another target never replaces (R-21 F-03). An existing schedule's own target unknown at plan
+	// is refused by ModifyPlan while state holds a target (R-27 F-01); when Stackweaver cleared the
+	// target because it was deleted, state reads null and the unknown new target replaces in the
+	// initial plan, so Terraform never sees an update turn into a replacement (R-28 F-01).
+	priorEmpty := state.IsNull() || (!state.IsUnknown() && state.ValueString() == "")
+	if ok && (rule.argument != argument || (plan.IsUnknown() && !priorEmpty)) {
 		return false
 	}
 	return scheduleTargetChangeReplaces(state, plan)

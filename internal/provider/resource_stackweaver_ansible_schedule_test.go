@@ -1499,3 +1499,83 @@ resource "terraform_data" "src" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_recreatedTarget proves R-28 F-01: the schedule's inventory source
+// is deleted out of band, so Stackweaver clears the target; the configuration keeps its reference, the
+// next apply recreates the source, and the initial plan already replaces the schedule, whose new
+// target is the newly created source. An inventory_sync schedule cannot show this in one apply: a VCS
+// inventory created in that apply has never synced, which Stackweaver requires of a target.
+func TestAccStackweaverAnsibleSchedule_recreatedTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-recreate"), testAccName("sched-recreate")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+}
+`, org, inv, name)
+	var oldSource, oldSchedule string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					oldSource = s.RootModule().Resources["stackweaver_ansible_inventory_source.src"].Primary.ID
+					oldSchedule = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+oldSource, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("stackweaver_ansible_inventory_source.src", plancheck.ResourceActionCreate),
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_source_id", "stackweaver_ansible_inventory_source.src", "id"),
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources["stackweaver_ansible_inventory_source.src"].Primary.ID; got == oldSource {
+							return fmt.Errorf("the source kept id %s, want a new one", got)
+						}
+						if got := s.RootModule().Resources[addr].Primary.ID; got == oldSchedule {
+							return fmt.Errorf("the schedule kept id %s, want a replacement", got)
+						}
+						return nil
+					},
+				),
+			},
+			{Config: config, PlanOnly: true},
+		},
+	})
+}

@@ -428,6 +428,9 @@ func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
 		{"own target changes", "inventory_source", "inventory_source_id", false, s("a"), s("b"), true},
 		// An existing schedule's own target unknown at plan is refused at plan instead (R-27 F-01).
 		{"own target unknown", "inventory_source", "inventory_source_id", false, s("a"), unknown, false},
+		// A prior target Stackweaver cleared (deleted) reads null: an unknown new own target must
+		// replace in the initial plan, never update then replace (R-28 F-01).
+		{"own target unknown after deletion", "inventory_source", "inventory_source_id", false, null, unknown, true},
 		{"foreign target late", "inventory_source", "job_template_id", false, null, unknown, false},
 		{"foreign target set", "inventory_sync", "job_template_id", false, null, s("jt-1"), false},
 		{"unknown type, target late", "", "job_template_id", true, null, unknown, true},
