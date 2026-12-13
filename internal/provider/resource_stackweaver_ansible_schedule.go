@@ -186,6 +186,18 @@ func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
 	return fmt.Sprintf("extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a %s schedule takes none", typ.ValueString())
 }
 
+// scheduleUpdateConfig returns the config an update sends: nil, which omits it, when the planned
+// launch values match state, so values the API holds stay as stored (a number in extra_vars is not
+// rewritten as a string); otherwise the full object, {} when no value is left, so removing a value
+// removes it on the server.
+func scheduleUpdateConfig(ctx context.Context, plan, state scheduleLaunchValues) (map[string]any, error) {
+	if plan.ExtraVars.Equal(state.ExtraVars) && plan.Limit.Equal(state.Limit) &&
+		plan.Tags.Equal(state.Tags) && plan.SkipTags.Equal(state.SkipTags) {
+		return nil, nil
+	}
+	return plan.config(ctx)
+}
+
 // scheduleTargets holds a schedule configuration's target ids.
 type scheduleTargets struct {
 	JobTemplateID     types.String
@@ -589,9 +601,7 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
-	// The full config is always sent, {} when no launch value is set, so removing a value
-	// removes it on the server.
-	config, err := plan.launchValues().config(ctx)
+	config, err := scheduleUpdateConfig(ctx, plan.launchValues(), state.launchValues())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return

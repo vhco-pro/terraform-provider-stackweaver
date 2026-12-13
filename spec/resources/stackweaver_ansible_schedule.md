@@ -77,9 +77,10 @@ upgrade with an error naming the schedule, rather than dropping a value.
   relationship and `last_run_error` from `last-run-error`.
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document
   `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config"}}}`,
-  each attribute optional and an omitted one left as it is. The provider always sends `config`, built
-  from the typed launch values and `{}` when none is set, so removing a launch value removes it on the
-  server. The date window, `type` and the target id are never sent and cannot change in place, so
+  each attribute optional and an omitted one left as it is. The provider sends `config` only when the
+  planned launch values differ from state, built from the typed launch values and `{}` when none is
+  left, so removing a launch value removes it on the server; an update to another attribute omits
+  `config` and leaves the stored values, numbers included, as they are. The date window, `type` and the target id are never sent and cannot change in place, so
   changing them forces recreate (ForceNew). Answers the `schedules` resource.
 - **Delete:** `DELETE /ansible/schedules/:schedule_id`.
 - **Actions (ephemeral - NOT part of CRUD state):**

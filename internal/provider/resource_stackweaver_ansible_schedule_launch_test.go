@@ -127,3 +127,41 @@ func TestScheduleInventorySyncTargetRule(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleUpdateConfig pins R-6 F-01: an update whose launch values match state sends no config,
+// so the stored values, numbers included, stay as the API holds them; a changed value sends the full
+// object, and removing the last value sends an empty one.
+func TestScheduleUpdateConfig(t *testing.T) {
+	ctx := context.Background()
+	vars := func(v string) types.Map {
+		m, _ := types.MapValue(types.StringType, map[string]attr.Value{"retries": types.StringValue(v)})
+		return m
+	}
+	none := scheduleLaunchValues{
+		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(),
+		Tags: types.StringNull(), SkipTags: types.StringNull(),
+	}
+	withVars := func(v string) scheduleLaunchValues {
+		lv := none
+		lv.ExtraVars = vars(v)
+		return lv
+	}
+
+	got, err := scheduleUpdateConfig(ctx, withVars("3"), withVars("3"))
+	if err != nil || got != nil {
+		t.Errorf("unchanged launch values: config = %#v, %v, want nil (omitted)", got, err)
+	}
+	got, err = scheduleUpdateConfig(ctx, none, none)
+	if err != nil || got != nil {
+		t.Errorf("no launch values before or after: config = %#v, %v, want nil (omitted)", got, err)
+	}
+	got, err = scheduleUpdateConfig(ctx, withVars("4"), withVars("3"))
+	want := map[string]any{"extra_vars": map[string]any{"retries": "4"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("changed value: config = %#v, %v, want %#v", got, err, want)
+	}
+	got, err = scheduleUpdateConfig(ctx, none, withVars("3"))
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("last value removed: config = %#v, %v, want an empty, non-nil map", got, err)
+	}
+}

@@ -181,7 +181,9 @@ Out of scope:
 - Repository (`scm`) inventory sources (provider #39), parked by the owner.
 - Not handled: `extra_vars` values other than strings. The schedule's `extra_vars` is a map of
   strings, like the job template's (`resource_stackweaver_ansible_job_template.go:237`); a nested
-  value is read back as its JSON text.
+  value is read back as its JSON text. A number or nested value the API holds is written back as a
+  string only when that schedule's launch values change, never by an update to another attribute
+  (R-6 F-01).
 
 ## Design
 
@@ -217,8 +219,10 @@ credential type" already reaches the diagnostic, and a provider list would drift
 
 `config` is removed. `extra_vars` (map of strings), `limit`, `tags` and `skip_tags` (strings) are
 Optional and allowed only when `type` is `job_template`, checked at plan time. Create and update
-build the `config` object from them. Update always sends the full object, `{}` when none are set,
-so removing a value removes it on the server. `""` is a value: it overrides the template's value
+build the `config` object from them. Update sends `config` only when the planned launch values
+differ from state, and then sends the full object, `{}` when none are left, so removing a value
+removes it on the server. An update that changes only another attribute omits `config`, so the
+values the API holds stay as stored (R-6 F-01). `""` is a value: it overrides the template's value
 with an empty one, as the API does. Read fills the four attributes from the returned config.
 
 The schema version moves from 0 to 1, with a state upgrader that parses a stored `config` string and
@@ -334,7 +338,7 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | AC-02 | Unit test: the validator rejects -1 and 86401 and accepts 0 and 86400. Acceptance `TestAccStackweaverAnsibleInventorySource_syncTimeout`: set 600, change to 1200, remove and read 0, empty plan. |
 | AC-03 | Unit tests: a VCS update with null sends `"identity-binding-id": null`; a static create and update omit the key. Acceptance `TestAccStackweaverAnsibleInventory_identityBinding`: a VCS inventory without a connection sets, changes and clears the binding; a static inventory with it gives the plan error (`ExpectError`); a static inventory without it applies. |
 | AC-04 | Acceptance `TestAccStackweaverAnsibleCredential_registry`: create, refresh, import with `ImportStateVerify` ignoring the password. Docs check: the type list in the schema description and registry doc equals the eight API types |
-| AC-05 | Unit tests: update with no launch values sends `"config": {}`; values build the expected object. Acceptance `TestAccStackweaverAnsibleSchedule_launchValues`: set all four, change each, remove all and read an empty config through the API; a playbook schedule with `limit` gives the plan error. |
+| AC-05 | Unit tests: an update that removes the last launch value sends `"config": {}`, an update whose launch values match state sends no `config`, and values build the expected object. Acceptance `TestAccStackweaverAnsibleSchedule_launchValues`: set all four, change each, remove all and read an empty config through the API; a playbook schedule with `limit` gives the plan error. |
 | AC-06 | Unit test of the state upgrader: a 0.4.1 state with `config = "{\"limit\":\"web\",\"extra_vars\":{\"a\":\"1\"}}"` becomes `limit = "web"`, `extra_vars = {a = "1"}`; a string with an unknown key fails naming the schedule. Acceptance `TestAccStackweaverAnsibleSchedule_upgradeFromConfig`: step 1 applies with `ExternalProviders` `stackweaver = { source = "vhco-pro/stackweaver", version_constraint = "0.4.1" }`; step 2 uses the in-process factory under the same local name `stackweaver` with the typed configuration and expects an empty plan; the test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, so both steps use the source address `registry.terraform.io/vhco-pro/stackweaver` |
 | AC-07 | Unit test: the create document carries `inventory-id` and no other target key; update carries neither type nor target; `TestScheduleInventorySyncTargetRule` refuses an `inventory_sync` configuration with any other target with "an inventory_sync schedule takes only inventory_id". Acceptance `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule`: a plan of an `inventory_sync` schedule with `playbook_id` fails with that sentence. Acceptance `TestAccStackweaverAnsibleSchedule_inventorySync` against a slot running the #1112 API with a launcher, a VCS connection and the fixture repository (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, `STACKWEAVER_ACC_VCS_REPOSITORY`, skipped with a message when unset, run when recording evidence): a VCS inventory on `ansible-examples/inventory/test.ini` syncs once, the schedule applies and reads `inventory_id`, a run-now through the API sets `last_work_item_id`, a changed `inventory_id` plans a replacement, a static inventory fails with "only a VCS inventory with a repository and path can be synced on a schedule". |
 | AC-08 | Unit tests with `httptest`: a server answering the busy 409 twice then 200 sees three identical requests and the call succeeds; a 409 with the duplicate-name detail is returned after one request; a server answering busy every time sees six requests with waits of 1, 2, 4, 8 and 16 seconds (clock injected) and the error carries the detail; a cancelled context stops retries. No acceptance step: the API answers busy only after a 10-second lock wait during a sync's apply, which a test cannot make deterministic |
@@ -380,6 +384,7 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T18 `internal/provider/resource_stackweaver_ansible_schedule_launch_test.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go`, `internal/provider/resource_stackweaver_ansible_schedule.go` - the API's inventory_sync target rule at plan (D7): failing `TestScheduleInventorySyncTargetRule` and `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule`, then the `ValidateConfig` check that passes them (AC-07)
       Evidence: `TestScheduleInventorySyncTargetRule` failed to build before the check existed (undefined `scheduleTargets` and `scheduleInventorySyncTargetError`), then passed after `669a3d8` added the `ValidateConfig` check; `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule` passed in the completion run below (a plan of `type = "inventory_sync"` with `playbook_id` fails with "an inventory_sync schedule takes only inventory_id"). The rule matches Stackweaver `core/services/ansible/scheduler.go` `inventoryTargetOnly` at `70610744d`. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass.
       Evidence (completion, 2026-12-13): `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b2e0e7d` (provider main merged) against worktree slot 4 built from Stackweaver main `70610744d`, which contains `bbe361db5` (#1112, release 5.143.0, API image 0.17.153) and #1165, behind a TLS terminator with the slot's launchers and the VCS fixture: 30 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, a released platform test from main that needs mirror variables). Every `TestAccStackweaverAnsible*` test passed, including `_inventorySync` and `_inventorySyncTargetRule`.
+- [ ] T19 `internal/provider/resource_stackweaver_ansible_schedule_launch_test.go`, `internal/provider/resource_stackweaver_ansible_schedule.go` - R-6 F-01: failing `TestScheduleUpdateConfig` (unchanged launch values send no config, a changed value sends the full object, removing the last sends `{}`), then `scheduleUpdateConfig` in `Update` that passes it (D5, AC-05)
 
 ## Open Questions
 
