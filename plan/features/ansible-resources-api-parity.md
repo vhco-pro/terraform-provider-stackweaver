@@ -722,6 +722,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-15 | spec | `d99e961` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-16 | spec | `e66884d` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 4 blocking; revising |
 | 2026-12-13 | R-17 | spec | `e25e5bd` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 4 blocking, 1 should-fix; revising |
+| 2026-12-13 | R-18 | spec | `6d8934a` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 4 blocking, 1 should-fix; revising |
 
 ### R-1
 
@@ -1512,3 +1513,40 @@ SEVERITY: should-fix
 WHERE: Design D7, Test Plan AC-07, T66, schedule resource spec Schema, registry page Argument Reference and Replacing a schedule
 EVIDENCE: D7 calls a known empty target missing, and the AC-07 row says one target plus an empty one passes. The proof checks only the count helper on an inventory_source schedule (internal/provider/stackweaver_apply_refusals_test.go:280-307). The separate inventory_sync validator rejects any known non-null foreign target, including an empty string (internal/provider/resource_stackweaver_ansible_schedule.go:217-225), even though the create encoder omits empty target fields (internal/stackweaver/ansible_schedule.go:122-130).
 PROPOSAL: Define how an empty nonmatching argument should behave for each schedule type. If it means omission, make both validation and replacement planning treat it that way. Add a plan test for an inventory_sync schedule with a valid inventory_id and an empty nonmatching target.
+
+### R-18
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D1 and Compatibility and rollback, AC-01, Test Plan AC-01 and AC-10, T68 and T71, README upgrade guidance, job template resource spec and registry page
+EVIDENCE: An existing template can have `retention-days = 0` set through the API while its Terraform configuration omits `retention_days`. Provider 0.4.1 omits the field on update in that case (`v0.4.1:internal/provider/resource_stackweaver_ansible_job_template.go:532-535`). The proposed provider reads the override into state and sends `-1` on the next apply (`internal/provider/resource_stackweaver_ansible_job_template.go:120-125,664-673`). The API clears the override, so positive organization retention can permanently delete older jobs and their events (`70610744d:backend/internal/api/v2/handlers/ansible/playbooks.go:1334-1339`, `70610744d:core/repository/ansible_job.go:612-649`). The upgrade test starts with an explicitly configured `-1`, and the README warning covers that case.
+PROPOSAL: Specify how an upgrade preserves an existing keep-forever override when the configuration already omits the argument. Add a check that starts with provider 0.4.1, sets `0` through the API, upgrades with unchanged configuration, and verifies that the override survives.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05 and AC-07, Test Plan AC-05, AC-07 and AC-10, schedule resource spec Schema and registry page Replacing a schedule
+EVIDENCE: The registry page says a known violation of the preceding rules fails at plan and preserves the schedule. Those rules include inventory eligibility. The provider checks only the target's presence and its correspondence to the schedule type (`internal/provider/resource_stackweaver_ansible_schedule.go:252-267,531-563`). A replacement that names a known static inventory passes those checks. Under the default replacement order, Terraform can delete the existing schedule before Stackweaver refuses the create (`70610744d:core/services/ansible/scheduler.go:887-902,986-995`). The test plan checks an ineligible create and a replacement with an eligible inventory. [Terraform replacement ordering](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy)
+PROPOSAL: State which checks can preserve the old schedule at plan and which Stackweaver performs only on create. Cover a replacement with a known ineligible inventory and document how operators can verify the target before replacing a working schedule.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D9, AC-09, Test Plan AC-09, group resource spec Schema and registry page Argument Reference
+EVIDENCE: The design promises late parent validation before any write. Changing `inventory_id` forces group replacement, and an unknown `parent_id` that resolves to `""` is refused in Create (`internal/provider/resource_stackweaver_ansible_group.go:112-116,167-176`). Under the default replacement order Terraform can delete the old group first. That delete removes its host memberships and clears its children's parent links (`70610744d:core/models/fk_delete_rules.go:119,203`). The proposed proof invokes Create and Update directly, so it cannot detect the preceding Delete (`internal/provider/stackweaver_apply_refusals_test.go:166-171`). [Terraform replacement ordering](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy)
+PROPOSAL: Define the late refusal boundary for group replacement, including the effect on memberships and child links. Add a replacement scenario that verifies the old group's fate when the new parent resolves to an empty string.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5, AC-06, Test Plan AC-06, README and schedule registry upgrade guidance, schedule resource spec Schema
+EVIDENCE: AC-06 promises an empty plan after changing the configuration to match the upgraded launch values. Provider 0.4.1 can keep the exact configured JSON in state even though its write decoder rounds `9007199254740993` to `9007199254740992`. Its refresh equality check also decodes both sides through `float64`, so it can retain the original state string (`v0.4.1:internal/provider/stackweaver_json.go:21-32,47-79`). The upgraded provider preserves the original digits during state upgrade, then replaces them on refresh with the rounded API value. The pinned API also decodes stored schedule config through `json.Unmarshal` (`70610744d:core/models/ansible_schedule.go:44-54`). The two proposed precision tests feed exact digits separately into the upgrader and a mock GET, so both can pass while a real upgrade produces a diff.
+PROPOSAL: Define how the upgrade handles a value already rounded by the old provider or the API. Test state upgrade followed by refresh, and document when migrating the original configuration produces a corrective plan.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4, Test Plan AC-04 and AC-10, T16, `spec/README.md` credential row
+EVIDENCE: Test Plan AC-04 says no page calls `password` write-only. The credential entry in `spec/README.md:208` still describes "write-only secrets", while `internal/provider/resource_stackweaver_ansible_credential.go:188-192` declares `password` as an ordinary sensitive attribute that Terraform stores in state. The proof names the resource spec but omits the index.
+PROPOSAL: Update the index to distinguish secrets omitted from credential responses from sensitive values retained in Terraform state. Include the index in the AC-04 documentation check.
