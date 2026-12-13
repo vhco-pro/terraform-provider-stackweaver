@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -228,4 +229,55 @@ func testAccCheckJobTemplateRetention(addr string, want any) resource.TestCheckF
 		}
 		return nil
 	}
+}
+
+// TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention proves R-17 F-01: a template that
+// provider 0.4.1 created with retention_days = -1 keeps its jobs forever. After the upgrade the
+// negative value is refused at plan with the advice to set 0; setting 0 keeps the history (the API
+// reads 0, which keeps jobs forever) and the next plan is empty.
+func TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	_, pool, _ := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_job_template.jt"
+	with := func(days int) string {
+		return strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+			`resource "stackweaver_ansible_job_template" "jt" {`, fmt.Sprintf("resource \"stackweaver_ansible_job_template\" \"jt\" {\n  retention_days = %d", days), 1)
+	}
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: with(-1),
+				Check:  testAccCheckJobTemplateRetention(addr, float64(-1)),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   with(-1),
+				PlanOnly:                 true,
+				ExpectError:              regexp.MustCompile(`set\s+retention_days\s+=\s+0`),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   with(0),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: testAccCheckJobTemplateRetention(addr, float64(0)),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   with(0),
+				PlanOnly:                 true,
+			},
+		},
+	})
 }
