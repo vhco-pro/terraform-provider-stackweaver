@@ -694,6 +694,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-14 | spec | `6b3cadf` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 3 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-15 | spec | `d99e961` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-16 | spec | `e66884d` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 4 blocking; revising |
+| 2026-12-13 | R-17 | spec | `e25e5bd` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 4 blocking, 1 should-fix; revising |
 
 ### R-1
 
@@ -1447,3 +1448,40 @@ SEVERITY: blocking
 WHERE: Frontmatter goal, Scope, Design D1, AC-01, Test Plan AC-01, job template schema, resource spec and registry page `retention_days`
 EVIDENCE: The goal promises parity for every user-configurable job-template attribute, and the job-template docs tell users to omit `retention_days` to inherit. On update, omission produces a nil pointer and the client leaves out `retention-days`, so the API retains the override (`internal/provider/resource_stackweaver_ansible_job_template.go:389-395,590`, `internal/stackweaver/ansible_job_template.go:385-387`). The API clears an override only when it receives a negative value, then reads it back as null (`70610744d:backend/internal/api/v2/handlers/ansible/playbooks.go:1334-1339,1675`). Configuring a negative value directly leaves Terraform with a known negative plan value and a null result. The proposed job-template proofs exercise clearing the two new references only.
 PROPOSAL: Include retention inheritance in the parity criteria. When a configured override is removed, send the API clear value and verify that the API returns null and the next plan is empty.
+
+### R-17
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary upgrade guidance, Design D1 and Compatibility and rollback, AC-01, Test Plan AC-01, T68, README upgrade guidance, job template retention_days schema, resource spec and registry page
+EVIDENCE: Provider v0.4.1 accepted negative retention_days and sent them on create. At Stackweaver 70610744d, playbooks.go:1124 stores that value on create, while playbooks.go:1334-1339 clears the override on update. CleanupExpiredJobs only deletes jobs when effective retention is positive (core/repository/ansible_job.go:612-626). An existing negative override therefore protects old jobs from expiry. The new diagnostic tells an upgrading user to remove the argument, which sends -1 and makes the template inherit. With a positive organization retention, following that advice can delete previously retained jobs and their events.
+PROPOSAL: Distinguish the API's create and update behavior. Tell upgrading users with a stored negative override to set retention_days = 0 to preserve their history, and to remove the argument only when they intend to inherit. Add an upgrade check for a template created with a negative override.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter goal, Owner summary, Scope schedule item, Design D7, AC-07, Test Plan AC-07 and AC-10, schedule resource spec Schema and Read, registry page Argument Reference, Replacing a schedule and Import
+EVIDENCE: The API clears the target when any of the five schedule target kinds is deleted (Stackweaver 70610744d, core/models/fk_delete_rules.go:179-187). The provider only reconciles inventory_id on an ordinary refresh. It carries the four other target IDs forward from state, even when the API omits a deleted job template, inventory source or playbook relationship (backend/internal/api/v2/handlers/ansible/schedules.go:357-375 and internal/provider/resource_stackweaver_ansible_schedule.go:783-815). A schedule for one of those targets can therefore keep a dead target in state and show an empty plan. The API omits the workflow target even when it exists, so that case also cannot be reconciled or imported faithfully.
+PROPOSAL: Extend the deleted-target rule and proof to the three other targets already visible in GET responses. Record workflow readback as an API gap that requires a response field before the feature can claim parity for that target.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction, D5 and D7, AC-05, Test Plan AC-05 and AC-07, T61, T63 and T66, schedule resource spec Schema, registry page Argument Reference and Replacing a schedule
+EVIDENCE: The exactly-one check returns as soon as it sees any unknown target (internal/provider/resource_stackweaver_ansible_schedule.go:260-275). A replacement with type = "job_template", known nonempty job_template_id and inventory_source_id, and an unknown playbook_id passes the target checks at plan even though it already has two targets. It fails at apply regardless of how playbook_id resolves. Under the default replacement order, Terraform can delete the old schedule before the provider reports a violation it could already determine at plan. The AC-05 and AC-07 rows cover fully known conflicts and genuinely late conflicts, leaving this case open.
+PROPOSAL: Require plan-time refusal when two targets are already known to be set, regardless of other unknown targets. Add a replacement check that verifies the old schedule still answers 200 after that plan fails.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D3, AC-03, Test Plan AC-03, T6 and T7, README settings upgrade guidance, inventory resource spec and registry page
+EVIDENCE: The inventory's type is Optional and Computed and carries the existing value in the plan when omitted (internal/provider/resource_stackweaver_ansible_inventory.go:235-242). The new binding validation reads raw configuration and treats an omitted type as static (lines 127-137 and 157-167). An existing VCS inventory managed with type omitted therefore cannot add identity_binding_id, including when following the README upgrade instructions. The API checks the stored inventory type on update, and the proof only exercises a VCS configuration with an explicit type.
+PROPOSAL: Validate the binding against the effective type on update, and apply the static default when creating an inventory with no type. Add a case that imports a VCS inventory and sets or changes its binding without adding a type argument.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D7, Test Plan AC-07, T66, schedule resource spec Schema, registry page Argument Reference and Replacing a schedule
+EVIDENCE: D7 calls a known empty target missing, and the AC-07 row says one target plus an empty one passes. The proof checks only the count helper on an inventory_source schedule (internal/provider/stackweaver_apply_refusals_test.go:280-307). The separate inventory_sync validator rejects any known non-null foreign target, including an empty string (internal/provider/resource_stackweaver_ansible_schedule.go:217-225), even though the create encoder omits empty target fields (internal/stackweaver/ansible_schedule.go:122-130).
+PROPOSAL: Define how an empty nonmatching argument should behave for each schedule type. If it means omission, make both validation and replacement planning treat it that way. Add a plan test for an inventory_sync schedule with a valid inventory_id and an empty nonmatching target.
