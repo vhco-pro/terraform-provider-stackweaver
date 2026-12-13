@@ -210,8 +210,10 @@ Out of scope:
   or `workflow-id` attribute (`backend/internal/api/v2/handlers/ansible/schedules.go:357-375` at
   `70610744d`), although deleting a workflow clears the schedule's target
   (`fk_ansible_schedules_workflow` SET NULL, `core/models/fk_delete_rules.go`). The provider therefore
-  keeps `workflow_id` from state and cannot plan the replacement it plans for the other targets; a
-  Stackweaver follow-up should return the workflow relationship on the read (R-17 F-02).
+  keeps `workflow_id` from state and cannot plan the replacement it plans for the other targets. The
+  accepted Schedules redesign adds the `workflow` relationship (`ansible-workflows`) to the read,
+  tracked in [michielvha/stackweaver#1327](https://github.com/michielvha/stackweaver/issues/1327)
+  (R-17 F-02).
 - Not handled: detaching a group from its parent in place. Stackweaver's group update never clears a
   parent (`backend/internal/api/v2/handlers/ansible/groups.go`, `Update` passes `clearParent=false`),
   so the provider refuses removing an existing `parent_id` at plan (D9). A Stackweaver follow-up
