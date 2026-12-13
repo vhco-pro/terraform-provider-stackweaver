@@ -16,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -408,9 +407,10 @@ func scheduleSchema(version int64) schema.Schema {
 	sch.Attributes["enabled"] = schema.BoolAttribute{
 		Description: "Whether the schedule runs. Stackweaver creates a schedule enabled; set false to create it disabled or to pause it, true to resume it. " +
 			"The provider calls the schedule's enable or disable action for a change. Left out, the provider does not manage it and reads the schedule's status.",
-		Optional:      true,
-		Computed:      true,
-		PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+		// No UseStateForUnknown: left out, the plan leaves it unknown on an update, so the
+		// provider records the live status even when it changed after the plan (R-9 F-02).
+		Optional: true,
+		Computed: true,
 	}
 	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
 		Description: "The work item recorded for the last run, when one exists: inventory_sync, inventory_source and playbook_sync runs request a work item; job_template runs record a job (last_job_id) and workflow runs neither, so it is empty for them.",
@@ -561,18 +561,22 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
-	// Stackweaver creates a schedule enabled. A configuration that says false disables it at once.
-	// A failed disable is a warning, not an error: an error would taint a schedule Stackweaver has
-	// created and replace it on the next apply. State keeps the configured enabled, status reads the
-	// API's enabled, and the next refresh and plan disable it.
+	// Stackweaver creates a schedule enabled (its create takes no status), so a configuration that
+	// says false disables it at once. When the disable fails, the provider deletes the schedule it
+	// just created and fails the create, so nothing is left running and no state is saved; when that
+	// delete fails too, the error names the schedule for the operator to remove (R-9 F-01).
 	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
 		disabled, err := svc.Disable(ctx, schedule.ID)
 		if err != nil {
-			resp.Diagnostics.AddWarning("Schedule created but not disabled",
-				fmt.Sprintf("Stackweaver created schedule %s enabled, and disabling it failed: %s. The next refresh reads it enabled, and the next plan disables it.", schedule.ID, err))
-			m := r.stateFromSchedule(schedule, plan, true)
-			m.Enabled = plan.Enabled
-			resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+			if delErr := svc.Delete(ctx, schedule.ID); delErr != nil {
+				resp.Diagnostics.AddError("Schedule created enabled and not removed",
+					fmt.Sprintf("Stackweaver created schedule %s enabled, disabling it failed: %s, and deleting it failed too: %s. "+
+						"Schedule %s exists in Stackweaver and is enabled; delete it, or import it, before applying again.",
+						schedule.ID, err, delErr, schedule.ID))
+				return
+			}
+			resp.Diagnostics.AddError("Schedule not created",
+				fmt.Sprintf("Stackweaver created the schedule enabled, and disabling it failed: %s. The provider deleted it again, so nothing runs; apply again once the cause is fixed.", err))
 			return
 		}
 		schedule = disabled
@@ -635,30 +639,36 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	cron := plan.CronExpression.ValueString()
-	timezone := plan.Timezone.ValueString()
-	options := stackweaver.AnsibleScheduleUpdateOptions{
-		Name:           &name,
-		Description:    &description,
-		CronExpression: &cron,
-		Timezone:       &timezone,
-		Config:         config,
-	}
-
-	id := state.ID.ValueString()
-	tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
 	svc := stackweaver.NewAnsibleSchedulesService(client)
-	schedule, err := svc.Update(ctx, id, options)
-	if err != nil {
-		resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
-		return
+	id := state.ID.ValueString()
+
+	// The PATCH is sent only when a PATCH field changes: it recalculates the next run, so an update
+	// that changes only enabled sends only the enable or disable action (R-9 F-05).
+	var schedule *stackweaver.AnsibleSchedule
+	if config != nil || !plan.Name.Equal(state.Name) || !plan.Description.Equal(state.Description) ||
+		!plan.CronExpression.Equal(state.CronExpression) || !plan.Timezone.Equal(state.Timezone) {
+		name := plan.Name.ValueString()
+		description := plan.Description.ValueString()
+		cron := plan.CronExpression.ValueString()
+		timezone := plan.Timezone.ValueString()
+		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
+		schedule, err = svc.Update(ctx, id, stackweaver.AnsibleScheduleUpdateOptions{
+			Name:           &name,
+			Description:    &description,
+			CronExpression: &cron,
+			Timezone:       &timezone,
+			Config:         config,
+		})
+		if err != nil {
+			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
+			return
+		}
 	}
 
-	// A changed enabled calls the enable or disable action after the PATCH. A refusal, such as
-	// enabling an inventory_sync schedule whose inventory is no longer eligible, keeps the API's
-	// sentence; the PATCH's changes are saved with enabled as it was.
+	// A changed enabled calls the enable or disable action. A refusal, such as enabling an
+	// inventory_sync schedule whose inventory lost its repository or path, keeps the API's
+	// sentence, and state holds what Stackweaver holds: the PATCH's changes, if any, and the status
+	// it still reports.
 	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(state.Enabled) {
 		action, verb := svc.Disable, "disabling"
 		if plan.Enabled.ValueBool() {
@@ -666,13 +676,23 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		}
 		switched, err := action(ctx, id)
 		if err != nil {
-			m := r.stateFromSchedule(schedule, plan, true)
-			m.Enabled, m.Status = state.Enabled, stringOrNull(schedule.Status)
-			resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+			kept := state
+			if schedule != nil {
+				kept = r.stateFromSchedule(schedule, plan, true)
+			}
+			resp.Diagnostics.Append(resp.State.Set(ctx, kept)...)
 			resp.Diagnostics.AddError("Error "+verb+" ansible schedule", err.Error())
 			return
 		}
 		schedule = switched
+	}
+
+	if schedule == nil {
+		// Nothing to send (only computed values were planned): read the schedule as it is.
+		if schedule, err = svc.Read(ctx, id); err != nil {
+			resp.Diagnostics.AddError("Error reading ansible schedule", err.Error())
+			return
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
