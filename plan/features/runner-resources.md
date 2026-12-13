@@ -804,6 +804,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-18 | spec | `8724575` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 3 blocking, 1 should-fix; revising, with the cross-pool guide for non-Terraform consumers narrowed to a stated limit |
 | 2026-12-13 | R-19 | spec | `bd16a28` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-20 | spec | `3a2deb3` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 3 blocking, 1 should-fix; identity readiness guidance narrowed to Stackweaver's guide |
+| 2026-12-13 | R-21 | spec | `2d892db` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 2 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1776,3 +1777,33 @@ SEVERITY: should-fix
 WHERE: Design D1 and D3, workspace pool move. Test Plan AC-12 and AC-13. Task T34. `website/docs/r/workspace.html.markdown:155`.
 EVIDENCE: The workspace registry page tells users to change `agent_pool_id` and `identity_binding_id` in one apply. For a workspace that inherits agent execution while its stored mode is `remote`, those two changes alone are refused. D3 and `TestAccStackweaverIdentityBinding_inheritedAgentMove` include the required `execution_mode = "agent"` change (`internal/provider/resource_stackweaver_identity_binding_test.go:808-832`). The written AC-12 check can pass because it checks this prerequisite on the identity binding page and in the specs, while the workspace page gives its own incomplete procedure.
 PROPOSAL: Add the stored-mode prerequisite to the workspace registry page and check it there in AC-12.
+
+### R-21
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, replacement identity limit. Design D1, replacement order and readiness. Test Plan AC-12. Task T73. `website/docs/r/identity_binding.html.markdown:89-108`. `spec/resources/stackweaver_identity_binding.md:58-66,84-87`.
+EVIDENCE: Scope says “Not handled: preparing a replacement binding's ServiceAccount and cloud trust; Stackweaver's identity bindings guide owns it.” The procedure requires a new binding name and a successful job on the replacement. It can pass after staging the replacement has already changed the identity of newly admitted jobs still selecting the old binding. At Stackweaver `70610744d`, the clash check only rejects a ServiceAccount reported as externally managed, and the launcher can update a Stackweaver-managed account by namespace and name (`backend/internal/api/v2/handlers/identity_bindings.go:370-385`, `backend/internal/launcher/driver/kubernetes.go:708-751`). The linked guide explains that the Azure admission webhook reads the account's client ID for each new pod (`docs/user-guides/launchers/identity-bindings-and-pull-secrets.md:92-103`). An old binding can therefore give jobs the replacement identity and its permissions before their selections change.
+PROPOSAL: Require staging to preserve the old consumers' identity until cutover, using distinct ServiceAccounts when the two identities must coexist. Keep the cloud setup in the linked guide and have AC-12 check that the replacement procedure preserves both identities during the overlap.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary. Design D2, request sequencing. Acceptance Criteria AC-04. Test Plan AC-04. `website/docs/r/agent_pool.html.markdown:81-82`. `spec/resources/tfe_agent_pool.md:74-79`.
+EVIDENCE: D2 and the registry page put the native PATCH after a go-tfe create or update. AC-04 requires the retry after a refused native create setting to send only the native PATCH. The per-resource spec and `internal/provider/resource_tfe_agent_pool.go:228-254,373-402` distinguish all explicitly configured settings on create from changed settings on update, and call go-tfe on update only when `name` or `organization_scoped` changes. Following D2's stated order on a native-only retry would fail AC-04.
+PROPOSAL: State the create, mixed update and native-only update sequences in D2, the summary and the registry page. Use the per-resource spec's rules for which settings each write carries.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, pull Secret destroy. Acceptance Criteria AC-02. Test Plan AC-02 and AC-12. `internal/provider/resource_stackweaver_pull_secret_test.go:119-149`.
+EVIDENCE: AC-02 requires a destroy to leave the Kubernetes Secret the launcher created. The acceptance check only requires 404 for the Stackweaver records, and AC-12 checks the wording in the documentation. Both checks can pass if the Kubernetes Secret disappears after the record is deleted.
+PROPOSAL: Add a proof that starts with a launcher-created Kubernetes Secret, destroys the Terraform resource, and verifies that the API record is gone while the same Kubernetes Secret remains after launcher reconciliation.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2, create read-back. Test Plan AC-04. `spec/resources/tfe_agent_pool.md:85-95`. `website/docs/r/agent_pool.html.markdown:81-89`.
+EVIDENCE: A stock agent pool can be created with none of the five native settings configured. The native helper skips the PATCH when the settings map is empty (`internal/provider/native_seam.go:43-46`). If read-back fails, `agentPoolCreateDiagnostics` treats the skipped PATCH as success and says it “applied” an empty settings list and saved configured values (`internal/provider/resource_tfe_agent_pool.go:397-402,410-436`). The specified failure checks use a configured `cpu_limit`, so they miss the inaccurate warning on stock configurations.
+PROPOSAL: Specify the warning for a successful stock create followed by a failed read-back. Add a check that it keeps the pool ID, asks for a refresh and describes only the writes that ran.
