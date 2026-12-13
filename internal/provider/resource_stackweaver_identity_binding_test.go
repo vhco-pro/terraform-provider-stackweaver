@@ -666,10 +666,9 @@ data "stackweaver_effective_settings" "w" {
 `, org, poolA, poolB, oldName, newName, projName, wsName, pool, ref(selected), project)
 }
 
-// TestAccStackweaverIdentityBinding_crossPoolMove proves the documented move of a workspace to a
-// binding on another pool (R-9 F-02, R-10 F-01): reset its selection with "", change its pool,
-// then select the new pool's binding, each as its own apply. Between the first and the last apply
-// the workspace runs with what it inherits, here the platform identity.
+// TestAccStackweaverIdentityBinding_crossPoolMove proves the one-apply move of a workspace to a
+// binding on another pool: changing agent_pool_id and identity_binding_id together applies in one
+// step, with no fallback in between, and the workspace resolves the new binding at its own level.
 func TestAccStackweaverIdentityBinding_crossPoolMove(t *testing.T) {
 	testAccRunnerPreCheck(t)
 	org := testAccOrganization()
@@ -693,19 +692,13 @@ func TestAccStackweaverIdentityBinding_crossPoolMove(t *testing.T) {
 					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
 			},
 			{
-				// 1. Reset the workspace's selection; it inherits nothing here.
-				Config: config(poolA, ""),
-				Check:  tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.value", ""),
-			},
-			{
-				// 2. Move the pool.
-				Config: config(poolB, ""),
-				Check:  tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
-			},
-			{
-				// 3. Select the new pool's binding.
+				// Pool and binding in one apply.
 				Config: config(poolB, "new"),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("stackweaver_workspace.w", plancheck.ResourceActionUpdate)},
+				},
 				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
 					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
 					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
 			},
@@ -713,9 +706,10 @@ func TestAccStackweaverIdentityBinding_crossPoolMove(t *testing.T) {
 	})
 }
 
-// TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks proves the restriction the docs state
-// (R-10 F-01): with the workspace's selection reset, a binding its project selects on the old pool
-// is still what the workspace resolves, so the API refuses the pool change.
+// TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks proves the caveat the docs state: a
+// workspace that selects no binding of its own resolves its project's, and while that one is on the
+// old pool the API refuses a pool change alone. Selecting a binding of the new pool in the same
+// apply moves it, without touching the project.
 func TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks(t *testing.T) {
 	testAccRunnerPreCheck(t)
 	org := testAccOrganization()
@@ -738,15 +732,11 @@ func TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks(t *testing.T) {
 				ExpectError: regexp.MustCompile(`belongs\s+to\s+another\s+pool\s+than\s+the\s+one\s+the\s+job\s+runs\s+on`),
 			},
 			{
-				// Clearing the project's selection, as its own apply, leaves the workspace
-				// inheriting nothing ...
-				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolA, "", ""),
-				Check:  tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.value", ""),
-			},
-			{
-				// ... and the pool change then goes through.
-				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolB, "", ""),
-				Check:  tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+				Config: testAccCrossPoolConfig(org, poolA, poolB, oldName, newName, projName, wsName, poolB, "new", "old"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
 			},
 		},
 	})
