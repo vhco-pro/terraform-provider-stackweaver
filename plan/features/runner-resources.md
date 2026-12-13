@@ -83,7 +83,7 @@ Changes since the accepted baseline (R-4): values the API trims are refused at p
 identity binding or a run image is documented with its cascade and a move order; a created agent pool
 survives a failed read-back; the agent pool limits refuse surrounding whitespace; a pull Secret
 Stackweaver creates needs its credential at plan; the JIT token docs state the permission rule; the
-proofs check destroys and the persisted JIT state; a provider downgrade is a stated limit. After R-10: pool and credential ids must be canonical lowercase UUIDs; the queue-depth warning keeps the API's reason; access to the queue depth and the JIT token is stated per credential type and proven with a scoped key; the cross-pool binding move is documented with the inherited-binding check and proven on two pools, and Q1 asks whether to ship it that way; a hosted binding's pool id is documented.
+proofs check destroys and the persisted JIT state; a provider downgrade is a stated limit. After R-10: pool and credential ids must be canonical lowercase UUIDs; the queue-depth warning keeps the API's reason; access to the queue depth and the JIT token is stated per credential type and proven with a scoped key; a workspace moves to another pool's binding in one apply, because the provider sends the pool and the binding in one request before the unchanged go-tfe update (AC-13), with the inherited-binding caveat documented and proven on two pools; a hosted binding's pool id is documented. The coordinator settled the earlier owner question under the recorded rules: the API already accepts the move in one request, so the proper fix ships and no option without it is offered.
 
 Merging follows the repository's contract-verified merge rules in `.vh-adlc/loop.yaml`, or the owner
 where those do not apply. A merge to main runs CI, and a successful main build can tag and publish a
@@ -280,21 +280,16 @@ in the same way from every workspace, project, organization, job template, inven
 inventory that selected it, and each falls back to the next level (`IdentityBindingRepository.Delete`,
 `core/repository/identity_binding.go`) (R-8 F-02). The resource and registry docs state this and give
 the order that avoids the fallback: create the new binding in its own block, point the consumers at
-it, apply, then remove the old block. That order works within a pool. A consumer selects only a binding of the pool
-it runs on, and the API refuses a pool change that leaves the old binding selected
-(`backend/internal/api/v2/handlers/terraform/workspace_identity_binding_pool_test.go:71-80` at
-`70610744d`); the provider sends a workspace's pool in the go-tfe update and its binding in a later
-native PATCH, although the API accepts the pool and binding together in one request (the same test,
-"Moving pool and binding together is one consistent save"). The API resolves a workspace's binding
-through its own selection, then its project's, then its organization's (`core/settings/identity.go:13-28`),
-and checks the resolved one against the destination pool (`checkIdentityBindingOffered`,
-`backend/internal/api/v2/handlers/terraform/workspaces.go:349-375`). So a move to a binding on another
-pool passes through the fallback, each step its own apply: reset the workspace's selection with
-`identity_binding_id = ""` (removing the argument keeps the stored value); read the resolved binding
-with `stackweaver_effective_settings`, and if it is a project or organization binding on the old pool,
-set that level's `identity_binding_id = ""` or to a binding the new pool offers first, which affects
-every workspace inheriting it; change the pool; then select the new binding. The docs give this order
-(R-9 F-02, R-10 F-01, Q1).
+it, apply, then remove the old block. That order works within a pool. A consumer selects only a
+binding of the pool it runs on, so a workspace moving to a binding on another pool changes its
+`agent_pool_id` and `identity_binding_id` in the same apply, which the provider sends as one request
+(D3); it never passes through the fallback. A workspace that selects no binding of its own resolves
+its project's, then its organization's (`core/settings/identity.go:13-28`), and the API checks the
+resolved binding against the destination pool (`checkIdentityBindingOffered`,
+`backend/internal/api/v2/handlers/terraform/workspaces.go:349-375`), so while an inherited binding is
+on the old pool a change of the pool alone is refused; selecting the new pool's binding on the
+workspace in the same apply, or changing that level first, moves it. The docs say so (R-9 F-02,
+R-10 F-01).
 
 ### D2. Agent pool native settings
 
@@ -343,6 +338,20 @@ on the three relationship resources as regression guards. For workspaces, a conf
 `execution_mode = "remote"` and an `agent_pool_id` fails at plan with the provider's existing
 "execution_mode must be set to 'agent' to assign agent_pool_id"; a workspace moved from `agent` to
 `remote` without a pool reaches the API and reads back no pool.
+
+When an update of an agent workspace changes `agent_pool_id` and `identity_binding_id` together, the
+provider sends one native `PATCH /workspaces/:id` first, with `execution-mode` `agent`, `agent-pool-id`
+and `identity-binding-id` (`workspacePoolBindingMove` in `internal/provider/resource_tfe_workspace.go`).
+The API accepts a pool and its binding in one save
+(`backend/internal/api/v2/handlers/terraform/workspace_identity_binding_pool_test.go`, "Moving pool and
+binding together is one consistent save", at `70610744d`), and refuses the pool change alone while the
+workspace selects the old pool's binding, which is what the go-tfe update did when it came first.
+The go-tfe update then follows unchanged: it repeats the same pool, which the API saves without a new
+check because neither the pool, the binding nor the mode changes (`checkIdentityBindingOffered`), so
+go-tfe's bytes are the ones captured before this change (`testdata/workspace_gotfe_pool_move.golden`).
+The later native PATCH leaves out the binding the move already sent. A create needs no such move:
+the go-tfe create sets the pool before the native PATCH sets the binding. A failed move is an error,
+like any native update failure, returned after the workspace is read back.
 
 ### D4. Identity binding lookup
 
@@ -439,6 +448,8 @@ release or later, and their objects stay on the server whatever the provider doe
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
       new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver
       provider plan table matches D6.
+- [ ] AC-13: A workspace's agent pool and identity binding change together in one apply, with no
+      fallback in between, and go-tfe's request bytes for that update are unchanged.
 
 ## Test Plan
 
@@ -455,7 +466,7 @@ recorded.
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit tests on the create and update documents, including removal sending `"annotations": {}`. Acceptance `TestAccStackweaverIdentityBinding_basic` on a slot: create an `azure-workload-identity` binding with its client id annotation, change annotations, `ImportStateVerify`, change `agent_pool_id` and check a replacement is planned (`plancheck.ResourceActionReplace`), an `ExpectError` step with mechanism `bogus`. `TestAccStackweaverIdentityBinding_clearAnnotations`: a `gcp-workload-identity` binding with `reference = true` and one annotation, then the annotation removed, reads empty annotations through the API. Both tests record every binding id they held, the replaced one included, and their `CheckDestroy` reads each from the API and requires 404. `TestAccStackweaverIdentityBinding_moveConsumer`: a workspace on the pool selects an old binding, a new binding is added and the workspace moves to it, then the old one is removed; `stackweaver_effective_settings` reads the selected binding at level `workspace` at every step, and `CheckDestroy` requires 404 for both. Unit test `TestTrimmedValuesRefusedAtPlan`: `name` and `service_account` refuse `""`, `" "` and a value with leading or trailing ASCII or Unicode whitespace (U+00A0, U+2003, U+3000), and accept `a` U+00A0 `b`. Unit test `TestCanonicalIDsRefusedAtPlan`: `agent_pool_id` refuse an uppercase, braced, `urn:uuid:` or unhyphenated spelling of a valid UUID and accept its canonical lowercase form. `TestAccStackweaverIdentityBinding_crossPoolMove`: a workspace on pool A with a binding of pool A resets its selection with `""` (the effective binding reads empty), moves to pool B, then selects pool B's binding (effective at level `workspace`), each step its own apply. `TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks`: with the workspace's selection reset and its project selecting the pool A binding (effective at level `project`), the move to pool B fails with "belongs to another pool than the one the job runs on"; clearing the project's selection with `""` as its own apply, then moving, succeeds. |
+| AC-01 | Unit tests on the create and update documents, including removal sending `"annotations": {}`. Acceptance `TestAccStackweaverIdentityBinding_basic` on a slot: create an `azure-workload-identity` binding with its client id annotation, change annotations, `ImportStateVerify`, change `agent_pool_id` and check a replacement is planned (`plancheck.ResourceActionReplace`), an `ExpectError` step with mechanism `bogus`. `TestAccStackweaverIdentityBinding_clearAnnotations`: a `gcp-workload-identity` binding with `reference = true` and one annotation, then the annotation removed, reads empty annotations through the API. Both tests record every binding id they held, the replaced one included, and their `CheckDestroy` reads each from the API and requires 404. `TestAccStackweaverIdentityBinding_moveConsumer`: a workspace on the pool selects an old binding, a new binding is added and the workspace moves to it, then the old one is removed; `stackweaver_effective_settings` reads the selected binding at level `workspace` at every step, and `CheckDestroy` requires 404 for both. Unit test `TestTrimmedValuesRefusedAtPlan`: `name` and `service_account` refuse `""`, `" "` and a value with leading or trailing ASCII or Unicode whitespace (U+00A0, U+2003, U+3000), and accept `a` U+00A0 `b`. Unit test `TestCanonicalIDsRefusedAtPlan`: `agent_pool_id` refuse an uppercase, braced, `urn:uuid:` or unhyphenated spelling of a valid UUID and accept its canonical lowercase form. `TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks`: a workspace selecting no binding resolves its project's pool A binding (level `project`), its pool change alone to pool B fails with "belongs to another pool than the one the job runs on", and the same change with the workspace selecting pool B's binding applies (effective at level `workspace`). |
 | AC-02 | Acceptance `TestAccStackweaverPullSecret_basic`: a registry credential created through the API, a Secret using it, change `registry`, import, then a `reference = true` Secret without a credential; `CheckDestroy` reads both Secrets' ids from the API and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `secret_name` and `registry`. Unit test `TestPullSecretCredentialRule`: a created Secret without a credential is refused with the API's sentence, a reference Secret is not. In the acceptance test, removing the credential with `reference` false fails at plan with "a pull Secret Stackweaver creates needs registry-credential-id", and with `reference = true` applies and the API holds no credential. Unit test `TestCanonicalIDsRefusedAtPlan`: `agent_pool_id` and `registry_credential_id` refuse an uppercase, braced, `urn:uuid:` or unhyphenated spelling of a valid UUID and accept its canonical lowercase form. In the acceptance test, the fixture credential's id in uppercase fails at plan with "must be a UUID in canonical lowercase form". |
 | AC-03 | Unit tests: removing `digest` sends `"digest": ""`; a read never overwrites `organization` from the relationship; `digest = ""` fails validation. Acceptance `TestAccStackweaverRunImage_basic`: create an `ansible` image, `plancheck.ExpectEmptyPlan` on the next plan, change `image` and `digest`, remove `digest` and read it empty through the API, import with ID `<organization>/<id>` and `ImportStateVerify`, change `kind` and check a replacement is planned; before the removal, a digest of a space, U+00A0 and U+2003 fails at plan and the API still holds the previous digest; `CheckDestroy` reads both image ids, the replaced one included, and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `image` and `digest`. Unit test `TestCanonicalIDsRefusedAtPlan`: `registry_credential_id` refuse an uppercase, braced, `urn:uuid:` or unhyphenated spelling of a valid UUID and accept its canonical lowercase form. |
 | AC-04 | Unit tests: the native PATCH document carries only the native attributes; go-tfe's request equals a golden captured from the resource at `2238b26`; a create whose native PATCH answers 422 returns a warning, no error, and state holding the read-back values; `TestAgentPoolCreateReadBackFailureKeepsPool`: a create whose native PATCH answers 422 and whose read-back then answers 503 returns warnings naming both, no error, and the created pool, and a refresh of that saved state with the API back reads the server's value, the real plan updates the same pool in place without `RequiresNew`, and the apply sends only the native PATCH. `TestAgentPoolLimitsRefuseTrimmedValues`: `cpu_limit` and `memory_limit` refuse whitespace-only and padded values, Unicode included, and accept `""`. In `TestAccStackweaverAgentPool_nativeSettings`, a `cpu_limit` of a space and U+00A0 fails at plan and the next step with the stored values plans no change. Acceptance `TestAccStackweaverAgentPool_nativeSettings`: set all five, change each, set the reset values and check through the API that the pool reads as a new pool does (`cpu-limit` and `memory-limit` empty, `keep-failed-jobs-for` 0, `limits-required` false, `local-readthrough` true), import; a `tfe_agent_pool` configuration without them applies, then `plancheck.ExpectEmptyPlan`; `TestAccStackweaverAgentPool_createNativeRefused`: a new pool with `cpu_limit = "1m"` applies with the warning and no taint, and the next apply with `cpu_limit = "500m"` plans an in-place update. |
@@ -467,6 +478,7 @@ recorded.
 | AC-10 | Acceptance `TestAccStackweaverHostedCapacityDataSource_basic` with `TFE_TOKEN`: the data source reads `max_concurrent_jobs` and `launchers_online`; with `STACKWEAVER_ACC_OTHER_ORG_TOKEN` (an owner of another organization) it expects "You are not a member of this organization". |
 | AC-11 | Unit test `TestEffectiveSettingsDataSourceKinds`: for each of the four object kinds, the complete returned map of settings, values and levels reaches state. Acceptance `TestAccStackweaverEffectiveSettingsDataSource_kinds`: a `PreConfig` step sets an organization run timeout and an organization identity binding through the API; for a workspace, a job template and an inventory source the run timeout reads back with level `organization`, and for an inventory the identity binding does. The test records the organization's run timeout and identity binding before the change and restores exactly those values afterwards. |
 | AC-12 | Written check: each spec file Scope names exists at the feature head and names its surface's attributes and, for the #1261 files, the `data` array and `[]` clearing rule (`grep` per file); each new or changed attribute appears in its `website/docs/` page (`grep` per name, including `website/docs/r/agent_pool.html.markdown` and `website/docs/d/agent_pool.html.markdown`), and `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown` exists; `spec/README.md` lists the new names; the README compatibility section names the Stackweaver release carrying #1261; the Stackweaver plan table's agent pool row no longer lists hosted settings and its hosted capacity row lists the data source and names the follow-up resource. The registry pages and spec files of the identity binding and the run image state the deletion cascade and the move order (`grep -n 'Replacing a'` on both pages), and the pull Secret page states that removing the credential needs `reference = true`. The identity binding page gives the cross-pool order with `identity_binding_id = ""` and the inherited-binding check through `stackweaver_effective_settings`, and the data source page states the hosted binding's pool id; the run image page limits the move to the same `kind` and `organization` and names `run_image_id`, `tofu_run_image_id` and `ansible_run_image_id`; the agent pool resource page and spec state that `cpu_limit` and `memory_limit` refuse surrounding whitespace and reset with `""`; the agent pool data source and JIT pages state access per credential type (`grep` per phrase). |
+| AC-13 | Unit test `TestWorkspacePoolAndBindingMoveTogether`: with the `levelAPI` capture, an update from pool `apool-a` and binding `ib-a` to `apool-b` and `ib-b` sends first a native `PATCH /api/v2/workspaces/ws-1` with `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`, no other native write, and go-tfe writes equal to `testdata/workspace_gotfe_pool_move.golden`, captured from the resource before the change. Acceptance `TestAccStackweaverIdentityBinding_crossPoolMove` on two pools: a workspace on pool A with pool A's binding moves to pool B and pool B's binding in one apply, planned as an in-place update, and `stackweaver_effective_settings` reads pool B's binding at level `workspace`. |
 
 ## Tasks
 
@@ -533,21 +545,16 @@ recorded.
       Evidence: `8013101`; both tests passed on slot 4 (Stackweaver `70610744d`). The inherited test's first version failed twice on test defects: clearing the project and moving the pool in one apply raced (the API refused the move), and removing the project's argument kept its stored binding; the test now clears the project with `""` in its own apply and the effective settings data source depends on the project.
 - [x] T31 `website/docs/r/identity_binding.html.markdown`, `website/docs/d/identity_binding.html.markdown`, `website/docs/r/run_image.html.markdown`, `website/docs/r/agent_pool.html.markdown`, `website/docs/d/agent_pool.html.markdown`, `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown`, and their `spec/` files - R-10 F-01, F-03, F-05, F-06, F-08: the cross-pool order, the hosted pool id, the run image move limits and attribute names, access per credential type, and the limit whitespace rule (AC-07, AC-12)
       Evidence: `4b016c9`; the AC-12 phrase checks find the cross-pool order with `identity_binding_id = ""` and `stackweaver_effective_settings`, the hosted pool id, the same-`kind` move with `run_image_id`, `tofu_run_image_id` and `ansible_run_image_id`, the limit whitespace rule with the `""` reset, and the per-credential access lists on the agent pool and JIT pages.
+- [x] T32 `internal/provider/resource_tfe_workspace_test.go`, `internal/provider/testdata/workspace_gotfe_pool_move.golden`, `internal/provider/resource_tfe_workspace.go` - the one-request move: `TestWorkspacePoolAndBindingMoveTogether` failing, the golden captured from the resource before the change, then `workspacePoolBindingMove` and `workspaceNativeUpdate` leaving out the binding the move sent (D3, AC-13)
+      Evidence: before the change the test failed (the first write was go-tfe's tag-bindings PATCH, and the binding went in a later native PATCH); the golden was written from the unchanged resource with `LEVEL_SETTINGS_WRITE_GOLDEN=1` and holds go-tfe's update with `agent-pool-id` `apool-b`; after `a18cf96` the test passes with go-tfe's writes equal to that golden and one native write, and the existing go-tfe goldens still pass. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass.
+- [x] T33 `internal/provider/resource_stackweaver_identity_binding_test.go` - `TestAccStackweaverIdentityBinding_crossPoolMove` as a one-apply move and `TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks` with the same-apply way out (D1, AC-01, AC-13)
+      Evidence: with `workspacePoolBindingMove` switched off, both failed on slot 4 (Stackweaver `70610744d`) with the API's "identity binding ... belongs to another pool than the one the job runs on" on the go-tfe update; with it (`0e50e95`), both passed, as did `TestAccStackweaverIdentityBinding_moveConsumer`, `TestAccStackweaverWorkspace_remoteClearsPool` and `TestAccStackweaverWorkspace_nativeSettings`.
+- [x] T34 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/workspace.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/resources/tfe_workspace.md` - the one-apply move, the request sequence and the inherited-binding caveat (AC-12, AC-13)
+      Evidence: `4e00cf1`; the identity binding and workspace pages say to change `agent_pool_id` and `identity_binding_id` in the same apply, the workspace spec records the native PATCH document and the golden, and no page still gives the multi-apply procedure (`grep -rn 'own apply' website/docs spec` finds none).
 
 ## Open Questions
 
-### Q1: Should this feature ship with the documented cross-pool binding move, which passes through the fallback, or wait for an atomic one?
-
-**Recommendation:** A. The procedure works today, is documented and proven on two pools, and the
-fallback lasts only between applies the operator runs.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Document and ship** | The feature now, with the cross-pool order in the docs: reset the workspace's selection with `""`, clear an inherited project or organization binding on the old pool, change the pool, then select the new binding, each its own apply; a follow-up for an atomic move | Between those applies the workspace runs with an inherited binding or the platform identity |
-| **B. Hold for an atomic move** | No fallback: the provider would send the pool and the binding in one request, which the API already accepts | The feature waits for that provider design (a native PATCH carrying the pool, outside go-tfe's bytes) and its review |
-
-**Why this is yours:** it trades shipping the runner surface now against an identity gap during a
-cross-pool move, which only the owner can weigh for the pilot.
+None.
 
 ## Deferred
 
