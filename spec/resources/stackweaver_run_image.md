@@ -34,7 +34,7 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
 | `kind` | string | Required | yes | - | no | plan-time `OneOf` `tofu`, `ansible` |
 | `image` | string | Required | no | - | no | reference with an optional tag |
 | `digest` | string | Optional | no | - | no | non-empty and without leading or trailing whitespace when set (plan-time; the API trims it, and a whitespace-only value would clear the pin); `""` reads as null; removal sends `""` |
-| `registry_credential_id` | string | Optional | no | - | no | non-empty when set; null stays null; removal sends `""` |
+| `registry_credential_id` | string | Optional | no | - | no | non-empty when set; a canonical lowercase UUID (plan-time), as the API returns it; null stays null; removal sends `""` |
 | `description` | string | Optional | no | - | no | non-empty when set; `""` reads as null; removal sends `""` |
 
 ## Wire contract

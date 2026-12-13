@@ -44,11 +44,11 @@ resource "stackweaver_pull_secret" "internal" {
 
 The following arguments are supported:
 
-* `agent_pool_id` - (Required) ID of the agent pool the pull Secret belongs to. Changing it replaces the pull Secret.
+* `agent_pool_id` - (Required) ID of the agent pool the pull Secret belongs to. Changing it replaces the pull Secret. It must be a canonical lowercase UUID, as Stackweaver returns it; another spelling fails at plan.
 * `name` - (Required) Name of the pull Secret in Stackweaver.
 * `secret_name` - (Required) Name of the Kubernetes Secret.
 * `registry` - (Required) The registry host, such as `ghcr.io` or `registry.example:5000`.
-* `registry_credential_id` - (Optional) ID of the registry credential Stackweaver builds the Secret from. Required unless `reference` is `true`, and checked at plan. It must not be empty when set. To remove it, set `reference = true` in the same change.
+* `registry_credential_id` - (Optional) ID of the registry credential Stackweaver builds the Secret from. Required unless `reference` is `true`, and checked at plan. It must not be empty when set. To remove it, set `reference = true` in the same change. It must be a canonical lowercase UUID, as Stackweaver returns it; another spelling fails at plan.
 * `reference` - (Optional) Whether the Secret is declared outside Stackweaver, which then only refers to it. Defaults to `false`.
 
 `name`, `secret_name` and `registry` must not be empty or start or end with whitespace, because Stackweaver trims them.

@@ -38,7 +38,7 @@ The following arguments are supported:
 * `kind` - (Required) The engine the image runs: `tofu` or `ansible`. Changing it replaces the run image.
 * `image` - (Required) The image reference with an optional tag. Pin it with `digest`.
 * `digest` - (Optional) The image digest, `sha256:` followed by 64 lowercase hex characters.
-* `registry_credential_id` - (Optional) ID of the registry credential the image is pulled with.
+* `registry_credential_id` - (Optional) ID of the registry credential the image is pulled with. It must be a canonical lowercase UUID, as Stackweaver returns it; another spelling fails at plan.
 * `description` - (Optional) A description of the run image.
 
 `digest`, `registry_credential_id` and `description` must not be empty when set. To clear one,

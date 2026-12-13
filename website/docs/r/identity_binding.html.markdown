@@ -52,7 +52,7 @@ resource "stackweaver_identity_binding" "gke" {
 
 The following arguments are supported:
 
-* `agent_pool_id` - (Required) ID of the agent pool the binding belongs to. Changing it replaces the binding.
+* `agent_pool_id` - (Required) ID of the agent pool the binding belongs to. Changing it replaces the binding. It must be a canonical lowercase UUID, as Stackweaver returns it; another spelling fails at plan.
 * `name` - (Required) Name of the binding, unique within the pool.
 * `mechanism` - (Required) The workload identity mechanism. One of `aws-irsa`, `aws-pod-identity`, `azure-workload-identity` or `gcp-workload-identity`.
 * `service_account` - (Required) Name of the Kubernetes ServiceAccount the job pod runs as.

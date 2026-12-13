@@ -31,7 +31,7 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string | Computed | - | - | no | server id |
-| `agent_pool_id` | string | Required | yes | - | no | the route's pool id; read from the `agent-pool` relationship |
+| `agent_pool_id` | string | Required | yes | - | no | the route's pool id; a canonical lowercase UUID (plan-time), as the API returns it; read from the `agent-pool` relationship |
 | `name` | string | Required | no | - | no | unique within the pool |
 | `mechanism` | string | Required | no | - | no | plan-time `OneOf` the four mechanisms |
 | `service_account` | string | Required | no | - | no | Kubernetes ServiceAccount name |

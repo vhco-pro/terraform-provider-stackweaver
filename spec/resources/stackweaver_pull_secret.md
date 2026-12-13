@@ -30,11 +30,11 @@ Create, Read, Update, Delete), a framework resource in
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string | Computed | - | - | no | server id |
-| `agent_pool_id` | string | Required | yes | - | no | the route's pool id; read from the `agent-pool` relationship |
+| `agent_pool_id` | string | Required | yes | - | no | the route's pool id; a canonical lowercase UUID (plan-time), as the API returns it; read from the `agent-pool` relationship |
 | `name` | string | Required | no | - | no | name in Stackweaver |
 | `secret_name` | string | Required | no | - | no | Kubernetes Secret name |
 | `registry` | string | Required | no | - | no | registry host |
-| `registry_credential_id` | string | Optional | no | - | no | non-empty when set (plan-time); required at plan unless `reference = true`, the API's rule ("a pull Secret Stackweaver creates needs registry-credential-id..."), so a removal applies only with `reference = true`; null stays null; removal sends `""`; a Secret declared outside Stackweaver refuses it (409) |
+| `registry_credential_id` | string | Optional | no | - | no | non-empty when set (plan-time); a canonical lowercase UUID (plan-time), as the API returns it; required at plan unless `reference = true`, the API's rule ("a pull Secret Stackweaver creates needs registry-credential-id..."), so a removal applies only with `reference = true`; null stays null; removal sends `""`; a Secret declared outside Stackweaver refuses it (409) |
 | `reference` | bool | Optional+Computed | no | `false` | no | removal sends `false` |
 | `declared_externally` | bool | Computed | - | - | no | |
 | `external_manager` | string | Computed | - | - | no | `""` reads as null |
