@@ -36,7 +36,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
 | `name` | string | Required | no | - | no | display name |
 | `description` | string | Optional+Computed | no | - | no | left out, the provider does not manage it and keeps the value Stackweaver holds; an update never sends an unknown value |
-| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` \| `inventory_sync` (wire key `schedule-type`); determines which target id is required |
+| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` \| `inventory_sync` (wire key `schedule-type`); determines which target id is required: a schedule without its type's target is refused with the API's sentence ("job-template-id is required for job_template schedules", "inventory-source-id ...", "playbook-id ...", "workflow-id ...", "inventory_id is required for inventory_sync schedules") and the argument to set, at plan when known, otherwise at apply before any request |
 | `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type` |
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |

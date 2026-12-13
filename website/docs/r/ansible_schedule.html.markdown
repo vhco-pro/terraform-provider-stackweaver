@@ -93,7 +93,9 @@ The following arguments are supported:
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 
 Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
-must be set, and it must match `type`. An `inventory_sync` schedule takes only `inventory_id`: naming
+must be set, and it must match `type`: a schedule without its type's target fails with Stackweaver's
+reason, such as "job-template-id is required for job_template schedules", at plan when the type is
+known, otherwise at apply before any request. An `inventory_sync` schedule takes only `inventory_id`: naming
 another target with that type fails with "an inventory_sync schedule takes only inventory-id", at plan
 when the type is known, otherwise at apply before any request.
 
