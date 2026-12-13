@@ -316,3 +316,49 @@ func TestScheduleStateUpgraderCarriesLaunchValues(t *testing.T) {
 		t.Errorf("null config upgraded to %+v, want unset launch arguments", got)
 	}
 }
+
+// TestScheduleSpecMatchesSchema pins R-12 F-06: every attribute the schedule spec's schema table
+// lists exists in the provider schema, is marked Required exactly when the schema requires it, and
+// the spec's first acceptance example names only schema arguments.
+func TestScheduleSpecMatchesSchema(t *testing.T) {
+	b, err := os.ReadFile("../../spec/resources/stackweaver_ansible_schedule.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sch := scheduleSchema(1)
+	row := regexp.MustCompile("^\\| `([a-z_]+)` \\| [^|]+ \\| ([^|]+) \\|")
+	listed := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		m := row.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name, marker := m[1], strings.TrimSpace(m[2])
+		listed[name] = true
+		a, ok := sch.Attributes[name]
+		if !ok {
+			t.Errorf("the spec lists %q, which the schema does not have", name)
+			continue
+		}
+		if (marker == "Required") != a.IsRequired() {
+			t.Errorf("the spec marks %q %q, the schema required=%v", name, marker, a.IsRequired())
+		}
+	}
+	for name, a := range sch.Attributes {
+		if a.IsRequired() && !listed[name] {
+			t.Errorf("the schema requires %q, which the spec does not list", name)
+		}
+	}
+	src := string(b)
+	i := strings.Index(src, "1. `apply` of `{")
+	if i < 0 {
+		t.Fatal("the spec has no first acceptance example")
+	}
+	example := src[i+len("1. `apply` of `{") : i+strings.Index(src[i:], "}`")]
+	for _, part := range strings.Split(example, ",") {
+		name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
+		if _, ok := sch.Attributes[name]; !ok {
+			t.Errorf("the first example names %q, which the schema does not have", name)
+		}
+	}
+}
