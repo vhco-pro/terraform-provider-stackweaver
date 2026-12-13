@@ -21,7 +21,7 @@ data "stackweaver_organizations" "all" {}
 
 ### Optional
 
-- `admin` (Boolean) Not supported by Stackweaver, which has no site-wide organization listing. Leave it unset; the default listing already returns every organization the token can see.
+- `admin` (Boolean) Whether to list every organization of the installation through the platform administration API, rather than the organizations the token can see. It needs a user token minted with the platform administrator checkbox.
 
 ### Read-Only
 

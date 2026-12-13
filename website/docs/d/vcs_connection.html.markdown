@@ -1,0 +1,67 @@
+---
+layout: "stackweaver"
+page_title: "Stackweaver: stackweaver_vcs_connection"
+subcategory: "VCS"
+description: |-
+  Finds one VCS connection of an organization by provider and account name, or by installation ID.
+---
+
+# Data Source: stackweaver_vcs_connection
+
+Use this data source to find a VCS connection's ID, for a workspace, playbook or inventory, without
+copying it from the UI. It looks the connection up by VCS provider and account name, or by
+installation ID. This is a native Stackweaver data source with no `terraform-provider-tfe`
+equivalent.
+
+## Example Usage
+
+Find a GitHub connection by its account name:
+
+```hcl
+data "stackweaver_vcs_connection" "github" {
+  organization = "my-org"
+  vcs_provider = "github"
+  account_name = "my-github-org"
+}
+
+resource "stackweaver_ansible_playbook" "site" {
+  project_id        = stackweaver_project.example.id
+  name              = "site"
+  vcs_connection_id = data.stackweaver_vcs_connection.github.id
+  vcs_repository    = "my-github-org/ansible"
+  playbook_path     = "site.yml"
+}
+```
+
+Find a connection by its installation ID:
+
+```hcl
+data "stackweaver_vcs_connection" "by_installation" {
+  installation_id = "12345678"
+}
+```
+
+## Argument Reference
+
+Set either `vcs_provider` with `account_name`, or `installation_id`.
+
+* `organization` - (Optional) Name of the organization. Defaults to the provider's default
+  organization.
+* `vcs_provider` - (Optional) VCS provider of the connection, `github` or `azure_devops`. Required
+  with `account_name`.
+* `account_name` - (Optional) Account name of the connection, compared without regard to letter case.
+  Required with `vcs_provider`.
+* `installation_id` - (Optional) Installation ID of the connection.
+
+No matching connection is an error. When several connections match, the error lists them; look the
+connection up by `installation_id` instead.
+
+## Attributes Reference
+
+In addition to all arguments above, the following attributes are exported:
+
+* `id` - The VCS connection's ID.
+* `vcs_provider` - VCS provider of the connection.
+* `account_name` - Account name of the connection, as Stackweaver stores it.
+* `account_type` - Account type of the connection.
+* `installation_id` - Installation ID of the connection.

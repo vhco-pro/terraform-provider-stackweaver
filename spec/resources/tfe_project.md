@@ -35,6 +35,23 @@ wrapper. The upstream resource uses the plugin framework (`Schema()` at
 | `auto_destroy_activity_duration` | string | Optional+Computed | no | - | no | Go-ish duration ("24h"/"1d"); nullable on the wire |
 | `tags` | map(string) | Optional | no | - | no | key/value tag bindings; sent as `tag-bindings` relation |
 
+### Native settings
+
+Every native attribute is Optional and Computed with no default and is never ForceNew. An attribute
+absent from configuration is never sent, so the server keeps its value and the read puts it in state;
+a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
+
+| Attribute | Type | Wire key | Reset value | Read mapping |
+|-----------|------|----------|-------------|--------------|
+| `tofu_version` | string | `tofu-version` | `""`, inherit from the organization | as read |
+| `run_timeout` | int, 0 to 86400 (plan-time check) | `run-timeout` | `0`, inherit | as read; absent is 0 |
+| `tofu_run_image_id` | string | `tofu-run-image-id` | `""`, inherit | null is `""` |
+| `ansible_run_image_id` | string | `ansible-run-image-id` | `""`, inherit | null is `""` |
+| `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
+
+Each carries `UseStateForUnknown`, so an unconfigured setting keeps its state value when another
+attribute changes.
+
 ## Wire contract
 
 - **Create:** `Projects.Create(org, ProjectCreateOptions)` → `POST /organizations/:org/projects`.
@@ -43,6 +60,13 @@ wrapper. The upstream resource uses the plugin framework (`Schema()` at
 - **Update:** `Projects.Update(id, ProjectUpdateOptions)` → `PATCH /projects/:id` (name, description,
   auto-destroy, tags - all in place).
 - **Delete:** `Projects.Delete(id)` → `DELETE /projects/:id`.
+- **Native settings:** after the go-tfe create or update, one native `PATCH /projects/:id` (JSON:API
+  type `projects`) carries the configured native settings whose value differs from state, and
+  nothing when none changed; every read follows the go-tfe read with a native `GET /projects/:id`.
+  After a create, a refused native PATCH is a warning naming the settings; the state holds the
+  planned value of each configured setting and the value read back (or null) for each unconfigured
+  one, as Terraform requires of a framework create, so the project is never tainted and the next
+  refresh shows the difference. On update it is an error.
 - **JSON:API type:** `projects`. No write-only fields. `default-execution-mode` /
   `default-agent-pool` live on `stackweaver_project_settings`, not here.
 
@@ -69,4 +93,4 @@ dead sense - the inheritance is exercised by `stackweaver_workspace` + `stackwea
 
 ## Divergences from upstream / TFE
 
-None. Drop-in with `tfe_project`.
+None on the TFE surface: drop-in with `tfe_project`. The native settings above are additions.

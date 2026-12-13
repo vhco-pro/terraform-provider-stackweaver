@@ -34,6 +34,9 @@ and returns a stock go-tfe `users` JSON:API resource. The endpoint is org-wall *
 | `username` | string | Computed | - | - | no | current user's username (Stackweaver falls back to email) |
 | `email` | string | Computed | - | - | no | current user's email |
 | `is_service_account` | string(bool) | Computed | - | - | no | **always `false`** on Stackweaver - no service-account user kind yet |
+| `is_site_admin` | bool | Computed | - | - | no | Stackweaver: whether the caller is a platform administrator; go-tfe `User.IsSiteAdmin` from `is-site-admin`, null when the API sends null |
+| `platform_admin_declared` | bool | Computed | - | - | no | Stackweaver-native: whether the deployment declares the caller a platform administrator; read natively from `/account/details` (`platform-admin-declared`), since go-tfe does not decode it |
+| `can_create_organizations` | bool | Computed | - | - | no | Stackweaver: go-tfe `User.Permissions.CanCreateOrganizations` from `permissions.can-create-organizations`, as the platform's organization creation setting allows |
 
 ## Wire contract
 
@@ -43,6 +46,11 @@ and returns a stock go-tfe `users` JSON:API resource. The endpoint is org-wall *
 - **JSON:API type:** `users`. Maps `id`, `username`, `email`, `is-service-account`. **Value-level
   divergence:** `is-service-account` is always `false` (Stackweaver has no service-account user kind
   yet); all other fields match stock go-tfe.
+- **Platform role:** `is_site_admin` and `can_create_organizations` come from the same go-tfe read
+  (`is-site-admin`, `permissions.can-create-organizations`). `platform_admin_declared` is the one
+  member go-tfe does not decode; a marked native seam reads it with
+  `PlatformService.ReadAccountPlatformAdminDeclared` (`internal/stackweaver/platform.go`), a second
+  `GET /api/v2/account/details`.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -53,6 +61,11 @@ and returns a stock go-tfe `users` JSON:API resource. The endpoint is org-wall *
 4. **Documented value-level divergence:** `is_service_account` is `false` (Stackweaver has no
    service-account kind). A fixture may assert `is_service_account == false`; do not expect `true`.
 5. All attributes are Computed, so nothing is asserted before the read.
+6. With a granted, non-declared platform administrator's token: `is_site_admin = true`,
+   `platform_admin_declared = false`, `can_create_organizations = true`. With a token of a user who
+   is not a platform administrator: `is_site_admin = false`, `platform_admin_declared = false`, and
+   `can_create_organizations` as the platform's organization creation setting gives it
+   (`TestAccStackweaverCurrentUser_platformRole`).
 
 ## Runtime criterion
 

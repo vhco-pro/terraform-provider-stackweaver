@@ -65,6 +65,7 @@ that server change.
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
 | `hosts_ok` / `hosts_changed` / `hosts_failed` / `hosts_unreachable` | int | Computed | - | - | no | recap stats (optional to surface) |
+| `placement` | object | Computed | - | - | no | where the job was placed: the placement record `attempt`, `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`, `queue_cap`, `queue_in_flight`, `queue_position` (the queue fields null off a hosted pool; a null `queue_cap` never reads as 0). From the job's `placement` attribute. `queue_reason` exists only inside `placement`, with no top-level copy |
 
 Everything that defines the launch is **ForceNew**: a job is immutable, so changing any input means a
 new launch (a new resource), never an in-place mutation.
@@ -118,6 +119,9 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
 7. **Override backing (partial):** `extra_vars` is honored on the template-launch path today; `limit`,
    `tags`, and `inventory_id` are specced as ForceNew but require the noted backend extension to the
    template-launch endpoint - until then their fixtures are gated on that change.
+8. **Placement:** after the job runs, `placement.driver` is set and matches the job's `placement`
+   attribute read through the API; null placement members stay null in state
+   (`TestAccStackweaverAnsibleJob_placement`).
 
 ## Runtime criterion
 

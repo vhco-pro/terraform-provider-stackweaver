@@ -1,0 +1,2 @@
+POST /api/v2/organizations/acme/workspaces
+{"data":{"type":"workspaces","attributes":{"allow-destroy-plan":true,"auto-apply-run-trigger":false,"description":"first","file-triggers-enabled":true,"name":"network","queue-all-runs":true,"setting-overwrites":{"execution-mode":false,"agent-pool":false},"speculative-enabled":true,"structured-run-output-enabled":true,"terraform-version":"1.9.0","working-directory":""}}}

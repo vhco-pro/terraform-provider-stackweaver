@@ -13,7 +13,7 @@ import (
 // credentialResourceType is the JSON:API `type` member for an Ansible
 // credential, matching the backend handler
 // (handlers/ansible/credentials.go formatCredentialResponse).
-const credentialResourceType = "ansible-credentials"
+const credentialResourceType = "ansible-credentials" //nolint:gosec // G101: a JSON:API type name, not a credential
 
 // AnsibleCredentialsService is the native service for Ansible credentials. The
 // endpoint uses the JSON:API envelope with kebab-case attribute keys and a

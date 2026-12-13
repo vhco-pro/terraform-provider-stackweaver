@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 var (
@@ -31,6 +32,10 @@ type modelCurrentUser struct {
 	Username         types.String `tfsdk:"username"`
 	Email            types.String `tfsdk:"email"`
 	IsServiceAccount types.Bool   `tfsdk:"is_service_account"`
+	// Stackweaver: the caller's platform role.
+	IsSiteAdmin            types.Bool `tfsdk:"is_site_admin"`
+	PlatformAdminDeclared  types.Bool `tfsdk:"platform_admin_declared"`
+	CanCreateOrganizations types.Bool `tfsdk:"can_create_organizations"`
 }
 
 func (d *dataSourceCurrentUser) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -57,6 +62,18 @@ func (d *dataSourceCurrentUser) Schema(_ context.Context, _ datasource.SchemaReq
 			"is_service_account": schema.BoolAttribute{
 				Computed:            true,
 				MarkdownDescription: "Whether the current user is a service account.",
+			},
+			"is_site_admin": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the current user is a platform administrator.",
+			},
+			"platform_admin_declared": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the deployment declares the current user a platform administrator, who then cannot be revoked through the API.",
+			},
+			"can_create_organizations": schema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the current user may create organizations.",
 			},
 		},
 	}
@@ -94,7 +111,26 @@ func (d *dataSourceCurrentUser) Read(ctx context.Context, _ datasource.ReadReque
 		Username:         types.StringValue(user.Username),
 		Email:            types.StringValue(user.Email),
 		IsServiceAccount: types.BoolValue(user.IsServiceAccount),
+		IsSiteAdmin:      types.BoolPointerValue(user.IsSiteAdmin), //nolint:staticcheck // Stackweaver serves is-site-admin as the platform administrator role.
 	}
+	if user.Permissions != nil {
+		model.CanCreateOrganizations = types.BoolValue(user.Permissions.CanCreateOrganizations)
+	} else {
+		model.CanCreateOrganizations = types.BoolNull()
+	}
+
+	// Stackweaver seam: go-tfe does not decode platform-admin-declared, so only that member is read
+	// natively from /account/details.
+	if d.config.Stackweaver == nil {
+		resp.Diagnostics.AddError("Provider not configured", "The Stackweaver API client is not configured. Set the provider hostname and token.")
+		return
+	}
+	declared, err := stackweaver.NewPlatformService(d.config.Stackweaver).ReadAccountPlatformAdminDeclared(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read current user", fmt.Sprintf("Reading platform-admin-declared: %v", err))
+		return
+	}
+	model.PlatformAdminDeclared = types.BoolValue(declared)
 
 	tflog.Trace(ctx, "Read current user successfully", map[string]any{
 		"user_id":            user.ID,

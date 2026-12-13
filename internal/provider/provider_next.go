@@ -172,6 +172,12 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewAnsibleCollectionsDataSource,
 		NewAnsibleAdHocModulesDataSource,
 		NewWebhookEventsDataSource,
+		NewPlatformAdminsDataSource,
+		NewPlatformSettingsDataSource,
+		NewVCSConnectionDataSource,
+		NewWorkItemDataSource,
+		NewWorkItemsDataSource,
+		NewRunPlacementDataSource,
 	}
 }
 
@@ -224,6 +230,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewAnsibleNotificationAttachmentResource,
 		NewAnsibleScheduleResource,
 		NewAnsibleJobResource,
+		// Platform administration (stackweaver_* only, no tfe_ alias).
+		NewPlatformAdminResource,
 	}
 }
 

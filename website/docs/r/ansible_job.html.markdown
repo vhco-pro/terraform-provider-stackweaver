@@ -67,6 +67,20 @@ In addition to all arguments above, the following attributes are exported:
 * `hosts_changed` - Number of hosts with changed results.
 * `hosts_failed` - Number of hosts with failed results.
 * `hosts_unreachable` - Number of unreachable hosts.
+* `placement` - Where the job was placed:
+  * `attempt` - Attempt number of the placement.
+  * `driver` - Driver that placed the work: in-process, container or Kubernetes.
+  * `placement_id` - ID the driver gave the placed executor.
+  * `image` - Image the work ran in.
+  * `image_digest` - Digest of that image.
+  * `image_level` - Level the image setting came from.
+  * `identity_binding_id` - Identity binding the work ran with. Null when none applies.
+  * `node` - Node the work ran on.
+  * `queue_reason` - Why waiting work on a hosted pool has not started, empty otherwise.
+  * `queue_cap` - The hosted pool's concurrency cap, `0` for unlimited. Null off a hosted pool.
+  * `queue_in_flight` - Work in flight on the hosted pool. Null off a hosted pool.
+  * `queue_position` - Place in the hosted pool's queue, `1` for the next to start. Null off a
+    hosted pool or when the work is not waiting.
 
 ## Import
 
