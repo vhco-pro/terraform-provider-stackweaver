@@ -1037,7 +1037,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T140 `README.md`, the schedule page and spec - R-28 F-01, F-02 (D5, D7)
       Evidence (pre-acceptance): `b6a54ac`.
 - [x] T141 this document - R-28 consistency pass over D5, D7, AC-05, AC-06 and AC-07
-- [ ] T142 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T142 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `b6a54ac` (head `ee953fd`): 35 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
