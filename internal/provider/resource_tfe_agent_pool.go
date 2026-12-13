@@ -135,7 +135,18 @@ func resourceTFEAgentPoolCreate(ctx context.Context, d *schema.ResourceData, met
 	// new pool is saved untainted with the values read back.
 	diags := agentPoolNativeCreate(ctx, d, config)
 
-	return append(diags, diag.FromErr(resourceTFEAgentPoolRead(d, meta))...)
+	// A failed read-back is a warning too: an error from create would taint a pool Stackweaver
+	// has created and replace it on the next apply. The next refresh reads the pool again.
+	if err := resourceTFEAgentPoolRead(d, meta); err != nil {
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Agent pool created but not read back",
+			Detail: fmt.Sprintf("Stackweaver created agent pool %s, but reading it back failed: %s. "+
+				"The pool is saved with the configured values, and the next refresh reads the values Stackweaver holds.",
+				d.Id(), err),
+		})
+	}
+	return diags
 }
 
 func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {

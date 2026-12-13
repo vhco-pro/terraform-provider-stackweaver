@@ -47,6 +47,7 @@ type agentPoolAPI struct {
 	orgScoped        bool
 	native           map[string]any
 	refuseNative     string
+	failNativeRead   bool
 	queueDepthStatus int
 }
 
@@ -105,6 +106,12 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 1}},
 		})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent-pools/apool-1":
+		if a.failNativeRead && !goTFE {
+			write(http.StatusServiceUnavailable, map[string]any{"errors": []any{map[string]any{
+				"status": "503", "title": "Service Unavailable", "detail": "the API is restarting",
+			}}})
+			return
+		}
 		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && goTFE:
 		if v, ok := in.Data.Attributes["name"].(string); ok {
@@ -467,6 +474,49 @@ func TestAgentPoolCreateNativeRefusedWarns(t *testing.T) {
 		map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "2m"})
 	if !diags.HasError() {
 		t.Fatal("a refused native PATCH on update returned no error")
+	}
+}
+
+// TestAgentPoolCreateReadBackFailureKeepsPool pins R-8 F-03: when the native PATCH after a create
+// is refused and the read-back then fails too, the create still saves the pool untainted with
+// warnings, and the next refresh reads the server's values so the plan shows an in-place update.
+func TestAgentPoolCreateReadBackFailureKeepsPool(t *testing.T) {
+	api := &agentPoolAPI{refuseNative: `cpu-limit "1m" is below the minimum of 10m`, failNativeRead: true}
+	meta := startAgentPoolAPI(t, api)
+
+	state, diags := agentPoolApply(t, meta, nil, map[string]any{
+		"name": "pool-a", "organization": "acme", "cpu_limit": "1m",
+	})
+	if diags.HasError() {
+		t.Fatalf("a failed read-back after create returned an error, which taints the pool: %v", diags)
+	}
+	if state == nil || state.ID != "apool-1" {
+		t.Fatalf("state = %+v, want the created pool", state)
+	}
+	var msgs []string
+	for _, d := range diags {
+		msgs = append(msgs, d.Summary+" "+d.Detail)
+	}
+	all := strings.Join(msgs, "\n")
+	for _, s := range []string{"cpu_limit", "the API is restarting"} {
+		if !strings.Contains(all, s) {
+			t.Errorf("warnings %q do not name %q", all, s)
+		}
+	}
+
+	// The next refresh, with the API back, reads the server value, so the configured value plans
+	// an in-place update of the same pool, never a replacement.
+	api.mu.Lock()
+	api.refuseNative, api.failNativeRead = "", false
+	api.mu.Unlock()
+	api.take()
+	refreshed, diags := agentPoolApply(t, meta, agentPoolPrior(map[string]string{"cpu_limit": state.Attributes["cpu_limit"]}),
+		map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "20m"})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	if refreshed == nil || refreshed.ID != "apool-1" || refreshed.Attributes["cpu_limit"] != "20m" {
+		t.Fatalf("state after the update = %+v, want pool apool-1 with cpu_limit 20m", refreshed)
 	}
 }
 
