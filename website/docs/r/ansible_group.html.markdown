@@ -67,10 +67,14 @@ The following arguments are supported:
   values (not encrypted at rest).
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
   moves the group under the other parent in place. Removing it from an existing
-  group fails at plan, because Stackweaver cannot detach a group from its parent
-  in place: keep it, move the group under another parent, or recreate the group
-  with `terraform apply -replace` (the new group starts without the old group's
-  hosts and children).
+  group, or setting it to `""`, fails at plan, because Stackweaver cannot detach a
+  group from its parent in place. To make the group top-level:
+
+  1. Remove the group's resource block, and apply. Stackweaver deletes the group:
+     its host memberships are removed, and its child groups become top-level
+     groups.
+  2. Add the block back without `parent_id`, and apply. Stackweaver creates a
+     top-level group of that name, without the old group's hosts or children.
 
 ## Attributes Reference
 

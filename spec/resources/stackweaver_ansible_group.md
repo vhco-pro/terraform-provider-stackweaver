@@ -39,7 +39,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | group-specific variables; may carry secret values (not encrypted at rest) |
-| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place; removing it from an existing group fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`) |
+| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place; removing it from an existing group, or setting `""`, fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`); to make it top-level, remove the block and apply (the delete removes its host memberships and sets its child groups' parent to null, `fk_ansible_inventory_host_groups_ansible_inventory_group` CASCADE and `fk_ansible_inventory_groups_children` SET NULL in `core/models/fk_delete_rules.go` at `70610744d`), then add it back without `parent_id` and apply |
 | `source_id` | string (uuid) | Computed | - | - | no | dynamic-source owner (null = manual); server/sync-set, **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
 
