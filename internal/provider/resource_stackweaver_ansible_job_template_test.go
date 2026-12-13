@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -143,6 +144,18 @@ func TestAccStackweaverAnsibleJobTemplate_runSettings(t *testing.T) {
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("run_image_id"), knownvalue.StringExact(images[1])),
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(bindings[1])),
 				},
+			},
+			{
+				// Uppercase ids name the same image and binding: the apply succeeds, state keeps the
+				// configured spelling, and the next plan is empty (R-16 F-02).
+				Config: testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, strings.ToUpper(images[1]), strings.ToUpper(bindings[1])),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("run_image_id"), knownvalue.StringExact(strings.ToUpper(images[1]))),
+				},
+			},
+			{
+				Config:   testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, strings.ToUpper(images[1]), strings.ToUpper(bindings[1])),
+				PlanOnly: true,
 			},
 			{
 				Config: testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),

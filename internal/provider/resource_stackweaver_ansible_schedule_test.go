@@ -367,6 +367,14 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 	addr := "stackweaver_ansible_schedule.s"
 	var scheduleID string
 	var inventoryB string
+	upperSchedule := fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "upper" {
+  name            = %q
+  type            = "inventory_sync"
+  inventory_id    = upper(stackweaver_ansible_inventory.a.id)
+  cron_expression = "0 6 * * *"
+}
+`, testAccName("inv-sync-upper"))
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -454,6 +462,21 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 						return nil
 					},
 				),
+			},
+			{
+				// A schedule created with the inventory id in uppercase keeps that spelling and plans
+				// no change afterwards (R-16 F-02).
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a") + upperSchedule,
+				Check: resource.TestCheckResourceAttrWith("stackweaver_ansible_schedule.upper", "inventory_id", func(v string) error {
+					if v != strings.ToUpper(v) {
+						return fmt.Errorf("inventory_id = %s, want the configured uppercase spelling", v)
+					}
+					return nil
+				}),
+			},
+			{
+				Config:   testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a") + upperSchedule,
+				PlanOnly: true,
 			},
 			{
 				// Switching the type to job_template while keeping only inventory_id fails at plan
