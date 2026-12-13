@@ -44,6 +44,12 @@ func TestScheduleRefreshMapsLastRunError(t *testing.T) {
 // fake API answering GET /ansible/schedules/sch-1 with doc, and returns the refreshed state.
 func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSchedule {
 	t.Helper()
+	return refreshScheduleWith(t, doc, nil)
+}
+
+// refreshScheduleWith is refreshScheduleFromDoc with edit applied to the prior state first.
+func refreshScheduleWith(t *testing.T, doc string, edit func(*modelStackweaverAnsibleSchedule)) modelStackweaverAnsibleSchedule {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/ansible/schedules/sch-1") {
 			http.NotFound(w, r)
@@ -71,6 +77,9 @@ func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSch
 		Status: types.StringNull(), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
 		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
 		LastWorkItemID: types.StringValue("wi-1"), LastRunError: types.StringNull(), RunCount: types.Int64Null(),
+	}
+	if edit != nil {
+		edit(&prior)
 	}
 	state := tfsdk.State{Schema: sch}
 	if d := state.Set(context.Background(), prior); d.HasError() {
@@ -114,6 +123,49 @@ func TestScheduleRefreshKeepsNumberPrecision(t *testing.T) {
 	for k, want := range map[string]string{"big": "9007199254740993", "obj": `{"n":9007199254740993}`} {
 		if v, ok := vars[k].(types.String); !ok || v.ValueString() != want {
 			t.Errorf("extra_vars.%s = %v, want %s", k, vars[k], want)
+		}
+	}
+}
+
+// TestScheduleRefreshClearsDeletedTargets pins R-17 F-02: a refresh reads job_template_id,
+// inventory_source_id and playbook_id from the API's relationships, so a deleted target, which the
+// API clears, reads null and the next plan replaces the schedule; a target still there keeps the
+// configured spelling.
+func TestScheduleRefreshClearsDeletedTargets(t *testing.T) {
+	const upper = "5C1E0A3E-7D42-4B8F-9A10-000000000003"
+	doc := func(typ, rel string) string {
+		r := ""
+		if rel != "" {
+			r = `,` + rel
+		}
+		return `{"data":{"id":"sch-1","type":"schedules","attributes":{"name":"s","schedule-type":"` + typ + `",
+		  "cron-expression":"0 4 * * *","timezone":"UTC","status":"enabled","config":{}},
+		  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}` + r + `}}}`
+	}
+	for _, c := range []struct {
+		typ, rel string
+		set      func(*modelStackweaverAnsibleSchedule, types.String)
+		get      func(modelStackweaverAnsibleSchedule) types.String
+	}{
+		{"job_template", `"job-template":{"data":{"id":"5c1e0a3e-7d42-4b8f-9a10-000000000003","type":"ansible-job-templates"}}`,
+			func(m *modelStackweaverAnsibleSchedule, v types.String) { m.JobTemplateID = v },
+			func(m modelStackweaverAnsibleSchedule) types.String { return m.JobTemplateID }},
+		{"inventory_source", `"inventory-source":{"data":{"id":"5c1e0a3e-7d42-4b8f-9a10-000000000003","type":"inventory-sources"}}`,
+			func(m *modelStackweaverAnsibleSchedule, v types.String) { m.InventorySourceID = v },
+			func(m modelStackweaverAnsibleSchedule) types.String { return m.InventorySourceID }},
+		{"playbook_sync", `"playbook":{"data":{"id":"5c1e0a3e-7d42-4b8f-9a10-000000000003","type":"ansible-playbooks"}}`,
+			func(m *modelStackweaverAnsibleSchedule, v types.String) { m.PlaybookID = v },
+			func(m modelStackweaverAnsibleSchedule) types.String { return m.PlaybookID }},
+	} {
+		prior := func(m *modelStackweaverAnsibleSchedule) {
+			m.Type, m.InventoryID = types.StringValue(c.typ), types.StringNull()
+			c.set(m, types.StringValue(upper))
+		}
+		if got := c.get(refreshScheduleWith(t, doc(c.typ, ""), prior)); !got.IsNull() {
+			t.Errorf("%s with its target deleted: %v, want null", c.typ, got)
+		}
+		if got := c.get(refreshScheduleWith(t, doc(c.typ, c.rel), prior)); got.ValueString() != upper {
+			t.Errorf("%s with its target: %v, want the configured %s", c.typ, got, upper)
 		}
 	}
 }

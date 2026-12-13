@@ -42,11 +42,20 @@ func TestAnsibleScheduleImportTarget(t *testing.T) {
 			}
 		})
 	}
-	t.Run("retain configured target when response omits it", func(t *testing.T) {
+	t.Run("a target the response omits was deleted", func(t *testing.T) {
+		// The API returns the relationship whenever the target exists (schedules.go:357-375), so a
+		// missing one means the target was deleted and cleared (R-17 F-02).
 		prior := modelStackweaverAnsibleSchedule{JobTemplateID: types.StringValue("configured")}
 		state := r.stateFromSchedule(&stackweaver.AnsibleSchedule{Type: "job_template"}, prior, false)
-		if state.JobTemplateID.ValueString() != "configured" {
-			t.Fatal("refresh lost the configured target")
+		if !state.JobTemplateID.IsNull() {
+			t.Fatalf("job_template_id = %v after the target was deleted, want null", state.JobTemplateID)
+		}
+	})
+	t.Run("a workflow target is kept, the read has no relationship for it", func(t *testing.T) {
+		prior := modelStackweaverAnsibleSchedule{WorkflowID: types.StringValue("wf-1")}
+		state := r.stateFromSchedule(&stackweaver.AnsibleSchedule{Type: "workflow"}, prior, false)
+		if state.WorkflowID.ValueString() != "wf-1" {
+			t.Fatalf("workflow_id = %v, want the configured wf-1", state.WorkflowID)
 		}
 	})
 }
@@ -479,6 +488,21 @@ resource "stackweaver_ansible_schedule" "upper" {
 				PlanOnly: true,
 			},
 			{
+				// An empty job_template_id on an inventory_sync schedule is no target: an in-place
+				// update, not a replacement, and an empty plan afterwards (R-17 F-05).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, "type            = \"inventory_sync\"\n  job_template_id = \"\"", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
+			},
+			{
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, "type            = \"inventory_sync\"\n  job_template_id = \"\"", 1),
+				PlanOnly: true,
+			},
+			{
 				// Switching the type to job_template while keeping only inventory_id fails at plan
 				// with the API's sentence, so the schedule is not replaced (R-15 F-01).
 				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
@@ -493,8 +517,10 @@ resource "stackweaver_ansible_schedule" "upper" {
 						t.Fatalf("the schedule after the refused type change answers %d, %v; want 200", status, err)
 					}
 				},
+				// Back to no job_template_id: "" to null is no change of target, so an in-place update
+				// that keeps the id (R-17 F-05).
 				Config:           testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)}},
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}},
 				Check:            resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
 			},
 			{
@@ -800,9 +826,28 @@ resource "stackweaver_ansible_schedule" "s" {
 				ExpectError: regexp.MustCompile(`inventory-source-id\s+is\s+required\s+for\s+inventory_source\s+schedules`),
 			},
 			{
+				// Two known targets fail at plan even with a third target unknown (R-17 F-03).
+				PreConfig: mustExist("after the empty target refusal"),
+				Config: base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "00000000-0000-0000-0000-000000000000"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  playbook_id         = "00000000-0000-0000-0000-000000000000"
+  workflow_id         = terraform_data.late.output
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`Exactly\s+one\s+of\s+job_template_id`),
+			},
+			{
 				// The documented procedure: the type comes from terraform_data.type, applied in an
 				// earlier run, so it is known at plan and the replacement is refused there.
-				PreConfig:   mustExist("after the empty target refusal"),
+				PreConfig:   mustExist("after the two-target refusal"),
 				Config:      invalid("terraform_data.type.output", ""),
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},

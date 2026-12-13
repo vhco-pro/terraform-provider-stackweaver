@@ -306,3 +306,44 @@ func TestScheduleEmptyTargetIsMissing(t *testing.T) {
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "inventory-source-id is required for inventory_source schedules")
 	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "inventory-source-id is required for inventory_source schedules")
 }
+
+// TestScheduleTargetCountAndEmptyForeignTarget pins R-17 F-03 and F-05: two known non-empty targets
+// fail at plan whatever other target is unknown; an empty non-matching target counts as omitted, so
+// an inventory_sync schedule with a valid inventory_id and job_template_id = "" passes.
+func TestScheduleTargetCountAndEmptyForeignTarget(t *testing.T) {
+	s := types.StringValue
+	null := types.StringNull()
+	two := scheduleTargets{JobTemplateID: s("jt-1"), InventorySourceID: s("src-1"), PlaybookID: types.StringUnknown(), WorkflowID: null, InventoryID: null}
+	if got := scheduleExactlyOneTargetError(two); got == "" {
+		t.Error("two known targets with an unknown third passed at plan")
+	}
+	emptyForeign := scheduleTargets{JobTemplateID: s(""), InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: s("inv-1")}
+	if got := scheduleInventorySyncTargetError(s("inventory_sync"), emptyForeign); got != "" {
+		t.Errorf("inventory_sync with job_template_id = \"\": %q, want no error", got)
+	}
+	if got := scheduleExactlyOneTargetError(emptyForeign); got != "" {
+		t.Errorf("one target and an empty one: %q", got)
+	}
+	if got := scheduleTargetRequiredError(s("inventory_sync"), emptyForeign); got != "" {
+		t.Errorf("inventory_sync with its target: %q", got)
+	}
+}
+
+// TestScheduleEmptyTargetNotReplaced pins R-17 F-05 for replacement planning: a target moving between
+// null and "" is no change of target, so it plans no replacement; a real change still does.
+func TestScheduleEmptyTargetNotReplaced(t *testing.T) {
+	s := types.StringValue
+	for _, c := range []struct {
+		state, plan types.String
+		want        bool
+	}{
+		{types.StringNull(), s(""), false},
+		{s(""), types.StringNull(), false},
+		{s("jt-1"), s("jt-2"), true},
+		{types.StringNull(), s("jt-1"), true},
+	} {
+		if got := scheduleTargetChangeReplaces(c.state, c.plan); got != c.want {
+			t.Errorf("%v -> %v: replace %v, want %v", c.state, c.plan, got, c.want)
+		}
+	}
+}
