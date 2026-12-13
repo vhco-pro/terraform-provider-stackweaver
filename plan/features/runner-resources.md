@@ -521,6 +521,7 @@ recorded.
 | 2026-12-13 | R-7 | implementation | `7c14af9` | gpt-6.2-sol | procedural | all 12 criteria met after merging provider main and adding the README release line; 2 nits |
 | 2026-12-13 | R-8 | spec | `683742c` | gpt-6.2-sol | procedural | full pass after merging provider main: 3 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-9 | spec | `6b9602c` | gpt-6.2-sol | procedural | re-review of the R-8 revision: 5 blocking, 5 should-fix; revising as draft |
+| 2026-12-13 | R-10 | spec | `d051f91` | gpt-6.2-sol | procedural | re-review of the R-9 revision: 6 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1058,3 +1059,61 @@ SEVERITY: should-fix
 WHERE: Context Owner summary, validation and release paragraph. Frontmatter `status_description`. Tasks T17 through T22.
 EVIDENCE: The revised summary reports passing acceptance without identifying the earlier provider commit. T17 records the full run at `dbe14eb`, T20 records a narrower rerun after later changes, and T22 is still open. The same summary says release stays with the owner, while `AGENTS.md:63-71` and `.github/workflows/ci.yml:65-76` describe tagging and publishing automatically after a successful main build.
 PROPOSAL: Distinguish the earlier full run, the targeted rerun and the pending completion run. Explain that an authorized merge can trigger the automated provider release.
+
+### R-10
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context Owner summary, changes since R-4. Design D1, binding move. Test Plan AC-01 and AC-12. Open Questions item 1. Tasks T20, T21 and T27. `spec/resources/stackweaver_identity_binding.md:53-60` and `website/docs/r/identity_binding.html.markdown:78-91`.
+EVIDENCE: The R-9 revision tells operators to clear the workspace binding, move the pool, then set the new binding. At Stackweaver `70610744d`, `core/settings/identity.go:13-28` resolves a cleared workspace selection through the project and organization. `backend/internal/api/v2/handlers/terraform/workspaces.go:349-375` checks that inherited binding against the destination pool and returns 422 if the pool cannot offer it. A workspace whose project still selects a binding on the old pool can therefore clear its local selection and still be unable to move. The named acceptance test uses one pool throughout.
+PROPOSAL: Specify `identity_binding_id = ""` for the workspace reset and explain how to check the inherited binding before moving the pool. Prove the documented procedure on two pools, including the refusal when an inherited binding still belongs to the old pool.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Open Questions item 1. Design D1, reference to Open Question 1.
+EVIDENCE: The R-9 revision records an unanswered owner decision as a numbered list item at lines 499-502. The pinned `conventions/feature-documents.md` recognizes only headings matching `^### Q\d+: ` as open questions. Running `vh-adlc gate planned` at `d051f91c` reported `spec_review_fresh`, `spec_review_clean` and `accepted` as failing conditions. It did not report `no_open_questions`.
+PROPOSAL: Use a `### Q1: ...` heading and the required option format until the owner decides. Fold the decision into Design when it is answered.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D4. Acceptance Criteria AC-07 and AC-12. Test Plan AC-07 and AC-12. Tasks T6, T7 and T15. `spec/data-sources/stackweaver_identity_binding.md:32` and `website/docs/d/identity_binding.html.markdown:62`.
+EVIDENCE: The per-surface spec and registry page promise a null `agent_pool_id` for a hosted binding. At Stackweaver `70610744d`, `core/repository/identity_binding.go:247-272` assigns the organization's hosted pool ID to the synthesized binding, and `backend/internal/api/v2/handlers/identity_bindings.go:141-149,203-218` includes it in the `agent-pool` relationship. The provider copies it into state. `TestIdentityBindingDataSourceMapping` explicitly expects a non-null pool ID for a hosted binding, so the existing proof can pass while the published contract says the opposite.
+PROPOSAL: Document the hosted pool ID returned by the API in D4 and both surface documents. Use a hosted lookup fixture that asserts the pool ID alongside `hosted` and `deployment_managed`.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, `registry_credential_id` rows and validation rules. Test Plan AC-02 and AC-03. Tasks T4, T5 and T25. Pull Secret and run image resource specs and registry pages.
+EVIDENCE: D1 accepts any non-empty `registry_credential_id` and leaves other validation to the API. At Stackweaver `70610744d`, `pull_secrets.go:71-85,199-207` and `run_images.go:69-82,177-184` parse the credential UUID and return its canonical lowercase spelling. Both provider resources accept an uppercase spelling at plan and then write the lowercase response into state. A valid uppercase UUID can therefore mutate the server and cause Terraform to reject the result as inconsistent with the plan. The named proofs use IDs returned by the API in canonical form.
+PROPOSAL: Require canonical UUID spelling at plan or make equivalent spellings compare equal in Terraform. Prove that a noncanonical spelling either fails before a write or applies and produces an empty follow-up plan.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, run image replacement and deletion cascade. Acceptance Criteria AC-12. Test Plan AC-12. Tasks T21 and T27. `spec/resources/stackweaver_run_image.md:50-54` and `website/docs/r/run_image.html.markdown:49-62`.
+EVIDENCE: The R-9 registry guidance covers replacement after either `kind` or `organization` changes. Its move procedure says the new image needs the same kind and tells each consumer to set `run_image_id`. Stackweaver `70610744d`, `backend/internal/api/v2/levelrefs/levelrefs.go:44-62`, also refuses images from another organization. The provider's project and organization use `tofu_run_image_id` and `ansible_run_image_id`, as their registry pages show. The AC-12 heading search can pass while those operators still receive an invalid procedure.
+PROPOSAL: Limit the no-fallback move procedure to an image of the same kind in the same organization. Name the selection attributes by consumer and check those instructions in AC-12.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Background, Agent pools. Design D2, queue-depth authorization. Design D5, token authorization. Test Plan AC-05 and AC-09. Tasks T10, T11 and T26. Agent pool data source and JIT ephemeral resource specs and registry pages.
+EVIDENCE: Stackweaver `70610744d`, `agent_pools.go:716-769` and `runner_agent.go:245-265`, requires both the scope and current owner permission for an ordinary scoped key to read queue depth, and enforces pool binding for agent tokens. The AC-05 warning always points to `runner:register`, including when the key already has it and another check caused the refusal. For minting, `agent_pools.go:811-853` distinguishes the scoped-key path from the unrestricted user path and explicitly refuses to let a JIT token mint another. The new AC-09 acceptance case matches the unrestricted user's permission sentence, so it leaves the scoped-key refusal unproved.
+PROPOSAL: State the scope, owner and pool checks by credential type, including the ban on minting with a JIT token. Preserve the refusal reason and add a scoped-key case that passes the scope check but fails the current-owner permission check.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `covers`. Design D1, trimmed-value validation. Tasks T18 and T23.
+EVIDENCE: Both tasks name `internal/provider/stackweaver_trimmed_values.go` as the implementation of the boundary-whitespace rule. The current `covers` includes provider test files and selected production files, but omits this production helper. A change to the validator alone can therefore bypass the feature's review freshness check, including a change that lets whitespace clear an image digest.
+PROPOSAL: Add `internal/provider/stackweaver_trimmed_values.go` to `covers`.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2, limit validation. Test Plan AC-12. Tasks T21 and T24. `spec/resources/tfe_agent_pool.md:49-59` and `website/docs/r/agent_pool.html.markdown:57-72`.
+EVIDENCE: The revised design rejects leading and trailing whitespace for both limits, including Unicode, while retaining literal `""` as the reset. The resource spec and registry page describe the quantity and reset rules but omit the new plan-time refusal. The AC-12 attribute-name check passes with that omission.
+PROPOSAL: Add the whitespace rule to both resource documents and make AC-12 check the rule together with the reset value.
