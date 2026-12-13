@@ -628,6 +628,8 @@ recorded.
       Evidence: `b32b0e8`; both documents state it, with the 409 for a record declared outside Stackweaver that is not a reference, verified at `core/repository/pull_secret.go:55-58` and `handlers/pull_secrets.go:321-333`.
 - [x] T44 this document - R-13 F-02 and F-05: the exact route and attribute pairs in D1 and AC-12, and the AC-12 check of the published pool attributes against Scope (AC-12)
       Evidence: the identity binding page and spec name all three routes with `identity-binding-id`, the run image page and spec name the job template and inventory source routes with `run-image-id` and no inventory route; T16 cites Stackweaver `5b366d531`.
+- [x] T45 full acceptance run after the R-13 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `aaf2e94` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 40 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables); the new organization-level effective settings test is the fortieth. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
