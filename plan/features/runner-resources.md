@@ -772,6 +772,8 @@ cannot pass without exercising its criteria (`missingFixtureAction`, `TestRunner
       Evidence: before `88e110c` the warning read "applied , but reading it back failed"; after it the test passes with the other agent pool tests.
 - [x] T75 `website/docs/r/identity_binding.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `website/docs/r/agent_pool.html.markdown`, `spec/resources/tfe_agent_pool.md`, this document - R-21 F-01 to F-03: the replacement's own `service_account` name, the three agent pool sequences in D2, the owner summary, the registry page and the spec, and the AC-02 proof scope (D1, D2, AC-02, AC-12)
       Evidence: `eb36ca6`.
+- [x] T76 full acceptance run after the R-21 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `0a439ed` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables and is not a runner test). The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
