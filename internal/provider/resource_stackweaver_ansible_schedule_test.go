@@ -1292,6 +1292,12 @@ resource "stackweaver_ansible_inventory_source" "src" {
   source_type  = "aws"
 }
 
+resource "stackweaver_ansible_inventory_source" "src2" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "%[2]s-2"
+  source_type  = "aws"
+}
+
 resource "stackweaver_ansible_schedule" "s" {
   name                = %[3]q
   type                = "inventory_source"
@@ -1299,6 +1305,15 @@ resource "stackweaver_ansible_schedule" "s" {
   cron_expression     = %[4]q
 }
 `, org, inv, name, cron)
+	}
+	// withTimezone adds timezone = tz to the schedule; target "src2" also changes its target, which
+	// replaces it.
+	withTimezone := func(tz, target string) string {
+		c := strings.Replace(schedule(name, "0 4 * * *"), "  cron_expression     = \"0 4 * * *\"\n", fmt.Sprintf("  cron_expression     = \"0 4 * * *\"\n  timezone            = %q\n", tz), 1)
+		if target != "" {
+			c = strings.Replace(c, "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "inventory_source_id = stackweaver_ansible_inventory_source."+target+".id", 1)
+		}
+		return c
 	}
 	var id string
 	read := func(key string) (any, int) {
@@ -1366,6 +1381,26 @@ resource "terraform_data" "late_name" {
 					}
 				},
 				Config: schedule(name, "0 4 * * *"),
+			},
+			{
+				// An explicit empty timezone fails at plan, in place and in a replacement, and the
+				// schedule keeps UTC (R-24 F-03).
+				Config:      withTimezone("", ""),
+				ExpectError: regexp.MustCompile(`timezone\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				Config:      withTimezone("", "src2"),
+				ExpectError: regexp.MustCompile(`timezone\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				PreConfig: func() {
+					tz, status := read("timezone")
+					if status != http.StatusOK || tz != "UTC" {
+						t.Fatalf("after the refused empty timezone the schedule answers %d with timezone %v; want 200 and UTC", status, tz)
+					}
+				},
+				Config:   schedule(name, "0 4 * * *"),
+				PlanOnly: true,
 			},
 			{
 				// An invalid cron expression in place: Stackweaver's update refuses it.
