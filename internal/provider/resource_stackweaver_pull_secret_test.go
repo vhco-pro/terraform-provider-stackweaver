@@ -139,13 +139,15 @@ resource "stackweaver_pull_secret" "reference" {
 }
 `, pool)
 
+	var ids testAccIDs
 	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/pull-secrets/"),
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
 				Config: config("ghcr.io", ""),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckResourceAttr(name, "agent_pool_id", pool),
 					tfresource.TestCheckResourceAttr(name, "registry", "ghcr.io"),
 					tfresource.TestCheckResourceAttr(name, "registry_credential_id", credential),
@@ -157,7 +159,7 @@ resource "stackweaver_pull_secret" "reference" {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
 				},
-				Check: tfresource.TestCheckResourceAttr(name, "registry", "registry.example:5000"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name), tfresource.TestCheckResourceAttr(name, "registry", "registry.example:5000")),
 			},
 			{
 				ResourceName:      name,
@@ -166,7 +168,7 @@ resource "stackweaver_pull_secret" "reference" {
 			},
 			{
 				Config: config("registry.example:5000", reference),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name), ids.record("stackweaver_pull_secret.reference"),
 					tfresource.TestCheckResourceAttr("stackweaver_pull_secret.reference", "reference", "true"),
 					tfresource.TestCheckNoResourceAttr("stackweaver_pull_secret.reference", "registry_credential_id"),
 				),

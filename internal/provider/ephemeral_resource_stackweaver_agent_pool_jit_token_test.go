@@ -6,8 +6,10 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -211,9 +213,14 @@ resource "terraform_data" "launch" {
 	}
 	t.Cleanup(stopFirst)
 
+	// Terraform's working directory lives under workDir, so the check can read the persisted state
+	// files themselves, not only the state the test framework shows.
+	workDir := t.TempDir()
+
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		WorkingDir:               workDir,
 		Steps: []tfresource.TestStep{
 			{
 				Config: config,
@@ -282,11 +289,74 @@ resource "terraform_data" "launch" {
 					if bytes.Contains(raw, token) {
 						return fmt.Errorf("the state document holds the token")
 					}
-					return nil
+					// The persisted state files, with every instance's provider-private state
+					// decoded, hold neither the token nor the ephemeral resource.
+					return testAccStateFilesClean(workDir, token, "stackweaver_agent_pool_jit_token")
 				},
 			},
 		},
 	})
+}
+
+// testAccStateFilesClean reports whether a Terraform state file under dir holds secret, in its
+// text or in the base64 provider-private state of any instance, or stores a resource of type
+// forbidden. It finds the state files by name and never prints secret.
+func testAccStateFilesClean(dir string, secret []byte, forbidden string) error {
+	found := 0
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == "providers" {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.Contains(d.Name(), ".tfstate") {
+			return nil
+		}
+		found++
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(raw, secret) {
+			return fmt.Errorf("state file %s holds the token", p)
+		}
+		var doc struct {
+			Resources []struct {
+				Type      string `json:"type"`
+				Instances []struct {
+					Private string `json:"private"`
+				} `json:"instances"`
+			} `json:"resources"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("decoding state file %s: %w", p, err)
+		}
+		for _, r := range doc.Resources {
+			// A resource that depends on the ephemeral one names it in its dependencies; only an
+			// entry of that type would mean it was stored.
+			if r.Type == forbidden {
+				return fmt.Errorf("state file %s stores a %s", p, forbidden)
+			}
+			for _, i := range r.Instances {
+				private, err := base64.StdEncoding.DecodeString(i.Private)
+				if err != nil {
+					return fmt.Errorf("decoding the private state in %s: %w", p, err)
+				}
+				if bytes.Contains(private, secret) {
+					return fmt.Errorf("the private state in %s holds the token", p)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if found == 0 {
+		return fmt.Errorf("no state file under %s", dir)
+	}
+	return nil
 }
 
 // testAccWaitLauncherRegistered waits, bounded, until a launcher of pool appears in the

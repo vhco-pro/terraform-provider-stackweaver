@@ -436,7 +436,9 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 	const clientA = "11111111-1111-1111-1111-111111111111"
 	const clientB = "22222222-2222-2222-2222-222222222222"
 
+	var ids testAccIDs
 	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/identity-bindings/"),
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
@@ -449,7 +451,7 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 			{
 				Config: testAccIdentityBindingConfig(poolA, "azure-workload-identity",
 					fmt.Sprintf(`annotations = { "azure.workload.identity/client-id" = %q }`, clientA)),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolA),
 					tfresource.TestCheckResourceAttr(name, "mechanism", "azure-workload-identity"),
 					tfresource.TestCheckResourceAttr(name, "annotations.azure.workload.identity/client-id", clientA),
@@ -464,7 +466,7 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
 				},
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckResourceAttr(name, "annotations.%", "2"),
 					tfresource.TestCheckResourceAttr(name, "annotations.azure.workload.identity/client-id", clientB),
 				),
@@ -480,7 +482,7 @@ func TestAccStackweaverIdentityBinding_basic(t *testing.T) {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionReplace)},
 				},
-				Check: tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolB),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name), tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolB)),
 			},
 		},
 	})
@@ -503,17 +505,19 @@ resource "stackweaver_identity_binding" "test" {
 `, pool, annotations)
 	}
 
+	var ids testAccIDs
 	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/identity-bindings/"),
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
 				Config: config(`annotations = { "iam.gke.io/gcp-service-account" = "acc@example.iam.gserviceaccount.com" }`),
-				Check:  tfresource.TestCheckResourceAttr(name, "annotations.%", "1"),
+				Check:  tfresource.ComposeAggregateTestCheckFunc(ids.record(name), tfresource.TestCheckResourceAttr(name, "annotations.%", "1")),
 			},
 			{
 				Config: config(""),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckNoResourceAttr(name, "annotations.%"),
 					func(s *terraform.State) error {
 						id, err := testAccStateID(s, name)
@@ -527,6 +531,77 @@ resource "stackweaver_identity_binding" "test" {
 						return nil
 					},
 				),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverIdentityBinding_moveConsumer proves the procedure the docs give for replacing a
+// binding that something selects (R-8 F-02): deleting a binding clears it from every workspace,
+// project, organization, job template, inventory source and inventory that selected it, so a new
+// binding is created first, the consumer moves to it, and only then is the old one removed. The
+// workspace's effective identity is the new binding throughout, never a fallback.
+func TestAccStackweaverIdentityBinding_moveConsumer(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	pool := testAccAgentPoolFixture(t)
+	oldName, newName, wsName := testAccName("bind-old"), testAccName("bind-new"), testAccName("bind-ws")
+	binding := func(label, name string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_identity_binding" %q {
+  agent_pool_id   = %q
+  name            = %q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-move"
+  reference       = true
+}
+`, label, pool, name)
+	}
+	config := func(bindings, selected string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+%[2]s
+resource "stackweaver_workspace" "w" {
+  organization        = %[1]q
+  name                = %[3]q
+  execution_mode      = "agent"
+  agent_pool_id       = %[4]q
+  identity_binding_id = stackweaver_identity_binding.%[5]s.id
+}
+
+data "stackweaver_effective_settings" "w" {
+  object = "workspace"
+  id     = stackweaver_workspace.w.id
+}
+`, org, bindings, wsName, pool, selected)
+	}
+	effective := func(label string) tfresource.TestCheckFunc {
+		return tfresource.TestCheckResourceAttrPair("data.stackweaver_effective_settings.w", "settings.identity_binding_id.value",
+			"stackweaver_identity_binding."+label, "id")
+	}
+	var ids testAccIDs
+	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/identity-bindings/"),
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config(binding("old", oldName), "old"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record("stackweaver_identity_binding.old"), effective("old"),
+					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.w", "settings.identity_binding_id.level", "workspace")),
+			},
+			{
+				// The new binding first, and the workspace moves to it; the old one stays.
+				Config: config(binding("old", oldName)+binding("new", newName), "new"),
+				Check:  tfresource.ComposeAggregateTestCheckFunc(ids.record("stackweaver_identity_binding.new"), effective("new")),
+			},
+			{
+				// Only now is the old binding removed; the workspace keeps the new one.
+				Config: config(binding("new", newName), "new"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(effective("new"),
+					tfresource.TestCheckResourceAttrPair("stackweaver_workspace.w", "identity_binding_id", "stackweaver_identity_binding.new", "id")),
 			},
 		},
 	})

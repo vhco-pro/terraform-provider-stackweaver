@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 // testAccStackweaverProviders serves the muxed provider under the name "stackweaver".
@@ -185,4 +186,44 @@ func TestAccStackweaverHarness(t *testing.T) {
 		t.Skip("skipping the live part: TF_ACC is not set")
 	}
 	testAccStackweaverPreCheck(t)
+}
+
+// testAccIDs collects the ids a resource address held across a test's steps, so a destroy check
+// also covers the objects a replacement step left behind.
+type testAccIDs struct{ ids []string }
+
+// record is a step check that adds addr's current id.
+func (c *testAccIDs) record(addr string) func(*terraform.State) error {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		for _, id := range c.ids {
+			if id == rs.Primary.ID {
+				return nil
+			}
+		}
+		c.ids = append(c.ids, rs.Primary.ID)
+		return nil
+	}
+}
+
+// gone is a CheckDestroy that reads every recorded id at prefix+id from the API and requires 404.
+func (c *testAccIDs) gone(prefix string) func(*terraform.State) error {
+	return func(*terraform.State) error {
+		if len(c.ids) == 0 {
+			return fmt.Errorf("no %s id was recorded", prefix)
+		}
+		for _, id := range c.ids {
+			_, status, err := testAccAPIRaw(http.MethodGet, prefix+id, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil {
+				return fmt.Errorf("reading %s%s after destroy: %w", prefix, id, err)
+			}
+			if status != http.StatusNotFound {
+				return fmt.Errorf("%s%s answers %d after destroy, want 404", prefix, id, status)
+			}
+		}
+		return nil
+	}
 }
