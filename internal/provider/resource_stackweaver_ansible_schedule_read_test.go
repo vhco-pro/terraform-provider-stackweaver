@@ -100,3 +100,20 @@ func TestScheduleRefreshClearsDeletedInventory(t *testing.T) {
 		t.Errorf("inventory_id = %q after the inventory was deleted, want null", got.InventoryID.ValueString())
 	}
 }
+
+// TestScheduleRefreshKeepsNumberPrecision pins R-14 F-04 on the read path: a large integer in
+// extra_vars, alone or inside an object, reads back as its exact text.
+func TestScheduleRefreshKeepsNumberPrecision(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled",
+	  "config":{"extra_vars":{"big":9007199254740993,"obj":{"n":9007199254740993}}}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	got := refreshScheduleFromDoc(t, doc)
+	vars := got.ExtraVars.Elements()
+	for k, want := range map[string]string{"big": "9007199254740993", "obj": `{"n":9007199254740993}`} {
+		if v, ok := vars[k].(types.String); !ok || v.ValueString() != want {
+			t.Errorf("extra_vars.%s = %v, want %s", k, vars[k], want)
+		}
+	}
+}

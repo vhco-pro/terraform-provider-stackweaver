@@ -4,7 +4,9 @@
 package stackweaver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -167,21 +169,21 @@ type scheduleJSONAPIResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name           string                 `json:"name"`
-		Description    string                 `json:"description"`
-		ScheduleType   string                 `json:"schedule-type"`
-		Status         string                 `json:"status"`
-		CronExpression string                 `json:"cron-expression"`
-		Timezone       string                 `json:"timezone"`
-		Config         map[string]interface{} `json:"config"`
-		StartDateTime  string                 `json:"start-date-time"`
-		EndDateTime    string                 `json:"end-date-time"`
-		NextRunAt      string                 `json:"next-run-at"`
-		LastRunAt      string                 `json:"last-run-at"`
-		LastRunStatus  string                 `json:"last-run-status"`
-		RunCount       int                    `json:"run-count"`
-		LastRunError   string                 `json:"last-run-error"`
-		InventoryID    string                 `json:"inventory-id"`
+		Name           string         `json:"name"`
+		Description    string         `json:"description"`
+		ScheduleType   string         `json:"schedule-type"`
+		Status         string         `json:"status"`
+		CronExpression string         `json:"cron-expression"`
+		Timezone       string         `json:"timezone"`
+		Config         scheduleConfig `json:"config"`
+		StartDateTime  string         `json:"start-date-time"`
+		EndDateTime    string         `json:"end-date-time"`
+		NextRunAt      string         `json:"next-run-at"`
+		LastRunAt      string         `json:"last-run-at"`
+		LastRunStatus  string         `json:"last-run-status"`
+		RunCount       int            `json:"run-count"`
+		LastRunError   string         `json:"last-run-error"`
+		InventoryID    string         `json:"inventory-id"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -193,6 +195,22 @@ type scheduleJSONAPIResource struct {
 	} `json:"relationships"`
 }
 
+// scheduleConfig is a schedule's config as read. It decodes numbers as json.Number, so a large
+// integer in extra_vars keeps every digit when the provider turns it into a string (R-14 F-04).
+type scheduleConfig map[string]interface{}
+
+// UnmarshalJSON decodes the config with UseNumber.
+func (c *scheduleConfig) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var m map[string]interface{}
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	*c = m
+	return nil
+}
+
 func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 	s := &AnsibleSchedule{
 		ID:             r.ID,
@@ -202,7 +220,7 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		Status:         r.Attributes.Status,
 		CronExpression: r.Attributes.CronExpression,
 		Timezone:       r.Attributes.Timezone,
-		Config:         r.Attributes.Config,
+		Config:         map[string]interface{}(r.Attributes.Config),
 		StartDateTime:  r.Attributes.StartDateTime,
 		EndDateTime:    r.Attributes.EndDateTime,
 		NextRunAt:      r.Attributes.NextRunAt,

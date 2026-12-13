@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -247,8 +248,17 @@ func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunc
 	if strings.TrimSpace(raw) == "" {
 		return scheduleLaunchValuesFromConfig(ctx, map[string]any{})
 	}
+	// UseNumber keeps every digit of a large integer when it becomes a string (R-14 F-04).
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
 	var cfg map[string]any
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+	err := dec.Decode(&cfg)
+	if err == nil {
+		if _, tail := dec.Token(); tail != io.EOF {
+			err = errors.New("unexpected data after the JSON value")
+		}
+	}
+	if err != nil {
 		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w); replace config with extra_vars, limit, tags and skip_tags", id, err)
 	}
 	var unknown []string

@@ -241,7 +241,7 @@ func TestScheduleConfigUpgradeV0EmptyForms(t *testing.T) {
 			t.Errorf("%s: upgraded to %+v, want every launch argument null", name, lv)
 		}
 	}
-	for _, raw := range []string{`[]`, `"x"`, `3`, `{`, `nul`} {
+	for _, raw := range []string{`[]`, `"x"`, `3`, `{`, `nul`, `{} x`, `{}{}`} {
 		if _, err := upgradeScheduleConfigV0(ctx, "sch-1", raw); err == nil || !strings.Contains(err.Error(), "sch-1") {
 			t.Errorf("config %q: err = %v, want a rejection naming the schedule", raw, err)
 		}
@@ -359,6 +359,19 @@ func TestScheduleSpecMatchesSchema(t *testing.T) {
 		name := strings.TrimSpace(strings.SplitN(part, "=", 2)[0])
 		if _, ok := sch.Attributes[name]; !ok {
 			t.Errorf("the first example names %q, which the schema does not have", name)
+		}
+	}
+}
+
+// TestScheduleConfigUpgradeV0KeepsNumberPrecision pins R-14 F-04 on the upgrade path.
+func TestScheduleConfigUpgradeV0KeepsNumberPrecision(t *testing.T) {
+	lv, err := upgradeScheduleConfigV0(context.Background(), "sch-1", `{"extra_vars":{"big":9007199254740993,"obj":{"n":9007199254740993}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"big": "9007199254740993", "obj": `{"n":9007199254740993}`} {
+		if v, ok := lv.ExtraVars.Elements()[k].(types.String); !ok || v.ValueString() != want {
+			t.Errorf("extra_vars.%s = %v, want %s", k, lv.ExtraVars.Elements()[k], want)
 		}
 	}
 }
