@@ -124,7 +124,7 @@ workspaces that inherit it have moved, or their runs are refused.
 Moving job templates, inventory sources and inventories to a binding on another pool, including the
 file syncs of VCS inventories that inherit a binding, follows Stackweaver's placement rules: newly
 queued work uses the new binding's pool, and work already queued may fail and need requesting again.
-Stackweaver's documentation describes it.
+Stackweaver's documentation describes it; see [michielvha/stackweaver#1328](https://github.com/michielvha/stackweaver/issues/1328).
 
 ## Import
 

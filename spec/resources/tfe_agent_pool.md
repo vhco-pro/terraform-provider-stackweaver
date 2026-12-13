@@ -93,7 +93,8 @@ resource does not expose it in its schema, so it is not a resource attribute her
   kept, also when the read-back right after the create answers 404, which is reported as "agent pool
   <id> was not found when read back right after its creation" instead of clearing the id, the state holds the configured values, which the warning names as not confirmed, and it asks
   for a refresh (`terraform apply -refresh-only`) before the next apply. On update a refused native
-  PATCH is an error.
+  PATCH is an error, and the native settings go back to their prior values before the read-back, so a
+  refused value is never saved when the read-back fails too.
 - **JSON:API type:** `agent-pools`. No write-only fields. The `allowed-workspaces` /
   `allowed-projects` / `excluded-workspaces` relations are managed by the separate
   `stackweaver_agent_pool_*` resources, not this one.
