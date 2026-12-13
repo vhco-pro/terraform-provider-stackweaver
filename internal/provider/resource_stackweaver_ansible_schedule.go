@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"io"
 	"sort"
 	"strings"
@@ -461,6 +463,9 @@ func scheduleSchema(version int64) schema.Schema {
 				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
 				Required:      true,
 				PlanModifiers: forceNewString,
+				// The API's five types (CreateScheduleRequest's oneof binding); a known typo fails
+				// at plan, before a replacement can destroy the schedule (R-21 F-02).
+				Validators: []validator.String{stringvalidator.OneOf("job_template", "inventory_source", "playbook_sync", "workflow", "inventory_sync")},
 			},
 			"job_template_id": schema.StringAttribute{
 				Description:   "Target job template (set iff type = job_template). Changing this forces a new schedule.",

@@ -382,3 +382,32 @@ func TestScheduleTargetSyntax(t *testing.T) {
 	plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("inventory_sync"), "inventory_id": s("inv-1"), "cron_expression": s("0 4 * * *")})
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "Invalid inventory-id")
 }
+
+// TestScheduleTypeOneOf pins R-21 F-02: a known type other than the API's five fails at plan, so a
+// typo in a replacement keeps the schedule.
+func TestScheduleTypeOneOf(t *testing.T) {
+	attr, ok := scheduleSchema(1).Attributes["type"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("type is missing")
+	}
+	check := func(v string) bool {
+		for _, val := range attr.Validators {
+			resp := &validator.StringResponse{}
+			val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("type"), ConfigValue: types.StringValue(v)}, resp)
+			if resp.Diagnostics.HasError() {
+				return false
+			}
+		}
+		return true
+	}
+	for _, good := range []string{"job_template", "inventory_source", "playbook_sync", "workflow", "inventory_sync"} {
+		if !check(good) {
+			t.Errorf("%s refused", good)
+		}
+	}
+	for _, bad := range []string{"inventory-sync", "Job_template", ""} {
+		if check(bad) {
+			t.Errorf("%q accepted, want a plan-time refusal", bad)
+		}
+	}
+}
