@@ -42,7 +42,9 @@ The following arguments are supported:
 * `description` - (Optional) A description of the run image.
 
 `digest`, `registry_credential_id` and `description` must not be empty when set. To clear one,
-remove the argument from the configuration.
+remove the argument from the configuration. `name`, `image` and `digest` also must not start or end
+with whitespace, because Stackweaver trims them; a whitespace-only `digest` fails at plan and leaves
+the pin as it is.
 
 ## Attributes Reference
 

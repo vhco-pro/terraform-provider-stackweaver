@@ -50,7 +50,14 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
 - **Update:** `PATCH /identity-bindings/:id` with only the changed attributes. The API keeps a field
   a PATCH omits, so a removed Optional attribute is sent as its empty value (`"annotations": {}`,
   `false`).
-- **Delete:** `DELETE /identity-bindings/:id`; a 404 counts as deleted.
+- **Delete:** `DELETE /identity-bindings/:id`; a 404 counts as deleted. The API clears the binding
+  from every workspace, project, organization, job template, inventory source and inventory that
+  selected it, and each falls back to the next level (`IdentityBindingRepository.Delete` in
+  `core/repository/identity_binding.go`). A change of `agent_pool_id` deletes it through the
+  replacement; the registry page gives the order that avoids the fallback: a new binding in its own
+  block, the consumers moved to it, then the old block removed.
+- **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
+  starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic
   unchanged: a binding declared outside Stackweaver refuses any request carrying `mechanism`,
   `service-account`, `annotations`, `per-job-sa` or `reference` with "the binding's ServiceAccount is

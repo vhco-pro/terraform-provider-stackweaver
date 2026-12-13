@@ -51,6 +51,8 @@ The following arguments are supported:
 * `registry_credential_id` - (Optional) ID of the registry credential Stackweaver builds the Secret from. Required unless `reference` is `true`. It must not be empty when set; remove the argument to clear it.
 * `reference` - (Optional) Whether the Secret is declared outside Stackweaver, which then only refers to it. Defaults to `false`.
 
+`name`, `secret_name` and `registry` must not be empty or start or end with whitespace, because Stackweaver trims them.
+
 Removing an optional argument from the configuration clears it on the server.
 
 ## Attributes Reference

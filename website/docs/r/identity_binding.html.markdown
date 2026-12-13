@@ -73,6 +73,18 @@ In addition to all arguments above, the following attributes are exported:
 
 A binding declared outside Stackweaver refuses any change to `mechanism`, `service_account`, `annotations`, `per_job_sa` or `reference`; change it where it is declared. It can still be renamed.
 
+`name` and `service_account` must not be empty or start or end with whitespace, because Stackweaver trims them.
+
+## Replacing a binding
+
+Deleting a binding clears it from every workspace, project, organization, job template, inventory source and inventory that selected it, and each of them falls back to the binding of the next level up, or to none. Changing `agent_pool_id` deletes the binding through its replacement in the same way.
+
+To move consumers to a new binding without that fallback:
+
+1. Add the new binding in its own resource block, with its own name.
+2. Point each consumer's `identity_binding_id` at the new binding, and apply.
+3. Remove the old binding's block, and apply.
+
 ## Import
 
 Identity bindings can be imported by ID. For example:

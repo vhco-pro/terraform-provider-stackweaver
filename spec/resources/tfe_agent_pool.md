@@ -80,7 +80,10 @@ resource does not expose it in its schema, so it is not a resource attribute her
 - **Refused native settings:** after a create, a refused native PATCH does not fail the create; the
   resource reads the pool back, saves that state and returns the warning "Agent pool created without
   its native settings", naming the settings and the API's sentence, so the next plan shows them as an
-  in-place update and the new pool is not tainted. On update a refused native PATCH is an error.
+  in-place update and the new pool is not tainted. A failed read-back after the create is the warning
+  "Agent pool created but not read back" for the same reason: the pool is saved with the configured
+  values, and the next refresh reads the values Stackweaver holds. On update a refused native PATCH
+  is an error.
 - **JSON:API type:** `agent-pools`. No write-only fields. The `allowed-workspaces` /
   `allowed-projects` / `excluded-workspaces` relations are managed by the separate
   `stackweaver_agent_pool_*` resources, not this one.

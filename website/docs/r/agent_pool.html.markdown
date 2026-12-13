@@ -74,8 +74,9 @@ a setting, set its reset value, which returns it to what a new pool has:
 The provider applies these settings in a second request after it creates or updates the pool. If
 Stackweaver refuses them when the pool is created, the pool is still created and saved with the
 values Stackweaver holds, the apply returns a warning naming the settings it could not apply, and
-the next plan shows them as an in-place update. If Stackweaver refuses them on an update, the apply
-fails.
+the next plan shows them as an in-place update. If reading the new pool back fails, the pool is
+still saved, with the configured values, the apply returns a warning, and the next refresh reads the
+values Stackweaver holds. If Stackweaver refuses them on an update, the apply fails.
 
 ## Attributes Reference
 

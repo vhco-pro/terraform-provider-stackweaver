@@ -45,6 +45,8 @@ Create, Read, Update, Delete), a framework resource in
 - **Create:** `POST /agent-pools/:id/pull-secrets` with `name`, `secret-name`, `registry`,
   `registry-credential-id?`, `reference`.
 - **Read:** `GET /pull-secrets/:id`. 404 removes the resource from state.
+- **Trimmed values:** the API trims `name`, `secret-name` and `registry`; a configured value that is
+  empty or starts or ends with whitespace fails at plan.
 - **Update:** `PATCH /pull-secrets/:id` with only the changed attributes; a removed
   `registry_credential_id` is sent as `""`, a removed `reference` as `false`.
 - **Delete:** `DELETE /pull-secrets/:id`; a 404 counts as deleted.

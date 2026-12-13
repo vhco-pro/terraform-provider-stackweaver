@@ -33,7 +33,7 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
 | `name` | string | Required | no | - | no | |
 | `kind` | string | Required | yes | - | no | plan-time `OneOf` `tofu`, `ansible` |
 | `image` | string | Required | no | - | no | reference with an optional tag |
-| `digest` | string | Optional | no | - | no | non-empty when set (plan-time); `""` reads as null; removal sends `""` |
+| `digest` | string | Optional | no | - | no | non-empty and without leading or trailing whitespace when set (plan-time; the API trims it, and a whitespace-only value would clear the pin); `""` reads as null; removal sends `""` |
 | `registry_credential_id` | string | Optional | no | - | no | non-empty when set; null stays null; removal sends `""` |
 | `description` | string | Optional | no | - | no | non-empty when set; `""` reads as null; removal sends `""` |
 
@@ -43,6 +43,8 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   `registry-credential-id?`, `description?`.
 - **Read:** `GET /run-images/:id`. 404 removes the resource from state. A read never changes
   `organization`, so a refresh never plans a replacement.
+- **Trimmed values:** the API trims `name`, `image` and `digest`; a configured value that is empty or
+  starts or ends with whitespace fails at plan.
 - **Update:** `PATCH /run-images/:id` with only the changed attributes; a removed Optional attribute
   is sent as `""`.
 - **Delete:** `DELETE /run-images/:id`; a 404 counts as deleted.
