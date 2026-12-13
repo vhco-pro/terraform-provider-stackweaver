@@ -91,25 +91,14 @@ The following arguments are supported:
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 * `enabled` - (Optional) Whether the schedule runs. Stackweaver creates every schedule enabled; set
-  `false` to create it disabled or to pause it, and `true` to resume it. Left out, Terraform does not
-  manage it and reads the schedule's status. A schedule created with `enabled = false` is enabled for
-  the moment between its create and the disable that follows; if that disable fails, the apply warns,
-  and the next plan disables it. Enabling an `inventory_sync` schedule whose inventory is no longer
-  eligible fails with Stackweaver's reason.
-
-Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
-must be set, and it must match `type`. An `inventory_sync` schedule takes only `inventory_id`: naming
-another target with that type fails at plan.
-
-`extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
-schedule; setting one on a schedule of another type fails at plan. An unset launch value leaves the job
-template's value in place. Removing a launch value from configuration removes it from the schedule, so
-the job uses the template's value again.
-
-## Attributes Reference
-
-In addition to all arguments above, the following attributes are exported:
-
+  `false` to create it disabled or to pause it, and `true` to resume it. A change of `enabled` alone
+  sends only Stackweaver's enable or disable action. Left out, Terraform does not manage it and records
+  the schedule's current status. Stackweaver cannot create a schedule disabled
+  ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)), so a
+  schedule created with `enabled = false` is enabled until the disable that follows its create; if
+  that disable fails, the provider deletes the schedule and the apply fails with Stackweaver's reason.
+  Enabling an `inventory_sync` schedule whose inventory is no longer eligible fails with Stackweaver's
+  reason, such as "only a VCS inventory with a repository and path can be synced on a schedule".
 * `id` - The schedule ID.
 * `status` - `enabled` or `disabled`, as Stackweaver reports it. Set `enabled` to change it.
 * `next_run_at` - Next calculated run time.
