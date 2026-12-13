@@ -1116,7 +1116,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T158 this document - R-31 F-01: the Scope limit and D5, AC-05 narrowed to replacements the configuration causes
 - [x] T159 this document - R-31 F-03: the cleared-target exception in the owner summary, D5, D7 and AC-05, and the cleared-target clause in AC-07
 - [x] T160 this document - R-31 consistency pass
-- [ ] T161 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T161 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider code at `f0218d9` (head `67920d7`): 37 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
