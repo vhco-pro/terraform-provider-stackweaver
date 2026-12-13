@@ -141,6 +141,18 @@ or clearing a shared binding, read `stackweaver_effective_settings` for every wo
 inventory source and inventory under that project or organization, and move each one whose
 `settings.identity_binding_id.level` is `project` or `organization` first.
 
+A VCS inventory that keeps inheriting moves with the shared binding: its file syncs run on the pool
+of the binding it resolves, so changing the project's or organization's binding moves them to the new
+binding's pool. Before you change it, check for each such inventory:
+
+* The new binding's pool lets the inventory use it: the pool is organization-scoped, or its
+  `stackweaver_agent_pool_allowed_projects` include the inventory's project. Otherwise Stackweaver
+  refuses the inventory's syncs, saying the binding "places this file sync on agent pool ..., which
+  does not let the inventory's project use it".
+* If the inventory's VCS connection holds a stored credential, the organization allows stored VCS
+  credentials on agent pools (`allow_stored_vcs_credentials_on_agent_pools` on
+  `stackweaver_organization`). Otherwise Stackweaver refuses its syncs on any agent pool.
+
 ## Import
 
 Identity bindings can be imported by ID. For example:

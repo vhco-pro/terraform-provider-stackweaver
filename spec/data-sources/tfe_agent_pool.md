@@ -77,8 +77,9 @@ refused queue-depth read can be a warning.
   reason and that rule. Any other queue-depth failure, a 5xx such as the API's 500 when the queue
   depth cannot be computed (`agent_pools.go:684-691`) or a transport error, also leaves the four
   attributes null and keeps the pool and its settings, with the warning "Agent pool queue depth not
-  read" carrying the reason; a configuration that uses only the pool's id still plans. A failed pool
-  lookup or native settings read still fails it.
+  read" carrying the reason; a configuration that uses only the pool's id still plans. A failed
+  go-tfe pool lookup still fails it; a failed native settings read is the warning above (Native
+  settings).
 
 ## Acceptance criteria (these ARE the test)
 

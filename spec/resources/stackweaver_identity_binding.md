@@ -91,7 +91,14 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   Only a VCS inventory takes a direct `identity-binding-id`: the API refuses it on any other
   inventory with 422 "identity-binding-id is set only on an inventory of type vcs; ..."
   (`handlers/ansible/inventories.go:47-53,595-603` at `70610744d`), so such an inventory is moved at
-  its project or organization.
+  its project or organization. A VCS inventory that keeps inheriting moves with the parent: its file
+  syncs are placed on the pool of the binding it resolves (`fileSyncPlacement`,
+  `core/services/ansible/work_items.go:354-416` at `70610744d`), so a parent change moves them to the
+  new binding's pool, refused with "identity binding ... places this file sync on agent pool ...,
+  which does not let the inventory's project use it" unless that pool is organization-scoped or
+  allows the inventory's project, and refused when the inventory's VCS connection holds a stored
+  credential the organization does not allow on agent pools. The registry page lists both checks
+  before a parent change.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic
