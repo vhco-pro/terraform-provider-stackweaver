@@ -374,13 +374,14 @@ unknown resource types in state, so the release notes say to remove them from st
 - [x] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
       Evidence: Same run: `TestAccStackweaverEffectiveSettingsDataSource_kinds` passed, restoring the organization's run timeout and identity binding afterwards.
-- [ ] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
+- [x] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
       describes, registry docs describe every new and changed attribute, including the agent pool
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
       new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver
       provider plan table matches D6.
       Evidence: R-5 at `c32ad41`: not met. The README names no Stackweaver release carrying #1261 (T15) and the Stackweaver provider plan table does not match D6 yet (T16).
       Evidence: R-6 at `44f3d41`: not met. The Stackweaver plan part now passes; the README still names no Stackweaver release carrying #1261 (T15).
+      Evidence: R-7 at `7c14af9`: met. The README compatibility section names Stackweaver 5.142.1 (API image 0.17.150), the first release carrying #1261, and the spec, registry and Stackweaver plan checks pass.
 
 ## Test Plan
 
@@ -469,6 +470,7 @@ None.
 | 2026-12-09 | R-4 | spec | `8e6bdae` | n/a | n/a | accepted by owner |
 | 2026-12-09 | R-5 | implementation | `c32ad41` | claude-opus-5-5 | procedural | 11 of 12 criteria met; AC-12 not met (README release line and Stackweaver plan table); 1 should-fix, 1 nit |
 | 2026-12-09 | R-6 | implementation | `44f3d41` | claude-opus-5-5 | procedural | re-check of AC-09 and AC-12: 11 of 12 criteria met, R-5 F-01 resolved; AC-12 waits for the README release line; 2 nits |
+| 2026-12-13 | R-7 | implementation | `7c14af9` | gpt-6.2-sol | procedural | all 12 criteria met after merging provider main and adding the README release line; 2 nits |
 
 ### R-1
 
@@ -819,3 +821,67 @@ SEVERITY: nit
 WHERE: Stackweaver docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251-252 (T16); Scope, out of scope (agent pool kind)
 EVIDENCE: At Stackweaver origin/main the stackweaver_agent_pool resource row still lists "read-only `kind`". This feature's Scope says the pool's kind "is not exposed" because these routes always read customer (agent_pools.go:152-154, :324), and the provider adds no kind attribute. AC-12 checks only the hosted settings and the D6 row, so the criterion is unaffected.
 PROPOSAL: Drop "read-only `kind`" from that row in the next docs-only Stackweaver plan edit, or note that the provider does not expose it.
+
+### R-7
+
+CRITERION: AC-01 An identity binding can be created on a pool, changed in place, imported and destroyed; removing the annotations of a binding whose mechanism needs none clears them; changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
+VERDICT: met
+EVIDENCE: `/home/m/code/provider-acc/acc-env-v2.sh go test -mod=readonly ./internal/provider/ -run '^TestAccStackweaver(IdentityBinding|PullSecret|RunImage|AgentPool|Workspace_remoteClearsPool|HostedCapacity|EffectiveSettings)' -count=1 -json` ran on slot 4 with Stackweaver `70610744d`. All 15 selected tests passed with no skips. `TestAccStackweaverIdentityBinding_basic` and `TestAccStackweaverIdentityBinding_clearAnnotations` passed the lifecycle, replacement, plan validation and annotation clearing checks. The slot API logged successful DELETE responses during the lifecycle test.
+
+CRITERION: AC-02 A pull Secret can be created with a registry credential, changed, imported and destroyed, and a `reference` Secret applies without a credential.
+VERDICT: met
+EVIDENCE: In the slot 4 run, `TestAccStackweaverPullSecret_basic` passed credential-backed create, in-place update, import verification and reference create with no credential in state. The API logged HTTP 204 for both deletes.
+
+CRITERION: AC-03 A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces it; an empty `digest` fails at plan.
+VERDICT: met
+EVIDENCE: In the slot 4 run, `TestAccStackweaverRunImage_basic` passed create, empty refresh plan, in-place update, API read-back of the cleared digest, import and kind replacement. The API logged successful deletes. `go test -mod=readonly ./... -count=1 -json` passed, including `TestRunImageResourceSchema`, which exercises the plan validator with an empty digest.
+
+CRITERION: AC-04 An agent pool can set, change and import every native setting, and setting every reset value leaves the pool reading like a new one; a configuration that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose native settings the API refuses leaves an untainted pool and a warning, and the next apply sends only the native PATCH.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPool_nativeSettings` and `TestAccStackweaverAgentPool_createNativeRefused` passed on slot 4. They checked the changed and reset values through API reads, verified import, checked the empty `tfe_agent_pool` plan and confirmed an untainted pool followed by an in-place update. The uncached unit run passed the refused-create warning, single native PATCH, reset value and go-tfe golden request checks.
+
+CRITERION: AC-05 The agent pool data source returns the native settings and the queue depth, and with a key that may read the pool but not its queue depth it still returns the pool, with the queue depth null and a warning.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolDataSource_native` passed on slot 4. `TestAgentPoolDataSourceReadsNativeSettingsAndQueueDepth` checked all native settings and queue fields. `TestAgentPoolDataSourceQueueDepthForbidden` exercised the 403 with an HTTP fixture and verified that the pool remains in state, the queue fields are null and the warning names `runner:register`.
+
+CRITERION: AC-06 Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at plan with the provider's sentence.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolPolicy_relationships` and `TestAccStackweaverWorkspace_remoteClearsPool` passed on slot 4. The slot source contains the `5.142.1` pool policy merge. The tests read back all three cleared sets and the workspace without its pool, and matched the plan refusal sentence. `TestAgentPoolPolicyRelationshipBytes` and `TestWorkspaceRemoteWithPoolFailsAtPlan` also passed.
+
+CRITERION: AC-07 The identity binding data source finds a binding by name; it errors on no match and on a match in two pools, including when the two matches are on different pages, and `agent_pool_id` or `hosted` resolves the ambiguity, including a customer binding named like the hosted one.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverIdentityBindingDataSource_lookup` passed on slot 4. The uncached HTTP fixture tests passed for no match, duplicate names in two pools, duplicates across two pages, and pool or hosted selection when the customer binding shares the hosted binding's name.
+
+CRITERION: AC-08 The pull Secret and run image data sources find an object by id and by name.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic` passed on slot 4. Both compared attributes from the ID and name lookups with the created resource. `TestPullSecretLookup` and `TestRunImageLookup` passed in the uncached unit run.
+
+CRITERION: AC-09 Opening the JIT token ephemeral resource returns a token that registers a launcher once, and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolJITToken_basic` passed on slot 4. During the test, the API logged HTTP 200 for the first registration and HTTP 401 for the second. The check matched the second launcher's refusal and searched the Terraform state for the ephemeral resource and token value.
+
+CRITERION: AC-10 The hosted capacity data source reads the organization's capacity for a member and surfaces the 403 for a non-member.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverHostedCapacityDataSource_basic` passed on slot 4, checking the member's capacity read and the non-member refusal sentence. The slot API logged HTTP 403 for the hosted-capacity request. `TestHostedCapacityDataSourceRefusals` also passed.
+
+CRITERION: AC-11 The effective settings data source returns each setting's value and level for each of the four object kinds.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverEffectiveSettingsDataSource_kinds` passed on slot 4 for workspace, job template, inventory source and inventory. `TestEffectiveSettingsDataSourceKinds` passed for the full set of fields the four handlers return at `70610744d`, including null values and the associated levels.
+
+CRITERION: AC-12 Every spec file Scope names exists or is updated with the surface and wire contract it describes, registry docs describe every new and changed attribute, including the agent pool resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver provider plan table matches D6.
+VERDICT: met
+EVIDENCE: Checked the 15 scoped specs, their index links, and the corresponding registry pages and attributes, including the token page. The three relationship specs describe the typed `data` arrays and `[]` clearing rule. `spec/resources/tfe_workspace.md:126` documents the workspace rules. `README.md:73` names `5.142.1`, whose tag resolves to the pool policy merge `e4bbfbd59`. The Stackweaver provider plan at `93253dc03b0c4ae3b548896b28f4991b392be265`, lines 251 and 253, keeps the hosted settings off the agent pool resource and lists the member read, follow-up resource and administrator route dependency.
+
+FINDING: F-01
+KIND: factual
+SEVERITY: nit
+WHERE: Stackweaver provider plan table, agent pool resource row
+EVIDENCE: The table at `93253dc03b0c4ae3b548896b28f4991b392be265`, line 251, lists a read-only `kind`. The provider's agent pool resource schema has no `kind` attribute.
+PROPOSAL: Remove the `kind` entry from the provider plan row.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: `website/docs/d/agent_pool.html.markdown:26`
+EVIDENCE: The registry page marks `organization` required. `internal/provider/data_source_agent_pool.go:34` makes it optional, and `internal/provider/provider.go:42` uses the provider's organization when the argument is omitted.
+PROPOSAL: Mark `organization` optional and document the provider default.
