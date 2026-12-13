@@ -22,7 +22,7 @@ func TestRetentionForUpdate(t *testing.T) {
 	if got := retentionForUpdate(types.Int64Null(), types.Int64Null()); got != nil {
 		t.Errorf("never set: %d, want nil", *got)
 	}
-	if msg := retentionError(types.Int64Value(-1)); !strings.Contains(msg, "remove the argument to inherit") {
+	if msg := retentionError(types.Int64Value(-1)); !strings.Contains(msg, "set retention_days = 0") || !strings.Contains(msg, "can delete old jobs") {
 		t.Errorf("retention_days = -1: %q, want a refusal", msg)
 	}
 	for _, ok := range []types.Int64{types.Int64Value(0), types.Int64Value(90), types.Int64Null(), types.Int64Unknown()} {

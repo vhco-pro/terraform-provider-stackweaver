@@ -334,7 +334,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Computed:    true,
 			},
 			"retention_days": schema.Int64Attribute{
-				Description: "Per-template job retention override in days. Omit, or remove, to inherit the organization setting; 0 keeps jobs forever. Must not be negative.",
+				Description: "Per-template job retention override in days. 0 keeps jobs forever. Omit, or remove, to inherit the organization setting, which can delete old jobs. Must not be negative; a negative override an earlier provider stored also keeps jobs forever, so set 0 to keep that history.",
 				Optional:    true,
 				Validators:  []validator.Int64{retentionRange{}},
 			},
@@ -674,12 +674,17 @@ func retentionForUpdate(plan, state types.Int64) *int {
 }
 
 // retentionError refuses a known negative retention_days: the API reads a negative value as clearing
-// the override, so it would read back null and fail the apply.
+// the override, so it would read back null and fail the apply. A negative override an earlier provider
+// stored keeps jobs forever (CleanupExpiredJobs deletes only under a positive retention), so the
+// refusal points to 0, which keeps them forever too, and warns that removing the argument inherits
+// (R-17 F-01). A stored negative value reads back as it is, so the plan shows its change to 0.
 func retentionError(v types.Int64) string {
 	if v.IsNull() || v.IsUnknown() || v.ValueInt64() >= 0 {
 		return ""
 	}
-	return "retention_days must not be negative; remove the argument to inherit the organization setting."
+	return "retention_days must not be negative. A negative value, which earlier providers sent, keeps this template's jobs forever; " +
+		"to keep that history, set retention_days = 0, which also keeps jobs forever. Remove the argument only to inherit the " +
+		"organization setting, which can delete old jobs."
 }
 
 // retentionRange applies retentionError at plan; a value only known at apply is refused there.

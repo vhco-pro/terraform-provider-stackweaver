@@ -88,6 +88,11 @@ to 0. If you already set any of them through the Stackweaver UI or API, add the 
 configuration before your first apply with the new provider; the first plan then shows no change for
 them. Read the values from the plan, which shows each one being cleared, or from the UI.
 
+A job template whose `retention_days` an earlier provider set to a negative value keeps its jobs
+forever. The new provider refuses a negative value; to keep that history, set `retention_days = 0`,
+which also keeps jobs forever. Removing the argument instead makes the template inherit the
+organization's retention, which can delete old jobs.
+
 ### Upgrading from 0.5.x and earlier: schedule launch values
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and

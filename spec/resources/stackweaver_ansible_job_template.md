@@ -63,7 +63,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = no timeout |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
 | `job_slice_count` | int | Optional+Computed | no | `1` | no | `job-slice-count`; normalized (>1 slices the launch) |
-| `retention_days` | int | Optional | no | - (inherit org) | no | `retention-days`; null=inherit, 0=keep forever; removing it from configuration sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and the API then reads null; a configured negative value is refused at plan, or at apply before any request when late |
+| `retention_days` | int | Optional | no | - (inherit org) | no | `retention-days`; null=inherit, 0=keep forever; removing it from configuration sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and the API then reads null; a configured negative value is refused at plan, or at apply before any request when late, with the advice to set 0 to keep a negative override's history (a negative stored override keeps jobs forever, as 0 does: `CleanupExpiredJobs` deletes only under a positive retention, `core/repository/ansible_job.go:612-626`); a stored negative value reads back as it is |
 | `schedule_enabled` | bool | Optional | no | `false` | no | `schedule-enabled` |
 | `schedule_cron` | string | Optional | no | `""` | no | `schedule-cron`; cron expression |
 | `allow_callbacks` | bool | Optional+Computed | no | `false` | no | `allow-callbacks`; **update-only input** (not settable on create) |
