@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"sort"
 	"strings"
@@ -209,6 +210,50 @@ type scheduleTargets struct {
 	PlaybookID        types.String
 	WorkflowID        types.String
 	InventoryID       types.String
+}
+
+// field returns the target a Terraform argument names, or nil for another name.
+func (t *scheduleTargets) field(argument string) *types.String {
+	switch argument {
+	case "job_template_id":
+		return &t.JobTemplateID
+	case "inventory_source_id":
+		return &t.InventorySourceID
+	case "playbook_id":
+		return &t.PlaybookID
+	case "workflow_id":
+		return &t.WorkflowID
+	case "inventory_id":
+		return &t.InventoryID
+	}
+	return nil
+}
+
+// scheduleTargetKeys are the API's key for each target argument, in a stable order for messages.
+var scheduleTargetKeys = []struct{ argument, key string }{
+	{"job_template_id", "job-template-id"}, {"inventory_source_id", "inventory-source-id"},
+	{"playbook_id", "playbook-id"}, {"workflow_id", "workflow-id"}, {"inventory_id", "inventory-id"},
+}
+
+// scheduleTargetSyntaxError is a target the API would refuse as malformed.
+type scheduleTargetSyntaxError struct{ argument, msg string }
+
+// scheduleTargetSyntaxErrors refuses each known, non-empty target that uuid.Parse, which the API uses,
+// does not accept, with the API's sentence ("Invalid inventory-id" and the others,
+// backend/internal/api/v2/handlers/ansible/schedules.go at 70610744d) and the argument to fix. A
+// replacement onto a mistyped target then fails at plan and keeps the schedule (R-19 F-03).
+func scheduleTargetSyntaxErrors(t scheduleTargets) []scheduleTargetSyntaxError {
+	var out []scheduleTargetSyntaxError
+	for _, k := range scheduleTargetKeys {
+		v := *t.field(k.argument)
+		if v.IsNull() || v.IsUnknown() || v.ValueString() == "" {
+			continue
+		}
+		if _, err := uuid.Parse(v.ValueString()); err != nil {
+			out = append(out, scheduleTargetSyntaxError{k.argument, "Invalid " + k.key + ": " + k.argument + " must be a UUID, the id of the target."})
+		}
+	}
+	return out
 }
 
 // scheduleInventorySyncTargetError states the API's rule that an inventory_sync schedule takes only
@@ -561,6 +606,9 @@ func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context,
 	if msg := scheduleExactlyOneTargetError(targets); msg != "" {
 		resp.Diagnostics.AddError("Invalid schedule targets", msg)
 	}
+	for _, e := range scheduleTargetSyntaxErrors(targets) {
+		resp.Diagnostics.AddAttributeError(path.Root(e.argument), "Invalid schedule target", e.msg)
+	}
 }
 
 // UpgradeState moves schema version 0 state, with its config string, to the typed launch values.
@@ -619,6 +667,16 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	// here before any request (R-12 F-02).
 	if d := scheduleRefusalsAtApply(plan); d.HasError() {
 		resp.Diagnostics.Append(d...)
+		return
+	}
+	// Targets are ForceNew and an update never sends one, so only a create checks their syntax.
+	for _, e := range scheduleTargetSyntaxErrors(scheduleTargets{
+		JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID,
+		PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID,
+	}) {
+		resp.Diagnostics.AddAttributeError(path.Root(e.argument), "Invalid schedule target", e.msg)
+	}
+	if resp.Diagnostics.HasError() {
 		return
 	}
 

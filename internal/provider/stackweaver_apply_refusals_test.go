@@ -216,7 +216,7 @@ func TestScheduleLaunchValueUnknownAtPlan(t *testing.T) {
 	r := NewAnsibleScheduleResource()
 	api := configuredRefusalResource(t, r)
 	// Resolved to null: no refusal, so the create reaches the API (which this fake answers 500).
-	plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": types.StringNull()})
+	plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *"), "limit": types.StringNull()})
 	resp := &resource.CreateResponse{State: tfsdk.State{Schema: plan.Schema}}
 	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, resp)
 	api.mu.Lock()
@@ -232,7 +232,7 @@ func TestScheduleLaunchValueUnknownAtPlan(t *testing.T) {
 		}
 	}
 	// Resolved to a value: refused before any write.
-	plan, _ = objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("pb-1"), "cron_expression": s("0 4 * * *"), "limit": s("web")})
+	plan, _ = objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("playbook_sync"), "playbook_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *"), "limit": s("web")})
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "config is not accepted for playbook_sync schedules")
 }
 
@@ -346,4 +346,39 @@ func TestScheduleEmptyTargetNotReplaced(t *testing.T) {
 			t.Errorf("%v -> %v: replace %v, want %v", c.state, c.plan, got, c.want)
 		}
 	}
+}
+
+// TestScheduleTargetSyntax pins R-19 F-03: a known, non-empty target that uuid.Parse refuses is
+// refused with the API's sentence for that target ("Invalid inventory-id" and the others) at plan and,
+// for a value only known then, at create before any request; every spelling uuid.Parse accepts
+// passes, and "", null and unknown are left to the other rules.
+func TestScheduleTargetSyntax(t *testing.T) {
+	s := types.StringValue
+	null := types.StringNull()
+	for arg, want := range map[string]string{
+		"job_template_id": "Invalid job-template-id", "inventory_source_id": "Invalid inventory-source-id",
+		"playbook_id": "Invalid playbook-id", "workflow_id": "Invalid workflow-id", "inventory_id": "Invalid inventory-id",
+	} {
+		tg := scheduleTargets{JobTemplateID: null, InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: null}
+		*tg.field(arg) = s("not-a-uuid")
+		got := scheduleTargetSyntaxErrors(tg)
+		if len(got) != 1 || !strings.HasPrefix(got[0].msg, want) || got[0].argument != arg || !strings.Contains(got[0].msg, arg) {
+			t.Errorf("%s malformed: %+v, want one refusal opening %q and naming %s", arg, got, want, arg)
+		}
+	}
+	for _, ok := range []types.String{
+		s("5c1e0a3e-7d42-4b8f-9a10-000000000003"), s("5C1E0A3E-7D42-4B8F-9A10-000000000003"),
+		s("{5c1e0a3e-7d42-4b8f-9a10-000000000003}"), s("urn:uuid:5c1e0a3e-7d42-4b8f-9a10-000000000003"),
+		s("5c1e0a3e7d424b8f9a10000000000003"), s(""), null, types.StringUnknown(),
+	} {
+		tg := scheduleTargets{JobTemplateID: null, InventorySourceID: null, PlaybookID: null, WorkflowID: null, InventoryID: ok}
+		if got := scheduleTargetSyntaxErrors(tg); len(got) != 0 {
+			t.Errorf("inventory_id %v: %+v, want no refusal", ok, got)
+		}
+	}
+
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s("n"), "type": s("inventory_sync"), "inventory_id": s("inv-1"), "cron_expression": s("0 4 * * *")})
+	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "Invalid inventory-id")
 }
