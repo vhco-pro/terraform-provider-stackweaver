@@ -719,7 +719,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `931ed79`, `64f72ba` pin the existing behaviour (no code change); docs `fb4eef7`.
 - [x] T79 `internal/provider/resource_stackweaver_ansible_credential_test.go`, `spec/README.md` - R-18 F-05: the credential index row (D4, AC-04)
       Evidence (pre-acceptance): `TestCredentialIndexRowDescribesState` failed on the old row ("write-only secrets"), then passed after `fb4eef7`.
-- [ ] T80 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T80 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `fb4eef7`: 22 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
