@@ -74,7 +74,8 @@ func TestGroupParentEmptyRefused(t *testing.T) {
 
 // groupDetachRefusalPattern matches the plan-time refusal as Terraform prints it, wrapped or not.
 var groupDetachRefusalPattern = strings.Join(strings.Fields(
-	`Stackweaver cannot detach a group from its parent in place\. Keep parent_id, or set it to another group of the inventory\. `+
+	`Stackweaver cannot detach a group from its parent in place\. Keep parent_id, or set it to another group of the inventory, `+
+		`not the group itself or one of its descendants, which Stackweaver does not refuse yet and which makes a cycle\. `+
 		`To make it a top-level group, remove its resource block and apply`), `\s+`)
 
 // TestGroupDetachRefusalPattern lists the pattern's must-pass and must-fail examples (AC-09).
@@ -82,7 +83,7 @@ func TestGroupDetachRefusalPattern(t *testing.T) {
 	re := regexp.MustCompile(groupDetachRefusalPattern)
 	for _, v := range []string{
 		groupParentDetachMessage,
-		"Error: Cannot remove the parent group\n\n  Stackweaver cannot detach a group from its parent in place. Keep\n  parent_id, or set it to another group of the inventory. To make it a\n  top-level group, remove its resource block and apply, which deletes ...",
+		"Error: Cannot remove the parent group\n\n  Stackweaver cannot detach a group from its parent in place. Keep\n  parent_id, or set it to another group of the inventory, not the group itself\n  or one of its descendants, which Stackweaver does not refuse yet and which\n  makes a cycle. To make it a\n  top-level group, remove its resource block and apply, which deletes ...",
 	} {
 		if !re.MatchString(v) {
 			t.Errorf("pattern does not match %q", v)
