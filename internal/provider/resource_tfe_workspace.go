@@ -15,6 +15,7 @@ import (
 	"log"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -748,6 +749,16 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 	config := meta.(ConfiguredClient)
 	id := d.Id()
 
+	// Stackweaver delta: move the pool and the identity binding together first, so the workspace
+	// never holds a binding its pool does not offer.
+	moved, err := workspacePoolBindingMove(ctx, d, config)
+	if err != nil {
+		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
+		}
+		return err
+	}
+
 	if d.HasChange("name") || d.HasChange("auto_apply") || d.HasChange("auto_apply_run_trigger") || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
 		d.HasChange("vcs_repo") || d.HasChange("file_triggers_enabled") ||
@@ -1048,7 +1059,7 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 
 	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
 	// returned after the workspace is read back so state holds what the server has.
-	if err := workspaceNativeUpdate(ctx, d, config); err != nil {
+	if err := workspaceNativeUpdate(ctx, d, config, moved); err != nil {
 		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
 			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
 		}
@@ -1419,9 +1430,44 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 	return changed, keys
 }
 
-// workspaceNativeUpdate applies the native settings whose configured value changed.
-func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) error {
+// workspacePoolBindingMove sends one native PATCH carrying the execution mode, the agent pool and
+// the identity binding when an update of an agent workspace changes its pool and its binding
+// together, before the go-tfe update. The API checks the binding the workspace resolves against its
+// pool on every save that changes either (checkIdentityBindingOffered), and accepts both in one
+// request; sent apart, the pool change would be refused while the old binding is selected, or the
+// workspace would have to give up its binding first. The go-tfe update then repeats the same pool,
+// which changes nothing, so its bytes stay as they were. It reports whether it sent the binding.
+func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) (bool, error) {
+	if !d.HasChange("agent_pool_id") || d.Get("execution_mode").(string) != "agent" {
+		return false, nil
+	}
+	raw := d.GetRawConfig()
+	pool, ok := levelConfigured(raw, "agent_pool_id")
+	if !ok || pool == "" {
+		return false, nil
+	}
+	binding, ok := levelConfigured(raw, "identity_binding_id")
+	if !ok {
+		return false, nil
+	}
+	if old, _ := d.GetChange("identity_binding_id"); fmt.Sprint(old) == fmt.Sprint(binding) {
+		return false, nil
+	}
+	attrs := map[string]any{"execution-mode": "agent", "agent-pool-id": pool, "identity-binding-id": binding}
+	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", attrs); err != nil {
+		return false, fmt.Errorf("moving workspace %s to agent pool %s with identity binding %q: %w", d.Id(), pool, binding, err)
+	}
+	return true, nil
+}
+
+// workspaceNativeUpdate applies the native settings whose configured value changed, leaving out
+// the identity binding when bindingSent reports that workspacePoolBindingMove already sent it.
+func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, bindingSent bool) error {
 	changed, keys := workspaceNativeChanges(d, false)
+	if bindingSent {
+		delete(changed, "identity-binding-id")
+		keys = slices.DeleteFunc(keys, func(k string) bool { return k == "identity_binding_id" })
+	}
 	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", changed); err != nil {
 		return fmt.Errorf("updating the native settings %s of workspace %s: %w", strings.Join(keys, ", "), d.Id(), err)
 	}

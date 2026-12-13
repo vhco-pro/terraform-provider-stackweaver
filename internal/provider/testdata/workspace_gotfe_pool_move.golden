@@ -1,0 +1,4 @@
+PATCH /api/v2/workspaces/ws-1
+{"data":{"type":"workspaces","relationships":{"tag-bindings":{"data":[]}}}}
+PATCH /api/v2/workspaces/ws-1
+{"data":{"type":"workspaces","attributes":{"agent-pool-id":"apool-b","allow-destroy-plan":true,"auto-apply-run-trigger":false,"auto-destroy-at":null,"file-triggers-enabled":true,"global-remote-state":false,"name":"network","queue-all-runs":true,"setting-overwrites":{"agent-pool":true},"speculative-enabled":true,"structured-run-output-enabled":true,"trigger-prefixes":[],"working-directory":""}}}

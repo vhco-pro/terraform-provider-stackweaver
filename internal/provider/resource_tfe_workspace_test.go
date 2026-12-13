@@ -4652,3 +4652,44 @@ resource "tfe_workspace" "test" {
 // ---------------------------------------------------------------------------
 // End of the Stackweaver delta
 // ---------------------------------------------------------------------------
+
+// TestWorkspacePoolAndBindingMoveTogether pins the one-request move: an update that changes a
+// workspace's agent pool and its identity binding together sends one native PATCH carrying the
+// execution mode, the pool and the binding before the go-tfe update, so the workspace never runs
+// with a binding its pool does not offer and never falls back. The go-tfe update keeps the bytes
+// captured before this change (testdata/workspace_gotfe_pool_move.golden), and no second native
+// PATCH repeats the binding.
+func TestWorkspacePoolAndBindingMoveTogether(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	_, diags = levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var writes []levelRequest
+	for _, q := range reqs {
+		if q.method != http.MethodGet {
+			writes = append(writes, q)
+		}
+	}
+	const move = `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`
+	if len(writes) == 0 || writes[0].goTFE || writes[0].path != "/api/v2/workspaces/ws-1" || writes[0].body != move {
+		t.Fatalf("first write = %+v\nwant the native move PATCH %s", writes, move)
+	}
+	if native := levelWrites(reqs, false); len(native) != 1 {
+		t.Errorf("native writes = %+v, want only the move PATCH", native)
+	}
+	levelCheckGolden(t, "workspace_gotfe_pool_move.golden", levelFormatWrites(levelWrites(reqs, true)))
+}
