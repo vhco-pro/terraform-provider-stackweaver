@@ -666,6 +666,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-11 | spec | `b9ebd6b` | gpt-6.2-sol | procedural | re-review of the R-10 revision: 3 blocking, 3 should-fix; F-01 and F-02 are pre-existing workspace sequencing limits put to the owner for deferral |
 | 2026-12-13 | R-12 | spec | `78592b3` | gpt-6.2-sol | procedural | scoped re-review of the R-11 revision: 5 blocking, 2 should-fix, 1 nit; revising |
 | 2026-12-13 | R-13 | spec | `12e58c6` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 3 should-fix; revising |
+| 2026-12-13 | R-14 | spec | `c961f1e` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 4 blocking, 1 should-fix; revising |
 
 ### R-1
 
@@ -1400,3 +1401,40 @@ SEVERITY: should-fix
 WHERE: Scope, agent pool `kind` and the Stackweaver provider plan table. Acceptance Criteria AC-12. Test Plan AC-12. Task T16.
 EVIDENCE: Scope excludes `kind` from the provider. The Stackweaver plan table at the commit cited by T16, `b7c4fccfc`, advertises a read-only `kind` on `stackweaver_agent_pool` at `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:251-252`. AC-12 checks the hosted fields but allows this conflicting attribute claim to pass.
 PROPOSAL: Include removal of the `kind` claim in T16's table correction and check the published pool attributes against Scope in AC-12.
+
+### R-14
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context Owner summary, move recovery. Design D3. Test Plan AC-13. `spec/resources/tfe_workspace.md:153-165`.
+EVIDENCE: Both move recovery handlers can save planned values after a successful read-back. `workspaceMoveFailed` leaves partial mode off and `workspaceFailedAfterMove` turns it off at `internal/provider/resource_tfe_workspace.go:1477-1502`. SDKv2 2.41.1 `helper/schema/resource_data.go:453-468,613-633` then takes values from the pending diff for fields the read does not set. For example, the read never sets `force_delete`, so a refused move can save a proposed `force_delete = true`. A subsequent destroy can then take the force-delete path at `resource_tfe_workspace.go:1109-1128`, bypassing the provider's managed-resource check. AC-13 tests read-back of fields the read explicitly sets, such as `description`, and miss this case.
+PROPOSAL: Build recovery state from prior state and overlay values confirmed by the API. Test a refused move with a successful read-back and a simultaneous change to `force_delete`, and verify that the saved value still selects safe delete.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context Background, agent pool policy. Design D3. Test Plan AC-06 and AC-12. `spec/resources/tfe_workspace.md:126-132,180-183`.
+EVIDENCE: The API-parity lens applies. Background says the provider rejects a pool whenever `execution_mode` is missing or is anything other than `agent`. `validateAgentExecution` at `internal/provider/resource_tfe_workspace.go:1153-1172` checks that combination only when the mode is explicitly configured. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/terraform/workspaces.go:124-132` uses the stored mode when a PATCH omits it, so a pool-only PATCH can succeed for an existing agent workspace. The AC-06 proof always sets the mode and misses the omitted case.
+PROPOSAL: Describe the provider check for an explicitly configured mode and the API check against the resulting mode. Add a pool-only update case that distinguishes an existing agent workspace from a remote workspace.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, binding and run image replacement. Design D7. Test Plan AC-12. Tasks T21, T27 and T39. `spec/resources/stackweaver_identity_binding.md:53-79`, `spec/resources/stackweaver_run_image.md:50-62`, `website/docs/r/identity_binding.html.markdown:82-99` and `website/docs/r/run_image.html.markdown:55-69`.
+EVIDENCE: The replacement instructions include project and organization selections, then tell the operator to check every consumer with `stackweaver_effective_settings` before deleting the old object. D7 and Stackweaver `70610744d` `backend/internal/api/v2/routes/routes.go:552-555` limit that lookup to workspaces, job templates, inventory sources and inventories. A descendant can show the new ID through a direct override while its project or organization still selects the old ID. Deleting the old object clears that shared selection, changing what future descendants inherit. The AC-12 check can pass with this verification gap.
+PROPOSAL: Verify project and organization selections directly, then use `stackweaver_effective_settings` to verify the objects that inherit them. Add that distinction to both replacement procedures and the AC-12 check.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, pull Secret deletion. Acceptance Criteria AC-02 and AC-12. Test Plan AC-02 and AC-12. Task T43. `spec/resources/stackweaver_pull_secret.md:54-72`.
+EVIDENCE: The R-13 revision corrects the deletion contract at lines 54-59, but the same spec still requires that "`destroy` removes the Secret" at line 72. At Stackweaver `70610744d`, `core/repository/pull_secret.go:55-58` removes the Stackweaver record and leaves the Kubernetes Secret holding the registry credential. The AC-02 proof checks the API record's 404, and AC-12 can pass by finding the corrected sentence while the per-resource criterion still gives the opposite expectation.
+PROPOSAL: Name the Stackweaver record as the object destroyed in AC-02 and the per-resource criterion. Make the AC-12 check reconcile that criterion with the documented operator cleanup.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, queue-depth proof. Design D2. Acceptance Criteria AC-05. Test Plan AC-05. Tasks T10, T11 and T29.
+EVIDENCE: AC-05 promises that a key permitted to read the pool but denied queue depth still gets the pool. The refusal fixture at `internal/provider/data_source_agent_pool_native_test.go:160-163` accepts both pool reads and simulates a refusal because the key owner may not manage agent pools. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/agent_pools.go:299-308,420-445` requires that same permission for both pool reads. The fixture therefore proves warning handling without establishing the credential path named by AC-05.
+PROPOSAL: Run the lookup on the isolated slot with a scoped read key owned by someone who may manage pools, without `runner:register`. Verify that the real pool reads succeed and that the queue-depth refusal yields null outputs and the API's reason.
