@@ -653,3 +653,26 @@ func TestGroupUpdateParentSpelling(t *testing.T) {
 		t.Error("another parent sends nothing, want the new parent")
 	}
 }
+
+// TestGroupUnknownInventoryRefused pins R-26 F-01: an existing group's inventory_id unknown at plan is
+// refused at plan, so the group is never replaced on a value Terraform cannot compare; a known value
+// passes, and a first create (no state) is not judged here.
+func TestGroupUnknownInventoryRefused(t *testing.T) {
+	if msg := groupUnknownInventoryError(types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000001"), types.StringUnknown()); !strings.Contains(msg, "known at plan") {
+		t.Errorf("unknown inventory_id on an existing group: %q, want the refusal", msg)
+	}
+	if msg := groupUnknownInventoryError(types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000001"), types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002")); msg != "" {
+		t.Errorf("a known move: %q, want no refusal", msg)
+	}
+}
+
+// TestScheduleTypeRefusedAtApply pins R-26 F-02: a type that resolves to a value outside the five only
+// at apply is refused in Create before any request.
+func TestScheduleTypeRefusedAtApply(t *testing.T) {
+	s := types.StringValue
+	r := NewAnsibleScheduleResource()
+	api := configuredRefusalResource(t, r)
+	plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("inventory-sync"),
+		"inventory_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *")})
+	assertRefusedBeforeWrite(t, "create with a late type typo", r, api, plan, nil, "value must be one of")
+}

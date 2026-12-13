@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -108,6 +109,10 @@ type scheduleLaunchValues struct {
 	Tags      types.String
 	SkipTags  types.String
 }
+
+// scheduleTypes are the API's five schedule types (CreateScheduleRequest's oneof binding,
+// backend/internal/api/v2/handlers/ansible/schedules.go:86-105 at 70610744d).
+var scheduleTypes = []string{"job_template", "inventory_source", "playbook_sync", "workflow", "inventory_sync"}
 
 // scheduleLaunchKeys are the config keys the API accepts, in a stable order for messages.
 var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
@@ -360,6 +365,11 @@ func scheduleExactlyOneTargetError(t scheduleTargets) string {
 // values outside a job_template schedule and another target on an inventory_sync schedule.
 func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnostics {
 	var diags diag.Diagnostics
+	// A type only known at apply is held to the five values before any request (R-26 F-02).
+	if !plan.Type.IsNull() && !plan.Type.IsUnknown() && !slices.Contains(scheduleTypes, plan.Type.ValueString()) {
+		diags.AddAttributeError(path.Root("type"), "Invalid Attribute Value Match",
+			fmt.Sprintf("Attribute type value must be one of: %q, got: %q", scheduleTypes, plan.Type.ValueString()))
+	}
 	// A name only known at apply is held to the plan-time limit before any request (R-23 F-03).
 	if msg := scheduleNameLength.errorFor(plan.Name); msg != "" {
 		diags.AddAttributeError(path.Root("name"), "Invalid name", msg)
@@ -491,7 +501,7 @@ func scheduleSchema(version int64) schema.Schema {
 				PlanModifiers: forceNewString,
 				// The API's five types (CreateScheduleRequest's oneof binding); a known typo fails
 				// at plan, before a replacement can destroy the schedule (R-21 F-02).
-				Validators: []validator.String{stringvalidator.OneOf("job_template", "inventory_source", "playbook_sync", "workflow", "inventory_sync")},
+				Validators: []validator.String{stringvalidator.OneOf(scheduleTypes...)},
 			},
 			"job_template_id": schema.StringAttribute{
 				Description:   "Target job template (set iff type = job_template). Changing this forces a new schedule.",

@@ -391,7 +391,22 @@ func (groupParentNotEmpty) ValidateString(_ context.Context, req validator.Strin
 	resp.Diagnostics.AddAttributeError(req.Path, "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 }
 
-// ModifyPlan refuses removing an existing parent_id on an in-place update (groupParentRemovalError);
+// groupUnknownInventoryError refuses an existing group's inventory_id that is unknown at plan.
+// Terraform cannot compare it with state, so it would replace the group, and the replacement drops
+// the group's host memberships and child links even when the value resolves to the same inventory;
+// a first create, which has no state, may use an unknown id (R-26 F-01).
+func groupUnknownInventoryError(state, plan types.String) string {
+	if state.IsNull() || !plan.IsUnknown() {
+		return ""
+	}
+	return "inventory_id must be known at plan for an existing group: an unknown value would replace the group, " +
+		"removing its host memberships and its child groups' parent links, even if it resolves to the same inventory. " +
+		"Take the inventory id from a value known at plan (apply its source first, for example with -target); " +
+		"to move the group, give the destination's id as a known value."
+}
+
+// ModifyPlan refuses an existing group's inventory_id that is unknown at plan
+// (groupUnknownInventoryError) and removing an existing parent_id on an in-place update (groupParentRemovalError);
 // a group moving to another inventory is replaced, so it is not refused (R-20 F-02).
 func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -406,7 +421,14 @@ func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req re
 	var stateInventory, planInventory types.String
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("inventory_id"), &stateInventory)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("inventory_id"), &planInventory)...)
-	if resp.Diagnostics.HasError() || groupReplaced(stateInventory, planInventory) {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupUnknownInventoryError(stateInventory, planInventory); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
+		return
+	}
+	if groupReplaced(stateInventory, planInventory) {
 		return
 	}
 	if msg := groupParentRemovalError(state, plan); msg != "" {

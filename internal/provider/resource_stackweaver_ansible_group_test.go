@@ -995,8 +995,7 @@ resource "stackweaver_ansible_group" "g" {
 
 // TestAccStackweaverAnsibleGroup_lateAndMalformedIDs proves R-25 F-01, F-02 and F-03. Malformed
 // inventory_id and parent_id values fail at plan and the group keeps its host membership and child
-// link. An inventory_id unknown at plan replaces the group even when it resolves to the same inventory,
-// so the links go. A name that resolves to "" only during a move is refused before the create, after
+// link. An existing group's inventory_id unknown at plan is refused at plan and the links stay. A name that resolves to "" only during a move is refused before the create, after
 // Terraform's default order destroyed the source.
 func TestAccStackweaverAnsibleGroup_lateAndMalformedIDs(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
@@ -1123,23 +1122,17 @@ resource "terraform_data" "name" {
 				ExpectError: regexp.MustCompile(`Invalid\s+parent\s+group\s+ID`),
 			},
 			{
-				// An inventory_id unknown at plan replaces the group, though it resolves to the same
-				// inventory (R-25 F-01).
-				PreConfig: intact("after the malformed parent_id"),
-				Config:    group("terraform_data.inv.output", `"web"`, "", lateInventory),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate)},
-				},
-			},
-			{
-				PreConfig: gone("after the late same-inventory id"),
-				Config:    group("terraform_data.inv.output", `"web"`, "", lateInventory),
-				Check:     link,
+				// An existing group's inventory_id unknown at plan is refused at plan, though it would
+				// resolve to the same inventory, so the group is never replaced on it (R-26 F-01).
+				PreConfig:   intact("after the malformed parent_id"),
+				Config:      group("terraform_data.inv.output", `"web"`, "", lateInventory),
+				ExpectError: regexp.MustCompile(`inventory_id\s+must\s+be\s+known\s+at\s+plan`),
 			},
 			{
 				// A name resolving to "" during a move is refused before the create, after the
 				// default order destroyed the source (R-25 F-03).
-				Config:      group("stackweaver_ansible_inventory.b.id", "terraform_data.name.output", "", lateInventory+lateName),
+				PreConfig:   intact("after the unknown inventory_id"),
+				Config:      group("stackweaver_ansible_inventory.b.id", "terraform_data.name.output", "", lateName),
 				ExpectError: regexp.MustCompile(`name\s+must\s+not\s+be\s+empty`),
 			},
 			{
