@@ -513,6 +513,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-6 | implementation | `869d969` | gpt-6.2-sol | procedural | all 10 criteria met after merging provider main and adding the README release line; 1 should-fix (numeric extra_vars rewritten as strings on an unrelated update), 1 nit |
 | 2026-12-13 | R-7 | spec | `b662706` | gpt-6.2-sol | procedural | full pass of the revision after R-6: 6 blocking, 3 should-fix; revising as draft |
 | 2026-12-13 | R-8 | spec | `46a3b67` | gpt-6.2-sol | procedural | full pass of the R-7 revision: 10 blocking, 2 should-fix; owner direction requested on scope |
+| 2026-12-13 | R-9 | spec | `42e24d5` | gpt-6.2-sol | procedural | scoped re-review of the R-8 revision: 4 blocking, 4 should-fix, mostly on the new `enabled` argument; revising |
 
 ### R-1
 
@@ -893,3 +894,61 @@ SEVERITY: should-fix
 WHERE: Design Compatibility and rollback, AC-10, Test Plan AC-10 row, Tasks T16 and T17
 EVIDENCE: The pinned `conventions/delivery.md:111-117` requires the feature document to name affected release artifacts and a pre-merge check that rebuilds them through their publication path. This plan checks source, runs acceptance tests with the in-process provider and greps the docs. It gives no release-path check for the signed provider packages that `.github/workflows/release.yml` publishes for Terraform Registry ingestion.
 PROPOSAL: Name the provider packages and Registry documentation, link their release path, and add a pre-merge package build check that exercises the release configuration without publishing.
+
+### R-9
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Scope schedule item, Design D10, AC-11, Test Plan AC-11 row, schedule resource spec and registry page
+EVIDENCE: AC-11 requires a schedule configured with `enabled = false` to be disabled after apply. The new D10 explicitly allows apply to succeed with a warning while the schedule remains enabled and Terraform state reports `enabled = false`. `TestScheduleCreateDisableRefusedWarns` requires that outcome (`internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go:174-186`). Stackweaver inserts the schedule enabled and makes it eligible for cron immediately (`70610744d:core/services/ansible/scheduler.go:1004-1039`, `:298-354`). A failed disable can therefore leave a playbook running on its normal cadence after a successful apply until someone takes corrective action.
+PROPOSAL: Require the API to confirm the schedule is disabled before apply reports success, and test a refused disable through Terraform. If creating it enabled even briefly is unacceptable, raise atomic disabled creation as an owner decision and make the criterion and public docs reflect that decision.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope schedule item, Design D10, Test Plan AC-11 row, schedule resource spec and registry page
+EVIDENCE: The new D10 combines `UseStateForUnknown` with updating state from the API's actual status. When `enabled` is omitted, the modifier puts the prior boolean into the saved plan. If an operator disables the schedule after planning an unrelated edit, the provider sends no status action and returns `enabled = false` from the PATCH response, although the saved plan requires `true` (`internal/provider/resource_stackweaver_ansible_schedule.go:408-414,653-678,713-722`). Terraform can reject the result after the edit has already been saved. The AC-11 checks never change an omitted `enabled` between plan and apply.
+PROPOSAL: Leave unconfigured `enabled` unknown on updates so the provider can record the live value. Add a saved-plan check that changes status through the API before apply and verifies that the unrelated edit succeeds and the external status change survives.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, Owner summary, Design D5, AC-06, Test Plan AC-06 row, README upgrade section, schedule resource spec and registry page
+EVIDENCE: The accepted D-04 entry says the upgrader “refuses a stored `config` with keys other than the four launch values.” AC-06 still promises that state written by 0.4.1 with a `config` string upgrades with the same values. Provider 0.4.1 accepted arbitrary keys in that object (`v0.4.1:internal/provider/stackweaver_json.go:21-32`), and the AC-06 proof explicitly expects rejection for an unknown key. The criterion requires success for a case the proof requires to fail.
+PROPOSAL: Restrict AC-06's successful migration promise to legacy objects with the four supported keys and value types. Retain the rejection check and the agreed follow-up.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D10, Test Plan AC-11 row
+EVIDENCE: The new refusal example uses “the inventory must sync successfully once before it can be synced on a schedule” for an existing schedule whose inventory became ineligible. At `70610744d`, create requires an applied sync, the applied sequence never decreases, and enable checks the same inventory (`core/services/ansible/scheduler.go:887-902,986-996,1108-1118`). Removing the repository or path produces the VCS eligibility sentence, and deleting the inventory produces `inventory not found`. The fake API in `internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go:223-229` supplies the never-synced sentence without establishing a reachable state.
+PROPOSAL: Use a reachable refusal from the pinned API, such as enabling a disabled schedule after its target inventory was deleted. Verify both the diagnostic and the state retained from the successful PATCH.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D10, AC-11, Test Plan AC-11 row, schedule resource spec
+EVIDENCE: The new enablement path sends a PATCH even when `enabled` is the only change (`internal/provider/resource_stackweaver_ansible_schedule.go:638-667`). At `70610744d`, PATCH recalculates and saves the next run from the current time, while the disable action only changes status (`core/services/ansible/scheduler.go:1088-1095,1134-1136`). A pause-only apply can therefore advance a due run before the disable request is attempted. If disable is refused, the schedule stays enabled with its next run already advanced. The test requires the PATCH for a toggle-only update.
+PROPOSAL: Send only the status action for a toggle-only update. Use a separate test for an update that changes both status and a PATCH field, including partial failure after the PATCH succeeds.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D3, AC-03, Test Plan AC-03 row, Task T28
+EVIDENCE: The revised AC-03 proof calls the refusal a plan error. The acceptance step uses `ExpectError` without `PlanOnly`, and its pattern checks only the opening words (`internal/provider/resource_stackweaver_ansible_inventory_test.go:140-143`). The full-sentence unit check calls the helper directly (`:50-58`). Both checks could pass if the refusal moved from planning to apply, or if the provider's actual diagnostic lost the latter part of the API sentence.
+PROPOSAL: Make the acceptance step plan-only and require the complete API sentence followed by the Terraform remedy. Add must-pass and must-fail examples to the Test Plan row.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, Design D4, AC-04, Test Plan AC-04 row, credential resource spec and registry page
+EVIDENCE: D4 calls `password` write-only. The provider declares it as an ordinary Optional, Sensitive attribute (`internal/provider/resource_stackweaver_ansible_credential.go:188-192`), so Terraform stores it in state. The registry page and resource spec call state the only place the value exists after apply (`website/docs/r/ansible_credential.html.markdown:19-24`, `spec/resources/stackweaver_ansible_credential.md:42-46`). The API also persists an encrypted copy (`70610744d:backend/internal/api/v2/handlers/ansible/credentials.go:245-266`, `core/models/ansible_credential.go:53-59`). This distinction matters to operators rotating a registry token or handling backups.
+PROPOSAL: Say that Terraform retains the sensitive value in state and Stackweaver stores it encrypted without returning it through the API. Include that distinction in the AC-04 documentation check.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `status_description`, Owner summary, Tasks T30-T32, Review Log
+EVIDENCE: The revised summary says the follow-ups still await the owner's direction, although `545297d` records that decision. It also says full acceptance follows acceptance, while T32 records a pre-acceptance run without the provider commit. The branch adds the enablement implementation in `18b901c` before adding D10 to the draft in `86dbdfc`. The latest owner acceptance in the Review Log is for R-4, and the pinned feature-document convention requires renewed acceptance before implementation resumes on a revised baseline.
+PROPOSAL: Record the owner's follow-up decision and identify the enablement work and test run as pre-acceptance evidence, with the tested provider commit if it can be established. Distinguish that evidence from verification against the eventual accepted baseline.
