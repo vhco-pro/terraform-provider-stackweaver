@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -854,9 +855,23 @@ resource "stackweaver_ansible_schedule" "s" {
 				ExpectError: regexp.MustCompile(`Exactly\s+one\s+of\s+job_template_id`),
 			},
 			{
+				// A mistyped target is refused at plan with the API's sentence, so the replacement
+				// never starts (R-19 F-03).
+				PreConfig: mustExist("after the two-target refusal"),
+				Config: base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = "not-a-uuid"
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`Invalid\s+inventory-source-id`),
+			},
+			{
 				// The documented procedure: the type comes from terraform_data.type, applied in an
 				// earlier run, so it is known at plan and the replacement is refused there.
-				PreConfig:   mustExist("after the two-target refusal"),
+				PreConfig:   mustExist("after the malformed target refusal"),
 				Config:      invalid("terraform_data.type.output", ""),
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},
@@ -873,7 +888,10 @@ resource "stackweaver_ansible_schedule" "s" {
 				PreConfig: mustExist("after the refused create_before_destroy replacement"),
 				Config:    original,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate)},
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate),
+						testAccExpectDeposedDelete{addr},
+					},
 				},
 				Check: func(s *terraform.State) error {
 					status, err := readable()
@@ -927,4 +945,18 @@ resource "stackweaver_ansible_schedule" "s" {
 			},
 		},
 	})
+}
+
+// testAccExpectDeposedDelete requires the plan to delete a deposed object of addr: the separate,
+// later event the schedule page tells operators to look for after a failed create_before_destroy
+// replacement (R-19 F-04).
+type testAccExpectDeposedDelete struct{ addr string }
+
+func (c testAccExpectDeposedDelete) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address == c.addr && rc.DeposedKey != "" && rc.Change.Actions.Delete() {
+			return
+		}
+	}
+	resp.Error = fmt.Errorf("the plan deletes no deposed object of %s", c.addr)
 }
