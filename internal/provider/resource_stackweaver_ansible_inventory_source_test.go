@@ -206,3 +206,73 @@ resource "terraform_data" "timeout" {
 // syncTimeoutRefusalPattern matches the sync_timeout refusal as Terraform prints it.
 var syncTimeoutRefusalPattern = strings.Join(strings.Fields(
 	`sync-timeout must be zero \(inherit\) or a number of seconds up to 86400 \(24 hours\)\. Set sync_timeout between 0 and 86400\.`), `\s+`)
+
+// TestAccStackweaverAnsibleInventorySource_upgradeKeepsAPISettings proves the README's upgrade
+// guidance (R-13 F-02): a source managed by provider 0.4.1 (the newest release in the Terraform Registry), which has no run image, identity binding
+// or sync timeout arguments, gets them set through the API. After the upgrade, a configuration that
+// leaves them out plans to clear them; adding the values already set makes the plan empty and the
+// API keeps them.
+func TestAccStackweaverAnsibleInventorySource_upgradeKeepsAPISettings(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	images, _, bindings := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_inventory_source.src"
+	v900 := 900
+	var sourceID string
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				Check: func(s *terraform.State) error {
+					sourceID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// Set through the API while the old provider managed the source; the upgraded
+				// provider, with the arguments left out, plans to clear them.
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/inventory-sources/"+sourceID, map[string]any{
+						"data": map[string]any{"type": "inventory-sources", "attributes": map[string]any{
+							"run-image-id": images[0], "identity-binding-id": bindings[0], "sync-timeout": 900,
+						}},
+					}, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("setting the source's settings through the API: status %d, %v", status, err)
+					}
+				},
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+			},
+			{
+				// With the values already set added to the configuration, nothing changes.
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   testAccInventorySourceRunSettingsConfig(org, images[0], bindings[0], &v900),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)},
+				},
+				Check: func(*terraform.State) error {
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+sourceID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						return fmt.Errorf("reading the source: status %d: %w", status, err)
+					}
+					if testAccAttribute(out, "sync-timeout") != float64(900) || testAccAttribute(out, "run-image-id") != images[0] || testAccAttribute(out, "identity-binding-id") != bindings[0] {
+						return fmt.Errorf("API settings = %v, %v, %v; want 900, %s, %s", testAccAttribute(out, "sync-timeout"),
+							testAccAttribute(out, "run-image-id"), testAccAttribute(out, "identity-binding-id"), images[0], bindings[0])
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
