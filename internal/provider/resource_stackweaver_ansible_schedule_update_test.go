@@ -177,3 +177,35 @@ func TestScheduleUpdateClearsObsoleteLaunchValues(t *testing.T) {
 		t.Errorf("state id %v, limit %v; want sch-1 and null", got.ID, got.Limit)
 	}
 }
+
+// TestScheduleEmptyConfigNeedsNoUpdate pins R-20 F-05: a playbook_sync schedule whose 0.4.1 state held
+// an empty config upgrades to four null launch values, which equal a configuration without launch
+// values, so the plan has no launch change; an update of another attribute sends no config.
+func TestScheduleEmptyConfigNeedsNoUpdate(t *testing.T) {
+	old, resp := upgradeScheduleState(t, func() modelStackweaverAnsibleScheduleV0 {
+		v0 := scheduleStateV0(types.StringValue(`{}`))
+		v0.Type, v0.JobTemplateID, v0.PlaybookID = types.StringValue("playbook_sync"), types.StringNull(), types.StringValue("pb-1")
+		return v0
+	}())
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if old.launchValues().any() {
+		t.Fatalf("upgraded launch values %+v, want all null", old.launchValues())
+	}
+	api := &scheduleUpdateAPI{cron: "0 5 * * *"}
+	r := newScheduleUpdateResource(t, api)
+	old.Description = types.StringValue("")
+	plan := old
+	plan.CronExpression = types.StringValue("0 5 * * *")
+	plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
+	if _, uresp := scheduleUpdate(t, r, old, plan); uresp.Diagnostics.HasError() {
+		t.Fatal(uresp.Diagnostics)
+	}
+	if len(api.bodies) != 1 {
+		t.Fatalf("requests = %v, want one PATCH", api.requests)
+	}
+	if _, sent := api.bodies[0]["config"]; sent {
+		t.Errorf("PATCH sent config %v, want none for an already-empty config", api.bodies[0]["config"])
+	}
+}
