@@ -928,6 +928,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-20 | spec | `670880a` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 5 blocking; F-01 needs a Stackweaver change, the rest revising |
 | 2026-12-13 | R-21 | spec | `e5deae1` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-22 | spec | `9d4e60a` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 3 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-23 | spec | `42166b4` | gpt-6.2-sol | procedural | scoped re-review of the R-22 revision: 3 blocking, 1 should-fix; revising |
 
 ### R-1
 
@@ -1910,3 +1911,33 @@ SEVERITY: should-fix
 WHERE: Design D9, Test Plan AC-09 and AC-10, host and group registry pages under Updates and inventory syncs
 EVIDENCE: Both registry pages say the next plan shows a concurrent edit to an unsent field as a difference from the configuration (`website/docs/r/ansible_host.html.markdown:74-78`, `website/docs/r/ansible_group.html.markdown:108-112`). The AC-09 proof specifies a different result for an omitted `hostname`: refresh records the change in `resource_drift` and the plan remains empty. An operator looking for a proposed change could miss the recorded drift.
 PROPOSAL: Say that refresh records the other writer's value as drift. Explain that Terraform may have no change to apply when the field is omitted from the configuration.
+
+### R-23
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: AC-09 promises a successful move when the destination accepts manual groups, the parent is valid or omitted, and the name is unused. A known `name = ""` satisfies those conditions in an empty destination. The provider schema only marks the name Required (`internal/provider/resource_stackweaver_ansible_group.go:118`), while Stackweaver rejects the empty string on create (`70610744d:backend/internal/api/v2/handlers/ansible/groups.go:72-79,152-155`). In Terraform's default order that refusal comes after deletion of the original group and its host memberships and child links. The R-22 revision adds the uniqueness check without covering this case.
+PROPOSAL: Require a non-empty name in the move contract and reject a known empty value at plan. Test a move with `name = ""` and verify the original group and its links survive.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-05, Test Plan AC-05, T102, schedule schema, schedule resource spec and registry page
+EVIDENCE: D7 says the new `LengthBetween(1, 255)` validator matches the API's create binding. The pinned Terraform validator counts UTF-8 bytes (`terraform-plugin-framework-validators v0.19.0`, `stringvalidator/length_between.go:49-55`). Stackweaver's `max=255` binding (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:86-93`) counts Unicode code points (`go-playground/validator v10.30.1`, `baked_in.go:2412-2421,2507-2509`). A name made of 128 copies of `é` passes the API's length check and fails the provider's. The R-22 tests exercise only an empty name and short ASCII names.
+PROPOSAL: Match the API's code-point count. Test that a 255-code-point multibyte name passes and that a 256-code-point name fails.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D7, AC-05, Test Plan AC-05, T102, schedule schema, schedule resource spec and registry page
+EVIDENCE: D7 says no state the provider writes can carry an empty schedule name into a replacement. The new validator skips an unknown name, and `Update` sends a changed name once it resolves without rechecking the length (`internal/provider/resource_stackweaver_ansible_schedule.go:361-379,780-825`). Stackweaver's PATCH stores the empty string (`70610744d:core/services/ansible/scheduler.go:1064-1066`). A name produced during apply can therefore be saved as `""`, and a later replacement using a name that again resolves empty during apply can delete the old schedule before create refuses it. The R-22 acceptance test uses a literal empty name and seeds the stored empty name directly through the API.
+PROPOSAL: Check resolved names before sending a create or update and document the replacement order when a name becomes known only at apply. Add a Terraform test in which a dependency produces an empty name during an in-place apply and verify the stored name remains unchanged.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: The move guidance describes the loss of host memberships and child links for refused moves and same-inventory recreation. A successful move also deletes the source group. Its delete cascades memberships and clears child parent IDs (`70610744d:core/models/fk_delete_rules.go:119,203`), and the destination create carries no memberships or child links (`internal/stackweaver/ansible_group.go:53-62`). The R-22 success test checks the destination group and its new parent but creates no source host membership or child link (`internal/provider/resource_stackweaver_ansible_group_test.go:722-747,807-831`).
+PROPOSAL: State that a successful move also removes the source links, and tell operators how to record and, where needed, recreate them. Add a successful move fixture with a source host membership and child group, and assert what happens to both.
