@@ -1014,7 +1014,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T135 this document - R-27 consistency pass over the owner summary, D5, D7, D9, AC-05, AC-07, AC-09 and AC-10
 - [x] T137 `internal/provider/resource_stackweaver_ansible_schedule.go`, its unit test, the schedule page and spec - R-27 F-01 follow-up: a schedule whose target was deleted may take an unknown new target (D7, AC-07)
       Evidence (pre-acceptance): the first T136 run failed `TestAccStackweaverAnsibleSchedule_inventorySync` with "inventory_id must be known at plan" when recreating the deleted inventory; after `7fef8c6`, `063c7bf` and `cc008c0` it passes on slot 4 with `TestAccStackweaverAnsibleSchedule_unknownOwnTarget`.
-- [ ] T136 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T136 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13. The first run, at `68fae60`, had 33 passed and 1 failed (`TestAccStackweaverAnsibleSchedule_inventorySync`, fixed by T137). The rerun, provider code at `cc008c0` (head `de3b068`): 34 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
