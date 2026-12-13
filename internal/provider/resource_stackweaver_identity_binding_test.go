@@ -190,6 +190,7 @@ func testAccRunnerPreCheck(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("skipping: set TF_ACC to run this acceptance test")
 	}
+	testAccRunnerTests.Store(t.Name(), true)
 	testAccStackweaverPreCheck(t)
 }
 

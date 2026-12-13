@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,9 +58,34 @@ func testAccRequireEnv(t *testing.T, names ...string) []string {
 		}
 	}
 	if len(missing) > 0 {
+		_, runner := testAccRunnerTests.Load(t.Name())
+		if missingFixtureAction(os.Getenv("TF_ACC") != "", runner) == fixtureFail {
+			t.Fatalf("missing fixture: set %s; a runner acceptance run does not skip a test it selected", strings.Join(missing, ", "))
+		}
 		t.Skipf("skipping: set %s to run this acceptance test", strings.Join(missing, ", "))
 	}
 	return values
+}
+
+// fixtureAction is what testAccRequireEnv does about a missing fixture.
+type fixtureAction int
+
+const (
+	fixtureSkip fixtureAction = iota
+	fixtureFail
+)
+
+// testAccRunnerTests holds the names of the runner acceptance tests, registered by
+// testAccRunnerPreCheck.
+var testAccRunnerTests sync.Map
+
+// missingFixtureAction decides about a missing fixture: in an enabled acceptance run, a runner test
+// fails, so a run cannot pass without exercising its criteria (R-17 F-04); every other case skips.
+func missingFixtureAction(acc, runner bool) fixtureAction {
+	if acc && runner {
+		return fixtureFail
+	}
+	return fixtureSkip
 }
 
 // testAccOrganization is the organization the acceptance tests work in.
