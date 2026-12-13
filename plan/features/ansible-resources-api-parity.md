@@ -1043,6 +1043,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-24 | spec | `148723f` | gpt-6.2-sol | procedural | scoped re-review of the R-23 revision: 5 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-25 | spec | `c51aa6d` | gpt-6.2-sol | procedural | scoped re-review of the R-24 revision: 5 blocking; revising |
 | 2026-12-13 | R-26 | spec | `507367a` | gpt-6.2-sol | procedural | scoped re-review of the R-25 revision: 3 blocking, 1 should-fix; revising |
+| 2026-12-13 | R-27 | spec | `5a78af9` | gpt-6.2-sol | procedural | scoped re-review of the R-26 revision: 3 blocking; revising |
 
 ### R-1
 
@@ -2173,3 +2174,26 @@ SEVERITY: blocking
 WHERE: Group resource spec, Wire contract, and Test Plan AC-10
 EVIDENCE: The API-parity lens requires the JSON:API type and attribute keys in the resource contract. The group's create envelope omits both type members, the read contract gives only a route, and the envelope summary says the keys are snake_case (`spec/resources/stackweaver_ansible_group.md:48-70`). The native client sends `ansible-groups` as both the resource type and the parent relationship type, and decodes `created-at` and `updated-at`. The API emits those types and timestamp keys (`internal/stackweaver/ansible_group.go:14-15,73-87,125-132`, `70610744d:backend/internal/api/v2/handlers/ansible/groups.go:283-303`). The AC-10 attribute-name search can pass with the incorrect wire contract.
 PROPOSAL: Record the request and response types, relationship types and exact timestamp keys in the group spec. Include those fields in the AC-10 wire-contract check.
+
+### R-27
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule resource spec Schema and Wire contract, schedule registry page Replacing a schedule
+EVIDENCE: `TestScheduleOnlyMatchingTargetReplaces` explicitly expects replacement when an existing schedule's matching target is unknown at plan (`internal/provider/stackweaver_apply_refusals_test.go:415-439`). The modifier makes that decision before it can compare the UUIDs (`internal/provider/resource_stackweaver_ansible_schedule.go:322-342,465-472`). Changing only where the target ID comes from can therefore replace a paused schedule even when it resolves to the same UUID. Stackweaver creates the replacement enabled and includes it in due runs (`70610744d:core/services/ansible/scheduler.go:1004-1027`, `core/repository/ansible_schedule.go:105-111`).
+PROPOSAL: Require the matching target of an existing schedule to be known at plan, while allowing unknown targets on first create. Add a Terraform case where an unknown target would resolve to the original UUID and verify that the plan preserves the original schedule ID and its disabled status.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9, AC-09 and its Test Plan, group resource spec Schema rows for `inventory_id` and `parent_id`
+EVIDENCE: D9 first says an unknown `inventory_id` replaces the group and skips the detach refusal (`plan/features/ansible-resources-api-parity.md:562-566`). It later says the same input fails the plan for an existing group (`:570-576`), as AC-09 requires. The two schema rows repeat the contradiction (`spec/resources/stackweaver_ansible_group.md:38,42`). `ModifyPlan` refuses the unknown inventory before it checks for a move or a detach (`internal/provider/resource_stackweaver_ansible_group.go:412-437`).
+PROPOSAL: State throughout that a known, different inventory UUID permits a move with no parent. An existing group with an unknown inventory UUID fails at plan, and a first create may resolve it at apply.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: AC-10 and its Test Plan, host resource spec Client approach and Wire contract, group resource spec Client approach and Wire contract
+EVIDENCE: The host spec omits `data.type` from the create example and describes an envelope with snake_case keys and no relationships (`spec/resources/stackweaver_ansible_host.md:26-31,49-55,70-71`). The client sends `ansible-hosts` on create and update, and the API response includes `created-at`, `updated-at`, and the `inventory` and `groups` relationships (`internal/stackweaver/ansible_host.go:78-94,141,196`, `70610744d:backend/internal/api/v2/handlers/ansible/hosts.go:384-407` and `job_types.go:439-455`). The group spec still describes snake_case keys and omits the parent relationship type in its Client approach example even though its Wire contract records both correctly (`spec/resources/stackweaver_ansible_group.md:26-31,48-72`). The AC-10 proof checks the group's wire contract and can pass with both discrepancies.
+PROPOSAL: Describe the request and response envelopes separately for both resources. Check their resource types, relationship types and exact attribute keys in AC-10 against the pinned API and native clients.
