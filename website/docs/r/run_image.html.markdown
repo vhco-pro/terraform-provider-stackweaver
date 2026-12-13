@@ -46,6 +46,21 @@ remove the argument from the configuration. `name`, `image` and `digest` also mu
 with whitespace, because Stackweaver trims them; a whitespace-only `digest` fails at plan and leaves
 the pin as it is.
 
+## Replacing a run image
+
+Deleting a run image clears it from every workspace, project, organization, job template and inventory
+source that selected it, and each of them falls back to the image of the next level up, or to the
+default. Changing `kind` or `organization` deletes the image through its replacement in the same way.
+
+To move selections to a new image without that fallback:
+
+1. Add the new image in its own resource block, with its own name and the same `kind`.
+2. Point each consumer's `run_image_id` at the new image, and apply.
+3. Remove the old image's block, and apply.
+
+An image of another `kind` cannot take over the old image's selections, because a workspace selects a
+`tofu` image and a job template or inventory source an `ansible` one.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:

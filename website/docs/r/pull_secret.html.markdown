@@ -48,10 +48,12 @@ The following arguments are supported:
 * `name` - (Required) Name of the pull Secret in Stackweaver.
 * `secret_name` - (Required) Name of the Kubernetes Secret.
 * `registry` - (Required) The registry host, such as `ghcr.io` or `registry.example:5000`.
-* `registry_credential_id` - (Optional) ID of the registry credential Stackweaver builds the Secret from. Required unless `reference` is `true`. It must not be empty when set; remove the argument to clear it.
+* `registry_credential_id` - (Optional) ID of the registry credential Stackweaver builds the Secret from. Required unless `reference` is `true`, and checked at plan. It must not be empty when set. To remove it, set `reference = true` in the same change.
 * `reference` - (Optional) Whether the Secret is declared outside Stackweaver, which then only refers to it. Defaults to `false`.
 
 `name`, `secret_name` and `registry` must not be empty or start or end with whitespace, because Stackweaver trims them.
+
+A pull Secret declared outside Stackweaver refuses any change to `secret_name`, `registry`, `registry_credential_id` or `reference`; change it where it is declared.
 
 Removing an optional argument from the configuration clears it on the server.
 

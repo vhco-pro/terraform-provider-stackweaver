@@ -55,7 +55,9 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   selected it, and each falls back to the next level (`IdentityBindingRepository.Delete` in
   `core/repository/identity_binding.go`). A change of `agent_pool_id` deletes it through the
   replacement; the registry page gives the order that avoids the fallback: a new binding in its own
-  block, the consumers moved to it, then the old block removed.
+  block, the consumers moved to it, then the old block removed. That order needs the new binding on
+  the consumers' pool: the API refuses a binding of another pool than the consumer runs on, and a
+  pool change that leaves the old binding selected, so a cross-pool move passes through the fallback.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

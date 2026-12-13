@@ -85,6 +85,11 @@ To move consumers to a new binding without that fallback:
 2. Point each consumer's `identity_binding_id` at the new binding, and apply.
 3. Remove the old binding's block, and apply.
 
+This works when the new binding is on the same pool as the consumers. A consumer selects only a
+binding of the pool it runs on, so moving a workspace to a binding on another pool passes through
+the fallback: clear its `identity_binding_id`, change its `agent_pool_id`, then set the new binding,
+each as its own apply.
+
 ## Import
 
 Identity bindings can be imported by ID. For example:

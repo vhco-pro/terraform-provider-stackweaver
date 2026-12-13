@@ -34,7 +34,7 @@ Create, Read, Update, Delete), a framework resource in
 | `name` | string | Required | no | - | no | name in Stackweaver |
 | `secret_name` | string | Required | no | - | no | Kubernetes Secret name |
 | `registry` | string | Required | no | - | no | registry host |
-| `registry_credential_id` | string | Optional | no | - | no | non-empty when set (plan-time); null stays null; removal sends `""` |
+| `registry_credential_id` | string | Optional | no | - | no | non-empty when set (plan-time); required at plan unless `reference = true`, the API's rule ("a pull Secret Stackweaver creates needs registry-credential-id..."), so a removal applies only with `reference = true`; null stays null; removal sends `""`; a Secret declared outside Stackweaver refuses it (409) |
 | `reference` | bool | Optional+Computed | no | `false` | no | removal sends `false` |
 | `declared_externally` | bool | Computed | - | - | no | |
 | `external_manager` | string | Computed | - | - | no | `""` reads as null |

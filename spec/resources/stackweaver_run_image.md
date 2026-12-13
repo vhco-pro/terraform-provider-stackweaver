@@ -47,7 +47,11 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   starts or ends with whitespace fails at plan.
 - **Update:** `PATCH /run-images/:id` with only the changed attributes; a removed Optional attribute
   is sent as `""`.
-- **Delete:** `DELETE /run-images/:id`; a 404 counts as deleted.
+- **Delete:** `DELETE /run-images/:id`; a 404 counts as deleted. The API clears the image from every
+  workspace, project, organization, job template and inventory source that selected it, and each
+  falls back to the next level (`run_images.go:297-323` at `70610744d`). A change of `kind` or
+  `organization` deletes it through the replacement; the registry page gives the order that moves
+  compatible selections first.
 - **JSON:API type:** `run-images`. The API's 422 sentences reach the diagnostic unchanged, such as
   "digest must be sha256:<64 lowercase hex characters>".
 - **Import:** `<organization>/<run image id>`. Any other form fails with "the run image import ID must

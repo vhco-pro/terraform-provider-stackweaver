@@ -40,9 +40,12 @@ following the framework pattern of the existing ephemeral agent token.
   `{"data":{"attributes":{"expires-in":N},"type":"agent-jit-tokens"}}` when `expires_in` is set, and
   no body otherwise. The response document (type `agent-jit-tokens`) carries `token` and
   `expires-at`. Each open mints a new token; nothing is stored in state.
-- **Authorization:** the API allows an organization API key with `runner:register` on the pool's
-  organization, an agent token of the pool, or a user who manages agent pools; its 403 sentence
-  reaches the diagnostic unchanged. A just-in-time token cannot mint another.
+- **Authorization:** every credential needs a user behind it who may manage the organization's
+  agent pools (`CheckOrgManageAgentPools`, `JITToken` in `backend/internal/api/v2/handlers/agent_pools.go`).
+  A scoped organization API key also needs `runner:register` on the pool's organization, and an agent
+  token must belong to the pool. Its 403 sentence reaches the diagnostic unchanged, such as "You do not
+  have permission to manage agent pools" for a member who may not manage them. A just-in-time token
+  cannot mint another.
 
 ## Acceptance criteria (these ARE the test)
 
