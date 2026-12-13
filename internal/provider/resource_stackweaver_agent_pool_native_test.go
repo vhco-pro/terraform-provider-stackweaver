@@ -53,8 +53,10 @@ type agentPoolAPI struct {
 	nativeReadStatus int
 	// stockReadNotFound answers go-tfe's GET of the pool with 404.
 	stockReadNotFound bool
-	queueDepthDetail  string
-	queueDepthDrop    bool
+	// refuseRename answers go-tfe's PATCH of the pool with 409.
+	refuseRename     bool
+	queueDepthDetail string
+	queueDepthDrop   bool
 	// nativePatchStatus answers the native PATCH with this 5xx status without applying it.
 	nativePatchStatus int
 	queueDepthStatus  int
@@ -140,6 +142,10 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
+	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && goTFE && a.refuseRename:
+		write(http.StatusConflict, map[string]any{"errors": []any{map[string]any{
+			"status": "409", "title": "Conflict", "detail": "an agent pool named pool-b already exists",
+		}}})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && goTFE:
 		if v, ok := in.Data.Attributes["name"].(string); ok {
 			a.name = v
@@ -1046,6 +1052,40 @@ func TestAgentPoolUpdateRefusedThenReadFailsKeepsPrior(t *testing.T) {
 	if state == nil || state.Attributes["cpu_limit"] != "500m" {
 		t.Fatalf("saved cpu_limit = %q, want the prior 500m, never the refused 1m", state.Attributes["cpu_limit"])
 	}
+	refreshed, diags := resourceTFEAgentPool().RefreshWithoutUpgrade(context.Background(), state, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed == nil || refreshed.Attributes["cpu_limit"] != "500m" {
+		t.Fatalf("refreshed cpu_limit = %q, want the prior 500m", refreshed.Attributes["cpu_limit"])
+	}
+}
+
+// TestAgentPoolUpdateRenameRefusedKeepsPrior pins R-19 F-03: when go-tfe refuses the rename of a
+// mixed update (409), no native PATCH is sent, the saved state keeps the prior name and native
+// settings, and a refresh that cannot read the settings keeps the prior limit.
+func TestAgentPoolUpdateRenameRefusedKeepsPrior(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), refuseRename: true}
+	api.native["cpu-limit"] = "500m"
+	meta := startAgentPoolAPI(t, api)
+	prior := agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "", "keep_failed_jobs_for": "0", "limits_required": "false", "local_readthrough": "true",
+	})
+	state, diags := agentPoolApply(t, meta, prior, map[string]any{"name": "pool-b", "organization": "acme", "organization_scoped": true, "cpu_limit": "1m"})
+	if !diags.HasError() {
+		t.Fatal("a refused rename returned no error")
+	}
+	for _, w := range writes(api.take()) {
+		if !w.goTFE {
+			t.Errorf("a native write was sent after the refused rename: %+v", w)
+		}
+	}
+	if state == nil || state.Attributes["cpu_limit"] != "500m" || state.Attributes["name"] != "pool-a" {
+		t.Fatalf("saved state = %+v, want the prior name pool-a and cpu_limit 500m", state)
+	}
+	api.mu.Lock()
+	api.failNativeRead = true
+	api.mu.Unlock()
 	refreshed, diags := resourceTFEAgentPool().RefreshWithoutUpgrade(context.Background(), state, meta)
 	if diags.HasError() {
 		t.Fatalf("refresh: %v", diags)

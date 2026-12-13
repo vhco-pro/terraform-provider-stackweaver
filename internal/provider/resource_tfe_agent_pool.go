@@ -241,6 +241,10 @@ func resourceTFEAgentPoolUpdate(d *schema.ResourceData, meta interface{}) error 
 		log.Printf("[DEBUG] Update agent pool: %s", d.Id())
 		_, err := config.Client.AgentPools.Update(ctx, d.Id(), options)
 		if err != nil {
+			// Nothing was applied: go-tfe refused, and the native PATCH is never sent. Partial mode
+			// saves the prior state whole, so no planned value, a native setting included, is
+			// saved as applied (R-19 F-03).
+			d.Partial(true)
 			return fmt.Errorf("Error updating agent pool %s: %w", d.Id(), err)
 		}
 	}
