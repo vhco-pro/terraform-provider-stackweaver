@@ -814,7 +814,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `fbd4357` pins existing behaviour; docs `f190c49`.
 - [x] T92 `README.md`, the job template page and spec, this document - R-20 F-01 and the 0.6.x upgrade wording: the Scope limit with #1330, AC-01 narrowed (D1, AC-01)
       Evidence (pre-acceptance): `f190c49`.
-- [ ] T93 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T93 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `fbd4357` (head `0d750da`): 27 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
