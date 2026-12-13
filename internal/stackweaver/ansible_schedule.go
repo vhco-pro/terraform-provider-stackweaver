@@ -37,8 +37,8 @@ const scheduleResourceType = "schedules"
 //	Update: PATCH  /ansible/schedules/:schedule_id
 //	Delete: DELETE /ansible/schedules/:schedule_id
 //
-// Enable and Disable call POST .../actions/{enable,disable}, which the resource's enabled
-// argument reconciles; run-now is a fire-once action and is not modeled here.
+// The enable/disable/run-now actions (POST .../actions/{enable,disable,run-now})
+// are ephemeral, not CRUD, and are not modeled here.
 type AnsibleSchedulesService struct {
 	client *Client
 }
@@ -303,31 +303,6 @@ func (s *AnsibleSchedulesService) Update(ctx context.Context, id string, options
 		return nil, err
 	}
 
-	return s.decode(body)
-}
-
-// Enable enables the schedule identified by id and returns it. The API refuses, with its sentence,
-// an inventory_sync schedule whose inventory is no longer eligible.
-func (s *AnsibleSchedulesService) Enable(ctx context.Context, id string) (*AnsibleSchedule, error) {
-	return s.action(ctx, id, "enable")
-}
-
-// Disable disables the schedule identified by id and returns it.
-func (s *AnsibleSchedulesService) Disable(ctx context.Context, id string) (*AnsibleSchedule, error) {
-	return s.action(ctx, id, "disable")
-}
-
-// action sends POST /ansible/schedules/:id/actions/<name> without a body and decodes the schedule
-// the API answers with.
-func (s *AnsibleSchedulesService) action(ctx context.Context, id, name string) (*AnsibleSchedule, error) {
-	if id == "" {
-		return nil, fmt.Errorf("stackweaver: %s requires an id", name)
-	}
-	path := fmt.Sprintf("/ansible/schedules/%s/actions/%s", url.PathEscape(id), name)
-	body, err := s.client.do(ctx, http.MethodPost, path, nil)
-	if err != nil {
-		return nil, err
-	}
 	return s.decode(body)
 }
 

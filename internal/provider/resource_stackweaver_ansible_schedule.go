@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -64,7 +63,6 @@ type modelStackweaverAnsibleSchedule struct {
 	Limit             types.String `tfsdk:"limit"`
 	Tags              types.String `tfsdk:"tags"`
 	SkipTags          types.String `tfsdk:"skip_tags"`
-	Enabled           types.Bool   `tfsdk:"enabled"`
 	Status            types.String `tfsdk:"status"`
 	NextRunAt         types.String `tfsdk:"next_run_at"`
 	LastRunAt         types.String `tfsdk:"last_run_at"`
@@ -297,10 +295,9 @@ func scheduleSchema(version int64) schema.Schema {
 				Required:    true,
 			},
 			"description": schema.StringAttribute{
-				Description:   "Human-readable description of the schedule. Left out, the provider does not manage it and keeps the value Stackweaver holds.",
-				Optional:      true,
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Description: "Human-readable description of the schedule. Left out, the provider does not manage it and keeps the value Stackweaver holds.",
+				Optional:    true,
+				Computed:    true,
 			},
 			"type": schema.StringAttribute{
 				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
@@ -348,7 +345,7 @@ func scheduleSchema(version int64) schema.Schema {
 				PlanModifiers: forceNewString,
 			},
 			"status": schema.StringAttribute{
-				Description: "Whether the schedule is enabled or disabled, as Stackweaver reports it. Set enabled to change it.",
+				Description: "Whether the schedule is enabled or disabled, as Stackweaver reports it. Read only: Stackweaver's enable and disable actions change it.",
 				Computed:    true,
 			},
 			"next_run_at": schema.StringAttribute{
@@ -405,14 +402,6 @@ func scheduleSchema(version int64) schema.Schema {
 	sch.Attributes["skip_tags"] = schema.StringAttribute{
 		Description: "Tags the launched job skips, in place of the template's. \"\" skips none. job_template schedules only.",
 		Optional:    true,
-	}
-	sch.Attributes["enabled"] = schema.BoolAttribute{
-		Description: "Whether the schedule runs. Stackweaver creates a schedule enabled; set false to create it disabled or to pause it, true to resume it. " +
-			"The provider calls the schedule's enable or disable action for a change. Left out, the provider does not manage it and reads the schedule's status.",
-		// No UseStateForUnknown: left out, the plan leaves it unknown on an update, so the
-		// provider records the live status even when it changed after the plan (R-9 F-02).
-		Optional: true,
-		Computed: true,
 	}
 	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
 		Description: "The work item recorded for the last run, when one exists: inventory_sync, inventory_source and playbook_sync runs request a work item; job_template runs record a job (last_job_id) and workflow runs neither, so it is empty for them.",
@@ -479,8 +468,7 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 					CronExpression: old.CronExpression, Timezone: old.Timezone,
 					StartDateTime: old.StartDateTime, EndDateTime: old.EndDateTime,
 					ExtraVars: lv.ExtraVars, Limit: lv.Limit, Tags: lv.Tags, SkipTags: lv.SkipTags,
-					Enabled: enabledFromStatus(old.Status.ValueString()),
-					Status:  old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
+					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
 					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
 					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
 					RunCount: old.RunCount,
@@ -563,33 +551,6 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
-	// Stackweaver creates a schedule enabled (its create takes no status), so a configuration that
-	// says false disables it at once. When the disable fails, the provider deletes the schedule it
-	// just created and fails the create, so nothing is left running and no state is saved; when that
-	// delete fails too, the error names the schedule for the operator to remove (R-9 F-01).
-	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
-		disabled, err := svc.Disable(ctx, schedule.ID)
-		if err != nil {
-			// The cleanup runs on its own bounded context, so it still runs when the apply was
-			// cancelled (R-10 F-03).
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleCleanupTimeout)
-			delErr := svc.Delete(cleanupCtx, schedule.ID)
-			cancel()
-			if delErr != nil && !errors.Is(delErr, stackweaver.ErrNotFound) {
-				resp.Diagnostics.AddError("Schedule created enabled; its removal could not be confirmed",
-					fmt.Sprintf("Stackweaver created schedule %[1]s enabled, disabling it failed: %[2]s, and deleting it could not be confirmed: %[3]s. "+
-						"Schedule %[1]s may still exist and run. Check it with GET /api/v2/ansible/schedules/%[1]s or on the organization's Schedules page, "+
-						"then delete it there, or adopt it with terraform import of the schedule id, before applying again.",
-						schedule.ID, err, delErr))
-				return
-			}
-			resp.Diagnostics.AddError("Schedule not created",
-				fmt.Sprintf("Stackweaver created schedule %s enabled, and disabling it failed: %s. The provider deleted it again (confirmed), so nothing runs; apply again once the cause is fixed.", schedule.ID, err))
-			return
-		}
-		schedule = disabled
-	}
-
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
 }
 
@@ -650,9 +611,9 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	svc := stackweaver.NewAnsibleSchedulesService(client)
 	id := state.ID.ValueString()
 
-	// The PATCH is sent only when a PATCH field changes: it recalculates the next run, so an update
-	// that changes only enabled sends only the enable or disable action (R-9 F-05). An unknown planned
-	// value is no change: it is never sent, and the response fills it (R-10 F-01).
+	// An unknown planned value is no change: it is never sent, and the response fills it, so an
+	// unconfigured description, which a plan leaves unknown, is not cleared by an edit of another
+	// attribute (R-10 F-01). With nothing known to send, the update reads the schedule instead.
 	var schedule *stackweaver.AnsibleSchedule
 	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
 		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) {
@@ -668,34 +629,6 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
 			return
 		}
-	}
-
-	// A configured enabled is reconciled with the status Stackweaver holds now: the PATCH's response
-	// when there was one, else the stored state. So a planned change calls its action, and a status
-	// changed outside Terraform after the plan is put back to the planned value (R-10 F-05). A
-	// refusal, such as enabling an inventory_sync schedule whose inventory lost its repository or
-	// path, keeps the API's sentence, and state holds what Stackweaver holds: the PATCH's changes,
-	// if any, and the status it still reports.
-	current := state.Enabled
-	if schedule != nil {
-		current = enabledFromStatus(schedule.Status)
-	}
-	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(current) {
-		action, verb := svc.Disable, "disabling"
-		if plan.Enabled.ValueBool() {
-			action, verb = svc.Enable, "enabling"
-		}
-		switched, err := action(ctx, id)
-		if err != nil {
-			kept := state
-			if schedule != nil {
-				kept = r.stateFromSchedule(schedule, plan, true)
-			}
-			resp.Diagnostics.Append(resp.State.Set(ctx, kept)...)
-			resp.Diagnostics.AddError("Error "+verb+" ansible schedule", err.Error())
-			return
-		}
-		schedule = switched
 	}
 
 	if schedule == nil {
@@ -750,7 +683,6 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		CronExpression: types.StringValue(s.CronExpression),
 		Timezone:       types.StringValue(s.Timezone),
 		Status:         stringOrNull(s.Status),
-		Enabled:        enabledFromStatus(s.Status),
 		NextRunAt:      stringOrNull(s.NextRunAt),
 		LastRunAt:      stringOrNull(s.LastRunAt),
 		LastRunStatus:  stringOrNull(s.LastRunStatus),
@@ -809,21 +741,6 @@ func knownStringPtr(v types.String) *string {
 	}
 	s := v.ValueString()
 	return &s
-}
-
-// scheduleCleanupTimeout bounds the delete that removes a schedule whose disable failed.
-const scheduleCleanupTimeout = 30 * time.Second
-
-// enabledFromStatus maps the API's schedule status to enabled: "enabled" is true, "disabled" false,
-// anything else null.
-func enabledFromStatus(status string) types.Bool {
-	switch status {
-	case "enabled":
-		return types.BoolValue(true)
-	case "disabled":
-		return types.BoolValue(false)
-	}
-	return types.BoolNull()
 }
 
 // stringOrNull returns a null string for "" (computed fields the server omits),

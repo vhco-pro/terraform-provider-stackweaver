@@ -1,0 +1,143 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// scheduleUpdateAPI is a fake schedules API that keeps one job_template schedule, records each
+// request and its body, and answers PATCH and GET with the stored schedule.
+type scheduleUpdateAPI struct {
+	mu          sync.Mutex
+	description string
+	cron        string
+	requests    []string
+	bodies      []map[string]any
+}
+
+func (a *scheduleUpdateAPI) doc() string {
+	return fmt.Sprintf(`{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":%q,
+	  "timezone":"UTC","status":"enabled","description":%q,"config":{}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.cron, a.description)
+}
+
+func (a *scheduleUpdateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var in struct {
+		Data struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &in)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests = append(a.requests, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/api/v2"))
+	a.bodies = append(a.bodies, in.Data.Attributes)
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	switch r.Method {
+	case http.MethodPatch:
+		if d, ok := in.Data.Attributes["description"].(string); ok {
+			a.description = d
+		}
+		if c, ok := in.Data.Attributes["cron-expression"].(string); ok {
+			a.cron = c
+		}
+	case http.MethodGet:
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = io.WriteString(w, a.doc())
+}
+
+// newScheduleUpdateResource returns a schedule resource configured against api.
+func newScheduleUpdateResource(t *testing.T, api *scheduleUpdateAPI) *resourceStackweaverAnsibleSchedule {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &resourceStackweaverAnsibleSchedule{}
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &resource.ConfigureResponse{})
+	return r
+}
+
+// scheduleStoredState is a stored job_template schedule with the given description.
+func scheduleStoredState(description string) modelStackweaverAnsibleSchedule {
+	return modelStackweaverAnsibleSchedule{
+		ID: types.StringValue("sch-1"), Name: types.StringValue("nightly"), Type: types.StringValue("job_template"),
+		JobTemplateID: types.StringValue("jt-1"), InventorySourceID: types.StringNull(), PlaybookID: types.StringNull(),
+		WorkflowID: types.StringNull(), InventoryID: types.StringNull(),
+		CronExpression: types.StringValue("0 4 * * *"), Timezone: types.StringValue("UTC"),
+		Description: types.StringValue(description), StartDateTime: types.StringNull(), EndDateTime: types.StringNull(),
+		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
+		Status: types.StringValue("enabled"), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
+		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
+		LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(), RunCount: types.Int64Value(0),
+	}
+}
+
+// scheduleUpdate runs the resource's Update from state to plan and returns the state it writes.
+func scheduleUpdate(t *testing.T, r *resourceStackweaverAnsibleSchedule, state, plan modelStackweaverAnsibleSchedule) (modelStackweaverAnsibleSchedule, *resource.UpdateResponse) {
+	t.Helper()
+	ctx := context.Background()
+	sch := scheduleSchema(1)
+	p, s := tfsdk.Plan{Schema: sch}, tfsdk.State{Schema: sch}
+	if d := p.Set(ctx, plan); d.HasError() {
+		t.Fatal(d)
+	}
+	if d := s.Set(ctx, state); d.HasError() {
+		t.Fatal(d)
+	}
+	resp := &resource.UpdateResponse{State: s}
+	r.Update(ctx, resource.UpdateRequest{Plan: p, State: s}, resp)
+	var got modelStackweaverAnsibleSchedule
+	if d := resp.State.Get(ctx, &got); d.HasError() {
+		t.Fatal(d)
+	}
+	return got, resp
+}
+
+// TestScheduleUpdateKeepsUnconfiguredDescription pins R-10 F-01 without the enabled argument: a plan
+// leaves an unconfigured description unknown (Optional and Computed, no plan modifier), so an edit
+// of the cron expression must not send it, or the description set in Stackweaver would be cleared.
+func TestScheduleUpdateKeepsUnconfiguredDescription(t *testing.T) {
+	api := &scheduleUpdateAPI{description: "set in the UI", cron: "0 4 * * *"}
+	r := newScheduleUpdateResource(t, api)
+	state := scheduleStoredState("set in the UI")
+	plan := state
+	plan.CronExpression = types.StringValue("0 5 * * *")
+	plan.Description, plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown(), types.StringUnknown()
+
+	got, resp := scheduleUpdate(t, r, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if len(api.requests) != 1 || api.requests[0] != "PATCH /ansible/schedules/sch-1" {
+		t.Fatalf("requests = %v, want one PATCH", api.requests)
+	}
+	if _, sent := api.bodies[0]["description"]; sent {
+		t.Errorf("the PATCH sent description %v, want it left out", api.bodies[0]["description"])
+	}
+	if got.Description.ValueString() != "set in the UI" || got.CronExpression.ValueString() != "0 5 * * *" {
+		t.Errorf("state description %v, cron %v; want the server's description and 0 5 * * *", got.Description, got.CronExpression)
+	}
+}
