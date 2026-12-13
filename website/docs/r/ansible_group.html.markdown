@@ -61,11 +61,13 @@ The following arguments are supported:
 
 * `inventory_id` - (Required) ID of the owning inventory. Changing this forces a
   new group to be created. Stackweaver creates it only in an inventory that accepts
-  manual groups (static or dynamic, not VCS or constructed), and only under a
-  parent of that inventory. The plan checks neither, and in Terraform's default
-  order a refused move has already deleted the old group, with its host
-  memberships and its children's parent links. Before you move a group, check the
-  destination inventory's `type` and that any `parent_id` is one of its groups.
+  manual groups (static or dynamic, not VCS or constructed), only under a parent
+  of that inventory, and only when no group of that inventory has the same name.
+  The plan checks none of these, and in Terraform's default order a refused move
+  has already deleted the old group, with its host memberships and its children's
+  parent links. Before you move a group, check the destination inventory's `type`,
+  that any `parent_id` is one of its groups, and that its group names do not
+  include this group's `name`.
 * `name` - (Required) Name of the group, unique within the inventory.
 * `description` - (Optional) Human-readable description of the group.
 * `variables` - (Optional) Map of group-specific variables. May carry secret
@@ -108,8 +110,10 @@ In addition to all arguments above, the following attributes are exported:
 ## Updates and inventory syncs
 
 An update sends only the attributes whose value changed in the plan. A value another writer, such as an
-inventory sync, stored in an attribute you did not change is left as it is, and the next plan shows it
-as a difference from your configuration.
+inventory sync, stored in an attribute you did not change is left as it is. The next refresh records
+that value as drift ("Objects have changed outside of Terraform"). When the attribute is set in your
+configuration, the plan shows an update back to your value; when it is left out, Terraform has nothing
+to change and the plan can be empty, so look for the drift note rather than a proposed change.
 
 A group write can meet a running sync of its inventory. The API then answers with a conflict marked
 `inventory-busy` ("this inventory is busy with a sync or another change; nothing was saved, try
