@@ -1036,6 +1036,13 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-07: Telling a job template's legacy `retention_days = -1` (stored by provider 0.4.1, which keeps jobs forever) apart from a configured `-1` that now means inherit; tracked in [vhco-pro/terraform-provider-stackweaver#61](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/61). From: R-18 F-01, stated limit. Verdict: pending.
 - D-08: The credential registry page still calls `ssh_private_key`, `vault_password`, `become_password` and the cloud secrets write-only, although Terraform keeps them in state; pre-existing wording outside this feature's changes; tracked in [vhco-pro/terraform-provider-stackweaver#62](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/62). From: R-18 F-05, deferred at acceptance. Verdict: pending.
 - D-09: Job template and inventory updates resend every Optional and Computed attribute from the plan (description, limit, tags, verbosity, forks and others), as provider 0.4.1 did, so a value another writer sets between plan and apply is overwritten by an unrelated edit; pre-existing behaviour outside the attributes this feature adds; tracked in [vhco-pro/terraform-provider-stackweaver#63](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/63). From: R-19 F-01, deferred at acceptance. Verdict: pending.
+- D-10: An existing `stackweaver_ansible_host` whose `inventory_id` is unknown at plan, or changes only in spelling, is replaced (losing its group memberships) even when the id resolves to the same inventory; pre-existing behaviour outside the attributes this feature adds, the same rule R-25 to R-27 applied to groups and schedules. From: R-27 F-01, deferred at acceptance. Verdict: pending.
+
+The owner bounded this feature's spec reviews on 2026-12-13, in their words: "bound G1 as suggested"
+(relayed by the orchestrating session). After the R-27 fixes, one more scoped spec review runs. Its
+blocking findings that are replacement-order or late-value edge cases on resources the provider already
+shipped are deferred at acceptance, each with a follow-up issue marked next up; a regression this
+feature introduces or a data-loss path stays blocking and is fixed first.
 
 ## Review Log
 
