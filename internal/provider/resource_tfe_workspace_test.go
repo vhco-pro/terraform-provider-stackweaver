@@ -4944,3 +4944,65 @@ func TestWorkspaceMoveLostResponseThenReadBackFailure(t *testing.T) {
 		t.Errorf("the retry sent native writes %+v, want none", native)
 	}
 }
+
+// TestWorkspaceMoveRecoveryKeepsUnconfirmedValues pins R-14 F-01: a recovery after a failed move or
+// a failure after it saves the prior state with only the values the read-back confirms. A planned
+// value the read does not set, such as force_delete changing from false to true in the same plan,
+// stays at its prior value, so a later destroy takes the safe path and sends no force delete.
+func TestWorkspaceMoveRecoveryKeepsUnconfirmedValues(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		breakI func(*levelAPI)
+	}{
+		{"refused move", func(a *levelAPI) {
+			a.refuseStatus, a.refuseDetail = http.StatusUnprocessableEntity, "identity binding not offered by the pool"
+		}},
+		{"update refused after the move", func(a *levelAPI) {
+			a.failWorkspaceUpdate = "Workspace is not allowed to use this agent pool"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := &levelAPI{}
+			meta := startLevelAPI(t, api)
+			r := resourceTFEWorkspace()
+			state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+				"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a", "force_delete": false,
+			}))
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+			api.mu.Lock()
+			c.breakI(api)
+			api.mu.Unlock()
+			failed, diags := levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+				"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "force_delete": true,
+			}))
+			if !diags.HasError() {
+				t.Fatal("the failed update returned no error")
+			}
+			if failed == nil || failed.Attributes["force_delete"] != "false" {
+				t.Fatalf("saved force_delete = %q, want the prior false: the read never confirms it", failed.Attributes["force_delete"])
+			}
+
+			// A destroy from that state takes the safe path: no force DELETE is sent.
+			// The caller may force delete, so only force_delete decides between the paths.
+			api.mu.Lock()
+			api.refuseStatus, api.failWorkspaceUpdate = 0, ""
+			api.workspaceTFE["permissions"] = map[string]any{"can-force-delete": true}
+			api.mu.Unlock()
+			api.take()
+			_ = resourceTFEWorkspaceDelete(r.Data(failed), meta)
+			safe := false
+			for _, q := range api.take() {
+				if q.method == http.MethodDelete && q.path == "/api/v2/workspaces/ws-1" {
+					t.Fatalf("the destroy force-deleted the workspace")
+				}
+				safe = safe || (q.method == http.MethodPost && q.path == "/api/v2/workspaces/ws-1/actions/safe-delete")
+			}
+			if !safe {
+				t.Error("the destroy did not take the safe-delete path")
+			}
+		})
+	}
+}

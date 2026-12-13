@@ -1475,6 +1475,11 @@ func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, confi
 // holds what Stackweaver has; when that read fails too, partial mode keeps the prior state, with no
 // planned value that was not applied, and the error asks for a refresh before a retry.
 func workspaceMoveFailed(d *schema.ResourceData, meta interface{}, err error) error {
+	d.Partial(false)
+	if resetErr := workspaceResetToPrior(d); resetErr != nil {
+		d.Partial(true)
+		return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
+	}
 	if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
 		d.Partial(true)
 		return fmt.Errorf("%w. The move may have been applied, and reading the workspace back failed (%w), so the state may not match Stackweaver: "+
@@ -1494,12 +1499,31 @@ func workspaceFailedAfterMove(d *schema.ResourceData, meta interface{}, err erro
 	pool, binding := workspaceMoveTarget(d)
 	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to agent pool %s with identity binding %q", d.Id(), pool, binding)
 	d.Partial(false)
+	if resetErr := workspaceResetToPrior(d); resetErr != nil {
+		d.Partial(true)
+		return fmt.Errorf("%w. %s; restoring the prior state failed (%w), so refresh it (terraform apply -refresh-only) before retrying", err, moved, resetErr)
+	}
 	if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
 		d.Partial(true)
 		return fmt.Errorf("%w. %s, and reading the workspace back failed (%w), so the state may not match Stackweaver: "+
 			"refresh it (terraform apply -refresh-only) before retrying", err, moved, readErr)
 	}
 	return fmt.Errorf("%w. %s; the state holds what Stackweaver has, and a retry applies the remaining changes", err, moved)
+}
+
+// workspaceResetToPrior sets every attribute to its prior state value. A recovery read-back then
+// overlays only the values Stackweaver confirms, and SDKv2, which otherwise takes a value the read
+// does not set from the planned diff (ResourceData.State), saves no planned value that was not
+// applied: a planned force_delete = true, which the read never sets, stays at its prior value, so a
+// later destroy still takes the safe path.
+func workspaceResetToPrior(d *schema.ResourceData) error {
+	for k := range resourceTFEWorkspace().Schema {
+		old, _ := d.GetChange(k)
+		if err := d.Set(k, old); err != nil {
+			return fmt.Errorf("restoring %s: %w", k, err)
+		}
+	}
+	return nil
 }
 
 // workspaceMoveTarget returns the configured pool and binding workspacePoolBindingMove sent.
