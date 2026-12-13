@@ -76,7 +76,7 @@ func testAccJobTemplateRunSettingsConfig(org, connection, repository, pool, imag
 	if binding != "" {
 		settings += fmt.Sprintf("  identity_binding_id = %q\n", binding)
 	}
-	return fmt.Sprintf(`
+	return testAccRunNames(fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
 }
@@ -108,7 +108,7 @@ resource "stackweaver_ansible_job_template" "jt" {
   agent_pool_id = %[4]q
   name          = "tf-acc-jt-run-settings"
 %[5]s}
-`, org, connection, repository, pool, settings)
+`, org, connection, repository, pool, settings))
 }
 
 // TestAccStackweaverAnsibleJobTemplate_runSettings proves AC-01 for job templates: set, change and

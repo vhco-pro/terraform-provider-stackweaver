@@ -64,7 +64,7 @@ func testAccInventorySourceRunSettingsConfig(org, image, binding string, syncTim
 	if syncTimeout != nil {
 		settings += fmt.Sprintf("  sync_timeout        = %d\n", *syncTimeout)
 	}
-	return fmt.Sprintf(`
+	return testAccRunNames(fmt.Sprintf(`
 resource "stackweaver_ansible_inventory" "inv" {
   organization = %[1]q
   name         = "tf-acc-src-run-settings"
@@ -75,7 +75,7 @@ resource "stackweaver_ansible_inventory_source" "src" {
   name         = "tf-acc-src-run-settings"
   source_type  = "aws"
 %[2]s}
-`, org, settings)
+`, org, settings))
 }
 
 // TestAccStackweaverAnsibleInventorySource_runSettings proves AC-01 for inventory sources.

@@ -234,7 +234,7 @@ func TestScheduleInventoryIDIsForceNewTarget(t *testing.T) {
 }
 
 func testAccScheduleInventorySyncConfig(org, connection, repository, inventory string) string {
-	return fmt.Sprintf(`
+	return testAccRunNames(fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
 }
@@ -270,7 +270,7 @@ resource "stackweaver_ansible_schedule" "s" {
   inventory_id    = stackweaver_ansible_inventory.%[4]s.id
   cron_expression = "0 4 * * *"
 }
-`, org, connection, repository, inventory)
+`, org, connection, repository, inventory))
 }
 
 // testAccWaitInventorySynced waits, bounded, until the inventory's file sync has applied once.
@@ -378,6 +378,46 @@ resource "stackweaver_ansible_schedule" "s" {
 `, org),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`an\s+inventory_sync\s+schedule\s+takes\s+only\s+inventory_id`),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues proves R-6 F-01 under AC-05: a number
+// the API holds in extra_vars, written by provider 0.4.1, stays a number when an update changes only
+// another attribute.
+func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-keep")
+	addr := "stackweaver_ansible_schedule.s"
+	number := map[string]any{"extra_vars": map[string]any{"retries": float64(3)}}
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
+					`  config = jsonencode({ extra_vars = { retries = 3 } })
+`),
+				Check: testAccCheckScheduleConfig(addr, number),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars  = { retries = "3" }
+  description = "changed"
+`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: testAccCheckScheduleConfig(addr, number),
 			},
 		},
 	})

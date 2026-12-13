@@ -139,7 +139,7 @@ func (c testAccHostDriftIn) CheckPlan(_ context.Context, req plancheck.CheckPlan
 }
 
 func testAccHostConfig(org, description string) string {
-	return fmt.Sprintf(`
+	return testAccRunNames(fmt.Sprintf(`
 resource "stackweaver_ansible_inventory" "inv" {
   organization = %[1]q
   name         = "tf-acc-host-changed-only"
@@ -150,7 +150,7 @@ resource "stackweaver_ansible_host" "h" {
   name         = "web1"
   description  = %[2]q
 }
-`, org, description)
+`, org, description))
 }
 
 // TestAccStackweaverAnsibleHost_changedOnly proves AC-09 against a live API: another writer
