@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/ansible-runner-settings; acceptance passed on a slot 2026-12-09, docs task T16 open; lands with Stackweaver #1112 and #1165."
+status_description: "All tasks done on feat/ansible-runner-settings; provider main merged, the README names Stackweaver 5.143.0 (#1112, #1165), and completion acceptance passed 2026-12-13; a fresh implementation review remains."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and inventory writes that race a sync succeed without user action."
