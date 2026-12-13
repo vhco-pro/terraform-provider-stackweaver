@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -188,7 +189,9 @@ resource "stackweaver_run_image" "test" {
 `, org, runName, kind, image, d)
 	}
 
+	var ids testAccIDs
 	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/run-images/"),
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
@@ -197,7 +200,7 @@ resource "stackweaver_run_image" "test" {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckResourceAttr(name, "organization", org),
 					tfresource.TestCheckResourceAttr(name, "kind", "ansible"),
 					tfresource.TestCheckResourceAttr(name, "digest", digestA),
@@ -209,14 +212,27 @@ resource "stackweaver_run_image" "test" {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
 				},
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckResourceAttr(name, "image", "ghcr.io/example/ansible-runner:2"),
 					tfresource.TestCheckResourceAttr(name, "digest", digestB),
 				),
 			},
 			{
+				// A whitespace-only digest fails at plan, before any request, so the pin the API
+				// holds stays (R-8 F-01).
+				Config:      config("ansible", "ghcr.io/example/ansible-runner:2", "   "),
+				ExpectError: regexp.MustCompile(`must\s+not\s+be\s+empty\s+or\s+start\s+or\s+end\s+with\s+whitespace`),
+			},
+			{
+				PreConfig: func() {
+					id := ids.ids[len(ids.ids)-1]
+					doc := testAccAPI(t, http.MethodGet, "/run-images/"+id, nil)
+					if d, _ := testAccAttribute(doc, "digest").(string); d != digestB {
+						t.Errorf("after the refused whitespace digest the API holds digest %q, want %q", d, digestB)
+					}
+				},
 				Config: config("ansible", "ghcr.io/example/ansible-runner:2", ""),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name),
 					tfresource.TestCheckNoResourceAttr(name, "digest"),
 					func(s *terraform.State) error {
 						id, err := testAccStateID(s, name)
@@ -245,7 +261,7 @@ resource "stackweaver_run_image" "test" {
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionReplace)},
 				},
-				Check: tfresource.TestCheckResourceAttr(name, "kind", "tofu"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record(name), tfresource.TestCheckResourceAttr(name, "kind", "tofu")),
 			},
 		},
 	})

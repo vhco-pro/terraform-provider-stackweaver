@@ -153,6 +153,7 @@ func (r *resourceStackweaverRunImage) Schema(_ context.Context, _ resource.Schem
 			"name": schema.StringAttribute{
 				Description: "The run image's name.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"kind": schema.StringAttribute{
 				Description:   "The engine the image runs: tofu or ansible. Changing it replaces the run image.",
@@ -163,11 +164,12 @@ func (r *resourceStackweaverRunImage) Schema(_ context.Context, _ resource.Schem
 			"image": schema.StringAttribute{
 				Description: "The image reference with an optional tag; pin it with digest.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"digest": schema.StringAttribute{
 				Description: "The image digest, sha256:<64 lowercase hex characters>. Remove the argument to clear it.",
 				Optional:    true,
-				Validators:  nonEmpty,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"registry_credential_id": schema.StringAttribute{
 				Description: "The registry credential the image is pulled with. Remove the argument to clear it.",

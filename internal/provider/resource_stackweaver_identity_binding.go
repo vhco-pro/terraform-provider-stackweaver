@@ -156,6 +156,7 @@ func (r *resourceStackweaverIdentityBinding) Schema(_ context.Context, _ resourc
 			"name": schema.StringAttribute{
 				Description: "The binding's name, unique within the pool.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"mechanism": schema.StringAttribute{
 				Description: "The workload identity mechanism: aws-irsa, aws-pod-identity, azure-workload-identity or gcp-workload-identity.",
@@ -165,6 +166,7 @@ func (r *resourceStackweaverIdentityBinding) Schema(_ context.Context, _ resourc
 			"service_account": schema.StringAttribute{
 				Description: "The Kubernetes ServiceAccount the job pod runs as.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"annotations": schema.MapAttribute{
 				Description: "Annotations on the ServiceAccount, such as the Azure client id or the AWS role ARN. Remove the argument to clear them.",

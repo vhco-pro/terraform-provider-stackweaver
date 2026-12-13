@@ -130,14 +130,17 @@ func (r *resourceStackweaverPullSecret) Schema(_ context.Context, _ resource.Sch
 			"name": schema.StringAttribute{
 				Description: "The pull Secret's name in Stackweaver.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"secret_name": schema.StringAttribute{
 				Description: "The Kubernetes Secret's name.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"registry": schema.StringAttribute{
 				Description: "The registry host, such as ghcr.io or registry.example:5000.",
 				Required:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"registry_credential_id": schema.StringAttribute{
 				Description: "The registry credential Stackweaver builds the Secret from; required unless reference is true. Remove the argument to clear it.",
