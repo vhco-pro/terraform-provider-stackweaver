@@ -1683,7 +1683,7 @@ resource "stackweaver_ansible_schedule" "s" {
 		CheckDestroy: func(*terraform.State) error {
 			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
 			if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
-				return fmt.Errorf("after the refused import the schedule answers %d, %v with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
+				return fmt.Errorf("after the refused import the schedule answers %d, %w with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
 			}
 			return nil
 		},

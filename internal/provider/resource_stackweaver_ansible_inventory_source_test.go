@@ -110,6 +110,19 @@ func TestAccStackweaverAnsibleInventorySource_runSettings(t *testing.T) {
 				},
 			},
 			{
+				// Uppercase spellings of the same run image and binding UUIDs apply, state keeps them,
+				// and the refresh after plans no change (R-29 F-06).
+				Config: testAccInventorySourceRunSettingsConfig(org, strings.ToUpper(images[1]), strings.ToUpper(bindings[1]), nil),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("run_image_id"), knownvalue.StringExact(strings.ToUpper(images[1]))),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(strings.ToUpper(bindings[1]))),
+				},
+			},
+			{
+				Config:   testAccInventorySourceRunSettingsConfig(org, strings.ToUpper(images[1]), strings.ToUpper(bindings[1]), nil),
+				PlanOnly: true,
+			},
+			{
 				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
 				Check:  testAccCheckLevelRefsCleared(addr, "/ansible/inventory-sources/%s"),
 			},
