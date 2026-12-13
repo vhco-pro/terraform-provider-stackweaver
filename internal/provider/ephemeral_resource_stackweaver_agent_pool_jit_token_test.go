@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -394,4 +395,38 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// TestAccStackweaverAgentPoolJITToken_refused proves the permission rule (R-9 F-05): a credential
+// whose user may not manage the organization's agent pools cannot mint a token, and the API's
+// sentence reaches the diagnostic unchanged.
+func TestAccStackweaverAgentPoolJITToken_refused(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	member := testAccRequireEnv(t, "STACKWEAVER_ACC_MEMBER_TOKEN")[0]
+	pool := testAccAgentPoolFixture(t)
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  token = %q
+}
+
+ephemeral "stackweaver_agent_pool_jit_token" "test" {
+  agent_pool_id = %q
+}
+
+resource "terraform_data" "use" {
+  provisioner "local-exec" {
+    command     = "true"
+    environment = { TOKEN = ephemeral.stackweaver_agent_pool_jit_token.test.token }
+  }
+}
+`, member, pool),
+				ExpectError: regexp.MustCompile(`You\s+do\s+not\s+have\s+permission\s+to\s+manage\s+agent\s+pools`),
+			},
+		},
+	})
 }
