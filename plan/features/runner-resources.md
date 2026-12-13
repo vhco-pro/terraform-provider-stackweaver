@@ -692,6 +692,8 @@ recorded.
       Evidence: before `35be121` the test failed (the error offered hosted again); `63e634b` words it as a replacement, since the schema makes the two conflict; the lookup tests pass.
 - [x] T56 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/run_image.html.markdown`, `website/docs/r/agent_pool.html.markdown`, `website/docs/d/agent_pool.html.markdown`, `website/docs/d/identity_binding.html.markdown`, their `spec/` files and `spec/resources/tfe_workspace.md` - R-15 F-01 to F-05 in the docs (AC-12)
       Evidence: `b8ee7d6`.
+- [x] T57 full acceptance run after the R-15 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `4bea39f` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 43 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables); the inherited agent move test is the new one. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
