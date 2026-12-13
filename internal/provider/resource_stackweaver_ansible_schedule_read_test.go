@@ -15,21 +15,28 @@ import (
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
-// TestScheduleRefreshMapsLastRunError pins R-7 F-07 at the provider: a refresh of a schedule whose
-// last run requested no work stores the API's last-run-error, and its last-work-item, in state.
+// TestScheduleRefreshMapsLastRunError pins D6 with API-shaped documents (R-12 F-05): an
+// occurrence that requested a sync has a last-work-item and no last-run-error; one that requested no
+// work has the API's reason and no last-work-item, and the refresh clears a work item stored before.
 func TestScheduleRefreshMapsLastRunError(t *testing.T) {
-	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	const ran = `{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"sync","schedule-type":"inventory_sync","inventory-id":"inv-1","cron-expression":"0 4 * * *",
-	  "timezone":"UTC","status":"enabled","config":{},"last-run-status":"failed",
-	  "last-run-error":"the inventory must sync successfully once before it can be synced on a schedule"},
+	  "timezone":"UTC","status":"enabled","config":{},"last-run-status":"pending"},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
 	  "last-work-item":{"data":{"id":"wi-1","type":"work-items"}}}}}`
-	got := refreshScheduleFromDoc(t, doc)
-	if got.LastRunError.ValueString() != "the inventory must sync successfully once before it can be synced on a schedule" {
-		t.Errorf("last_run_error = %q", got.LastRunError.ValueString())
+	got := refreshScheduleFromDoc(t, ran)
+	if got.LastWorkItemID.ValueString() != "wi-1" || !got.LastRunError.IsNull() {
+		t.Errorf("a run that requested a sync: last_work_item_id %v, last_run_error %v; want wi-1 and null", got.LastWorkItemID, got.LastRunError)
 	}
-	if got.LastWorkItemID.ValueString() != "wi-1" {
-		t.Errorf("last_work_item_id = %q, want wi-1", got.LastWorkItemID.ValueString())
+
+	const noWork = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"sync","schedule-type":"inventory_sync","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{},"last-run-status":"failed",
+	  "last-run-error":"the inventory was deleted"},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	got = refreshScheduleFromDoc(t, noWork)
+	if got.LastRunError.ValueString() != "the inventory was deleted" || !got.LastWorkItemID.IsNull() {
+		t.Errorf("a run that requested no work: last_run_error %v, last_work_item_id %v; want the API's reason and null (the prior wi-1 cleared)", got.LastRunError, got.LastWorkItemID)
 	}
 }
 
@@ -63,7 +70,7 @@ func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSch
 		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
 		Status: types.StringNull(), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
 		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
-		LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(), RunCount: types.Int64Null(),
+		LastWorkItemID: types.StringValue("wi-1"), LastRunError: types.StringNull(), RunCount: types.Int64Null(),
 	}
 	state := tfsdk.State{Schema: sch}
 	if d := state.Set(context.Background(), prior); d.HasError() {

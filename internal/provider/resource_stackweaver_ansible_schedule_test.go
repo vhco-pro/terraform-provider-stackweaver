@@ -289,6 +289,16 @@ resource "stackweaver_ansible_inventory" "b" {
   inventory_path    = "ansible-examples/inventory/test.ini"
 }
 
+# A VCS inventory with a repository and path but no VCS connection is not eligible (R-12 F-03).
+resource "stackweaver_ansible_inventory" "noconn" {
+  organization   = %[1]q
+  name           = "tf-acc-inv-sync-noconn"
+  type           = "vcs"
+  vcs_repository = %[3]q
+  vcs_branch     = "main"
+  inventory_path = "ansible-examples/inventory/test.ini"
+}
+
 resource "stackweaver_ansible_inventory" "static" {
   organization = %[1]q
   name         = "tf-acc-inv-sync-static"
@@ -301,6 +311,18 @@ resource "stackweaver_ansible_schedule" "s" {
   cron_expression = "0 4 * * *"
 }
 `, org, connection, repository, inventory))
+}
+
+// testAccScheduleRunNow runs the schedule now through the API.
+func testAccScheduleRunNow(id string) error {
+	_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/run-now", nil, os.Getenv("TFE_TOKEN"))
+	if err != nil {
+		return fmt.Errorf("run-now: %w", err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("run-now: status %d", status)
+	}
+	return nil
 }
 
 // testAccWaitInventorySynced waits, bounded, until the inventory's file sync has applied once.
@@ -374,20 +396,38 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 				},
 				Check: func(s *terraform.State) error {
 					inventoryB = s.RootModule().Resources["stackweaver_ansible_inventory.b"].Primary.ID
-					return nil
+					scheduleID = s.RootModule().Resources[addr].Primary.ID
+					return testAccScheduleRunNow(scheduleID)
 				},
 			},
 			{
-				// The target inventory is deleted out of band: a refresh shows the schedule has no
-				// target any more (R-8 F-01).
+				// The run on inventory b requested a sync: a work item and no reason.
+				RefreshState: true,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrSet(addr, "last_work_item_id"),
+					resource.TestCheckNoResourceAttr(addr, "last_run_error"),
+				),
+			},
+			{
+				// The target inventory is deleted out of band and the schedule run again: a refresh
+				// shows no target, the API's reason, and no work item, the earlier one cleared
+				// (R-8 F-01, R-12 F-05). The next plan replaces the schedule (D7), so this run through
+				// the API is the reachable way to record a run that requested no work.
 				PreConfig: func() {
 					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventories/"+inventoryB, nil, os.Getenv("TFE_TOKEN")); err != nil || status >= 300 {
 						t.Fatalf("deleting inventory b out of band: status %d, %v", status, err)
 					}
+					if err := testAccScheduleRunNow(scheduleID); err != nil {
+						t.Fatal(err)
+					}
 				},
 				RefreshState:       true,
 				ExpectNonEmptyPlan: true,
-				Check:              resource.TestCheckNoResourceAttr(addr, "inventory_id"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckNoResourceAttr(addr, "inventory_id"),
+					resource.TestCheckResourceAttr(addr, "last_run_error", "the inventory was deleted"),
+					resource.TestCheckNoResourceAttr(addr, "last_work_item_id"),
+				),
 			},
 			{
 				// Configuring an eligible inventory replaces the schedule.
@@ -399,6 +439,10 @@ func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
 			},
 			{
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
+				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
+			},
+			{
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
 				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
 			},
 		},
