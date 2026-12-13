@@ -521,8 +521,8 @@ func scheduleSchema(version int64) schema.Schema {
 			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
 			resp.RequiresReplace = scheduleTargetReplaces(typ, req.Path.String(), req.StateValue, req.PlanValue)
 		},
-		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan.",
-		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan.",
+		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
+		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
 	)}
 	sch := schema.Schema{
 		Version:     version,
