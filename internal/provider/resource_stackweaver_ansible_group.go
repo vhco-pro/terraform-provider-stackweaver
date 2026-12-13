@@ -109,7 +109,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				},
 			},
 			"inventory_id": schema.StringAttribute{
-				Description: "ID of the owning inventory. Changing this forces a new group.",
+				Description: "ID of the owning inventory. Changing it to another inventory forces a new group; another spelling of the same inventory UUID does not, and state keeps the configured spelling.",
 				Required:    true,
 				// Two spellings of one inventory UUID are the same inventory: only another inventory
 				// replaces the group (R-24 F-02).
@@ -124,7 +124,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Name of the group, unique within the inventory. An empty name fails at plan, or at apply before any request when it is only known then: Stackweaver refuses it on create.",
+				Description: "Name of the group, unique within the inventory, 1 to 255 characters (Unicode code points). Another length fails at plan, or at apply before any request when it is only known then: Stackweaver refuses an empty name and stores at most 255 characters.",
 				Required:    true,
 				Validators:  []validator.String{groupNameLength},
 			},
@@ -143,7 +143,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				Computed:    true,
 			},
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Changing it moves the group in place. On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories) any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place. On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these; the API refuses during apply: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. State keeps the configured spelling of the parent's UUID. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
 				Validators:  []validator.String{groupParentNotEmpty{}},
 				Optional:    true,
 			},
