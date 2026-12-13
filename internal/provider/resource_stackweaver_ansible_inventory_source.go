@@ -105,8 +105,8 @@ func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.Ansi
 	m.HostsCount = types.Int64Value(s.HostsCount)
 	m.Enabled = types.BoolValue(s.Enabled)
 	m.SyncTimeout = types.Int64Value(s.SyncTimeout)
-	m.RunImageID = levelRefValue(s.RunImageID)
-	m.IdentityBindingID = levelRefValue(s.IdentityBindingID)
+	m.RunImageID = keepIDSpelling(m.RunImageID, levelRefValue(s.RunImageID))
+	m.IdentityBindingID = keepIDSpelling(m.IdentityBindingID, levelRefValue(s.IdentityBindingID))
 }
 
 // Configure implements resource.ResourceWithConfigure.

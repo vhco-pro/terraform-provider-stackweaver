@@ -113,7 +113,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 		m.InputInventoryIDs = ids
 	}
 
-	m.IdentityBindingID = levelRefValue(inv.IdentityBindingID)
+	m.IdentityBindingID = keepIDSpelling(base.IdentityBindingID, levelRefValue(inv.IdentityBindingID))
 
 	return m, diags
 }

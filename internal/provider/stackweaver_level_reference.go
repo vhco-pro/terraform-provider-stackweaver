@@ -5,6 +5,8 @@ package provider
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -45,4 +47,21 @@ func levelReferencesAtApply(refs map[string]types.String) diag.Diagnostics {
 		}
 	}
 	return diags
+}
+
+// keepIDSpelling returns prior when it and api name the same UUID in different spellings, else api.
+// Stackweaver accepts any spelling of a UUID and answers in lowercase, so an uppercase id in the
+// configuration would otherwise fail the apply as an inconsistent result, or plan a change (a
+// replacement, for a ForceNew target) on every refresh (R-16 F-02). A different UUID or a cleared
+// value is taken from the API, so a real change still shows.
+func keepIDSpelling(prior, api types.String) types.String {
+	if prior.IsNull() || prior.IsUnknown() || api.IsNull() || api.IsUnknown() {
+		return api
+	}
+	p, perr := uuid.Parse(prior.ValueString())
+	a, aerr := uuid.Parse(api.ValueString())
+	if perr != nil || aerr != nil || p != a {
+		return api
+	}
+	return prior
 }

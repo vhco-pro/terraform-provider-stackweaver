@@ -485,6 +485,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -521,6 +523,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Read(ctx context.Context, req re
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(state.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(state.IdentityBindingID, model.IdentityBindingID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -611,6 +615,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
