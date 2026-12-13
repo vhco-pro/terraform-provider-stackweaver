@@ -24,12 +24,11 @@ per-host variables, and an enabled flag. Model: `core/models/ansible_inventory.g
 `native-client`. Not in `go-tfe`; served by a new `internal/stackweaver` `AnsibleHosts` service
 (List/Create/Read/Update/Delete) calling the Stackweaver Ansible API over HTTP.
 
-**Envelope is a JSON:API-style wrapper** (like `stackweaver_ansible_inventory`, not the plain model
-JSON of `stackweaver_ansible_playbook`): `{"data":{"type":"...","attributes":{...}}}` with snake_case
-attribute keys and **no relationships block** (verified in `handlers/ansible/hosts.go`
-`CreateHostRequest`/`UpdateHostRequest`). The parent `inventory_id` is taken from the create URL path,
-not the body. The native client owns marshalling; confirm exact keys against the handler at implement
-time.
+**Envelope is a JSON:API document** (like `stackweaver_ansible_inventory`, not the plain model JSON of
+`stackweaver_ansible_playbook`). The request carries `type` `ansible-hosts` and kebab-case attributes and
+no relationships; the response adds the `inventory` and `groups` relationships. The parent
+`inventory_id` is taken from the create URL path, not the body. The native client owns marshalling; the
+Wire contract lists the exact keys.
 
 ## Schema
 
@@ -48,12 +47,17 @@ time.
 
 ## Wire contract
 
-- **Create:** `POST /ansible/inventories/:id/hosts` - envelope
-  `{"data":{"attributes":{"name","description","hostname","port","variables","enabled"}}}`.
+- **Create:** `POST /ansible/inventories/:id/hosts` - request
+  `{"data":{"type":"ansible-hosts","attributes":{"name","description","hostname","port","variables","enabled"}}}`
+  with no relationships (`CreateHostRequest`); the client sends `name` always and the others only when
+  set.
   `name` is `binding:"required"`; `enabled` is a nullable pointer (omit ⇒ server default `true`).
   `inventory_id` comes from the `:id` path segment.
-- **Read:** `GET /ansible/hosts/:id`.
-- **Update:** `PATCH /ansible/hosts/:id` - same envelope with **pointer** attributes
+- **Read:** `GET /ansible/hosts/:id` - response
+  `{"data":{"id","type":"ansible-hosts","attributes":{"name","description","hostname","port","variables","enabled","created-at","updated-at"},"relationships":{"inventory":{"data":{"type":"ansible-inventories","id"}},"groups":{"data":[{"type":"ansible-groups","id"}]}}}}`;
+  `groups` is always present, `[]` for an ungrouped host. Create and update answer the same document.
+- **Update:** `PATCH /ansible/hosts/:id` - request of the same shape (`type` `ansible-hosts`, no
+  relationships) with **pointer** attributes
   (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional. The provider sends
   an attribute only when its planned value is known and differs from the state (a removed string is
   sent as `""`). The state written after the update keeps every planned value that was known at plan
@@ -69,8 +73,11 @@ time.
   six attempts in all, stopping early when the context ends. The API guarantees the refused write saved
   nothing, so a retried create cannot create twice. Any other 409 is returned at once. After the last
   attempt the error is returned with its detail.
-- **Envelope:** JSON:API-style wrapper, snake_case attribute keys, no relationships. Native client
-  owns marshalling.
+- **Envelope:** request `type` `ansible-hosts` with no relationships; response `type` `ansible-hosts` with
+  the `inventory` (`ansible-inventories`) and `groups` (`ansible-groups`) relationships; attribute keys
+  `name`, `description`, `hostname`, `port`, `variables`, `enabled`, and in the response `created-at` and
+  `updated-at`. Checked against `internal/stackweaver/ansible_host.go`, the API's `HostAttributes` and `HostRelationships` in `backend/internal/api/v2/handlers/ansible/job_types.go`, `formatHostResponse` in `hosts.go` at `70610744d` (`hostResourceType`)
+  (R-27 F-03).
 
 ## Acceptance criteria (these ARE the test)
 
@@ -101,4 +108,4 @@ inventory, and confirm the host appears in the rendered inventory with its port/
 
 Native resource - no TFE equivalent. `source_id` is a read-only sync-ownership marker (dynamic-source
 provenance) with no Terraform analogue - never user-writable, hence Computed. Wire uses the
-JSON:API-style envelope with snake_case keys and inventory scoping via the URL path.
+JSON:API envelope with kebab-case keys and inventory scoping via the URL path.
