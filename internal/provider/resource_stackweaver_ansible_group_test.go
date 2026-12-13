@@ -832,3 +832,129 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleGroup_moveLinks proves R-23 F-01 and F-04. A move with name = "" fails at
+// plan, and the original group keeps its host membership and its child's parent link. A successful
+// move to another static inventory deletes the source group, so the host loses that membership and
+// the child group becomes top-level; the new group in the destination has no hosts and no children.
+func TestAccStackweaverAnsibleGroup_moveLinks(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_group.g"
+	token := os.Getenv("TFE_TOKEN")
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web1"
+}
+`, org, testAccName("grp-links-a"), testAccName("grp-links-b"))
+	group := func(inventory, name string) string {
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = %s
+  name         = %q
+}
+`, inventory, name)
+	}
+	var oldID, hostID, childID string
+	relData := func(kind, id, name string) (any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/"+kind+"/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading %s %s: %v", kind, id, err)
+		}
+		data, _ := doc["data"].(map[string]any)
+		rels, _ := data["relationships"].(map[string]any)
+		r, _ := rels[name].(map[string]any)
+		if r == nil {
+			return nil, status
+		}
+		return r["data"], status
+	}
+	hostGroups := func() []any {
+		g, _ := relData("hosts", hostID, "groups")
+		out, _ := g.([]any)
+		return out
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: group("stackweaver_ansible_inventory.a.id", "web"),
+				Check: func(s *terraform.State) error {
+					res := s.RootModule().Resources
+					oldID, hostID = res[addr].Primary.ID, res["stackweaver_ansible_host.h"].Primary.ID
+					invA := res["stackweaver_ansible_inventory.a"].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+oldID, nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("adding the host to the group: status %d, %w", status, err)
+					}
+					doc, status, err := testAccAPIRaw(http.MethodPost, "/ansible/inventories/"+invA+"/groups", map[string]any{"data": map[string]any{
+						"type": "ansible-groups", "attributes": map[string]any{"name": "child"},
+						"relationships": map[string]any{"parent": map[string]any{"data": map[string]any{"type": "ansible-groups", "id": oldID}}},
+					}}, token)
+					if err != nil || status >= 300 {
+						return fmt.Errorf("creating the child group: status %d, %w", status, err)
+					}
+					data, _ := doc["data"].(map[string]any)
+					childID, _ = data["id"].(string)
+					return nil
+				},
+			},
+			{
+				// An empty name fails at plan: nothing is destroyed (R-23 F-01).
+				Config:      group("stackweaver_ansible_inventory.b.id", ""),
+				ExpectError: regexp.MustCompile(`name\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				PreConfig: func() {
+					if _, status := relData("groups", oldID, "parent"); status != http.StatusOK {
+						t.Fatalf("the original group answers %d after the refused move; want 200", status)
+					}
+					if len(hostGroups()) != 1 {
+						t.Fatalf("the host's groups = %v after the refused move; want the original group", hostGroups())
+					}
+					if p, _ := relData("groups", childID, "parent"); p == nil {
+						t.Fatal("the child lost its parent after the refused move")
+					}
+				},
+				// A successful move to another static inventory (R-23 F-04).
+				Config: group("stackweaver_ansible_inventory.b.id", "web"),
+				Check: func(s *terraform.State) error {
+					if _, status, _ := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, token); status != http.StatusNotFound {
+						return fmt.Errorf("the source group answers %d after the move; want 404", status)
+					}
+					if g := hostGroups(); len(g) != 0 {
+						return fmt.Errorf("after the move the host's groups = %v; want none", g)
+					}
+					if p, status := relData("groups", childID, "parent"); status != http.StatusOK || p != nil {
+						return fmt.Errorf("after the move the child answers %d with parent %v; want 200 and none", status, p)
+					}
+					newID := s.RootModule().Resources[addr].Primary.ID
+					if h, _ := relData("groups", newID, "hosts"); len(h.([]any)) != 0 {
+						return fmt.Errorf("the moved group has hosts %v; want none", h)
+					}
+					if c, _ := relData("groups", newID, "children"); len(c.([]any)) != 0 {
+						return fmt.Errorf("the moved group has children %v; want none", c)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
