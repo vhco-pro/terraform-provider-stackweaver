@@ -116,8 +116,9 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Name of the group, unique within the inventory.",
+				Description: "Name of the group, unique within the inventory. An empty name fails at plan, or at apply before any request when it is only known then: Stackweaver refuses it on create.",
 				Required:    true,
+				Validators:  []validator.String{groupNameLength},
 			},
 			"description": schema.StringAttribute{
 				Description: "Human-readable description of the group.",
@@ -170,7 +171,12 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// parent_id unknown at plan and "" at apply is refused here before any request (R-12 F-02).
+	// A name or parent_id unknown at plan and "" at apply is refused here before any request
+	// (R-12 F-02, R-23 F-01).
+	if msg := groupNameLength.errorFor(plan.Name); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", msg)
+		return
+	}
 	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 		return
@@ -255,6 +261,10 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	}
 	// A parent removal Terraform could not see at plan, because parent_id was unknown then, is
 	// refused here before any request (R-12 F-02).
+	if msg := groupNameLength.errorFor(plan.Name); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", msg)
+		return
+	}
 	var priorParent types.String
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &priorParent)...)
 	if resp.Diagnostics.HasError() {

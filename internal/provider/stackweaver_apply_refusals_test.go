@@ -464,3 +464,60 @@ func TestScheduleNameNotEmpty(t *testing.T) {
 		t.Error("name nightly refused")
 	}
 }
+
+// TestNameLengthCountsCodePoints pins R-23 F-01 and F-02: schedule and group names are checked in
+// Unicode code points, as the API's validator counts them (utf8.RuneCountInString); a schedule name of
+// 255 copies of "é" passes and 256 fails, and an empty schedule or group name fails.
+func TestNameLengthCountsCodePoints(t *testing.T) {
+	check := func(attrs map[string]rschema.Attribute, v string) bool {
+		a, ok := attrs["name"].(rschema.StringAttribute)
+		if !ok {
+			t.Fatal("name is missing")
+		}
+		for _, val := range a.Validators {
+			resp := &validator.StringResponse{}
+			val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("name"), ConfigValue: types.StringValue(v)}, resp)
+			if resp.Diagnostics.HasError() {
+				return false
+			}
+		}
+		return true
+	}
+	sched := scheduleSchema(1).Attributes
+	var gresp resource.SchemaResponse
+	NewAnsibleGroupResource().Schema(context.Background(), resource.SchemaRequest{}, &gresp)
+	group := gresp.Schema.Attributes
+	if !check(sched, strings.Repeat("é", 255)) {
+		t.Error("schedule name of 255 code points (510 bytes) refused")
+	}
+	if check(sched, strings.Repeat("é", 256)) {
+		t.Error("schedule name of 256 code points accepted")
+	}
+	if check(sched, "") || check(group, "") {
+		t.Error(`an empty schedule or group name accepted`)
+	}
+	if !check(group, strings.Repeat("é", 300)) {
+		t.Error("a long group name refused; the API sets no maximum")
+	}
+}
+
+// TestNameRefusedAtApply pins R-23 F-01 and F-03: a name that resolves to "" only at apply is refused
+// before any request on create and update, for schedules and groups.
+func TestNameRefusedAtApply(t *testing.T) {
+	s := types.StringValue
+	t.Run("schedule", func(t *testing.T) {
+		r := NewAnsibleScheduleResource()
+		api := configuredRefusalResource(t, r)
+		plan, state := objectWith(t, r, map[string]attr.Value{"id": s("sch-1"), "name": s(""), "type": s("inventory_source"),
+			"inventory_source_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *")})
+		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "name must be 1 to 255 characters")
+		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "name must be 1 to 255 characters")
+	})
+	t.Run("group", func(t *testing.T) {
+		r := NewAnsibleGroupResource()
+		api := configuredRefusalResource(t, r)
+		plan, state := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("")})
+		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "name must not be empty")
+		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "name must not be empty")
+	})
+}

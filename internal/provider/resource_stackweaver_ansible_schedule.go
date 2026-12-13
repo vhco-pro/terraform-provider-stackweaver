@@ -360,6 +360,10 @@ func scheduleExactlyOneTargetError(t scheduleTargets) string {
 // values outside a job_template schedule and another target on an inventory_sync schedule.
 func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnostics {
 	var diags diag.Diagnostics
+	// A name only known at apply is held to the plan-time limit before any request (R-23 F-03).
+	if msg := scheduleNameLength.errorFor(plan.Name); msg != "" {
+		diags.AddAttributeError(path.Root("name"), "Invalid name", msg)
+	}
 	if msg := scheduleLaunchValuesConfigError(plan.Type, plan.launchValues().any()); msg != "" {
 		diags.AddError("Invalid launch values", msg)
 	}
@@ -466,11 +470,12 @@ func scheduleSchema(version int64) schema.Schema {
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
-				Description: "Display name of the schedule, 1 to 255 characters. An empty name fails at plan: Stackweaver refuses it on create, so a later replacement would fail after the old schedule was removed.",
+				Description: "Display name of the schedule, 1 to 255 characters (Unicode code points). An empty name fails at plan: Stackweaver refuses it on create, so a later replacement would fail after the old schedule was removed.",
 				Required:    true,
-				// The API's create binding is min=1,max=255 (CreateScheduleRequest); its update does
-				// not check, so the provider refuses "" for both (R-22 F-02).
-				Validators: []validator.String{stringvalidator.LengthBetween(1, 255)},
+				// The API's create binding is min=1,max=255 in code points (CreateScheduleRequest); its
+				// update does not check, so the provider refuses another length for both (R-22 F-02,
+				// R-23 F-02).
+				Validators: []validator.String{scheduleNameLength},
 			},
 			"description": schema.StringAttribute{
 				Description: "Human-readable description of the schedule. Left out, the provider does not manage it and keeps the value Stackweaver holds.",

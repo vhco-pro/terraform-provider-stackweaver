@@ -1310,6 +1310,7 @@ resource "stackweaver_ansible_schedule" "s" {
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
 		Steps: []resource.TestStep{
 			{
 				Config: schedule(name, "0 4 * * *"),
@@ -1321,7 +1322,7 @@ resource "stackweaver_ansible_schedule" "s" {
 			{
 				Config:      schedule("", "0 4 * * *"),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`string\s+length\s+must\s+be\s+between\s+1\s+and\s+255`),
+				ExpectError: regexp.MustCompile(`name\s+must\s+be\s+1\s+to\s+255\s+characters`),
 			},
 			{
 				// Another writer empties the name through the API; the configured name is restored
@@ -1347,6 +1348,24 @@ resource "stackweaver_ansible_schedule" "s" {
 					}
 					return nil
 				},
+			},
+			{
+				// A name a dependency produces as "" during an in-place apply is refused before any
+				// request, and the stored name stays (R-23 F-03).
+				Config: `
+resource "terraform_data" "late_name" {
+  input = ""
+}
+` + strings.Replace(schedule(name, "0 4 * * *"), fmt.Sprintf("name                = %q", name), "name                = terraform_data.late_name.output", 1),
+				ExpectError: regexp.MustCompile(`name\s+must\s+be\s+1\s+to\s+255\s+characters`),
+			},
+			{
+				PreConfig: func() {
+					if got, status := read("name"); status != http.StatusOK || got != name {
+						t.Fatalf("after the refused late empty name the schedule answers %d with name %v; want 200 and %s", status, got, name)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
 			},
 			{
 				// An invalid cron expression in place: Stackweaver's update refuses it.
