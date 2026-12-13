@@ -1153,6 +1153,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-13 | R-28 | spec | `0febc3f` | gpt-6.2-sol | procedural | bounded final scoped review: 3 blocking; F-01 and F-02 are regressions this feature introduces and are fixed, F-03 is a late-value edge case on the existing schedule resource, deferred under the owner's bound |
 | 2026-12-13 | R-29 | spec | `59b8de3` | gpt-6.2-sol | procedural | confirming review after the bounded round: 4 blocking, 2 should-fix; F-01 to F-03, F-05, F-06 fixed as regressions or data-loss paths of this feature, F-04 deferred under the bound |
 | 2026-12-14 | R-30 | spec | `5d31ef6` | gpt-6.2-sol | procedural | scoped review: 2 blocking (data-loss paths of this feature, fixed), 1 should-fix deferred |
+| 2026-12-14 | R-31 | spec | `b5778e3` | gpt-6.2-sol | procedural | scoped review: 3 blocking; F-02 and F-03 fixed, F-01 (an operator-forced `-replace`) answered with a stated limit |
 
 ### R-1
 
@@ -2396,3 +2397,26 @@ SEVERITY: should-fix
 WHERE: Context Background, Design D8, AC-08 Test Plan row
 EVIDENCE: The AC-08 proof calls the real busy response nondeterministic and exercises retry success against a fake that returns 409 immediately (`internal/stackweaver/client_test.go:65-101`). The pinned API already produces a deterministic coded 409 by holding the inventory's sync lock and setting a short write bound. Its integration test also checks that the refused write saved nothing (`70610744d:backend/internal/api/v2/handlers/ansible/hand_write_answers_test.go:56-89`). The provider proof can pass without an apply ever receiving an actual busy response and completing the write on retry.
 PROPOSAL: Use the existing held-lock technique in one isolated acceptance case. Release the lock after observing the coded 409 and verify that the same apply succeeds and the API stores the requested edit.
+
+### R-31
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, AC-05 Test Plan row, T150 and T154, README schedule upgrade guidance, schedule resource spec Wire contract, schedule registry page Replacing a schedule and Import
+EVIDENCE: The R-30 guard promises to refuse replacement while a schedule holds legacy config Terraform cannot represent. It checks only changes to the type, date window or target. With unchanged arguments, `terraform plan -replace` passes that check. Terraform selects replacement after the provider's first plan call, then replans with null prior state, which `ModifyPlan` skips. Delete then removes the original schedule and its only copy of the omitted config. The test changes `start_date_time`, so it passes even with this path open (`internal/provider/resource_stackweaver_ansible_schedule.go:492-523,565-568,985-1005,1144-1164`, `internal/provider/resource_stackweaver_ansible_schedule_modifyplan_test.go:100-121`). [Terraform v1.14.0 planner](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_abstract_instance.go#L1038-L1101) [Terraform replacement action selection](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_abstract_instance.go#L2739-L2778)
+PROPOSAL: Protect the stored config at the deletion boundary for engine-forced replacements. Add a Terraform test that requests `-replace` with unchanged schedule arguments and verifies that the original schedule and its legacy values survive.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D7, AC-07 and its Test Plan row, schedule resource spec `inventory_id`, schedule registry page Replacing a schedule
+EVIDENCE: D7 protects a schedule whose inventory was deleted when its new target is unknown, but the same recovery can destroy it once the new ID is known. An operator can create the replacement VCS inventory separately and apply before its first successful sync. The R-30 check accepts the inventory's GET 200 without inspecting eligibility. Terraform deletes the old schedule and its run record, then Stackweaver rejects the create because `AppliedSyncSequence` is zero. The current proof covers an unknown target and then a synced target, leaving that interval uncovered (`plan/features/ansible-resources-api-parity.md:519-533`, `internal/provider/resource_stackweaver_ansible_schedule.go:428-479`, `internal/stackweaver/ansible_schedule.go:347-357`, `70610744d:core/services/ansible/scheduler.go:887-915,986-995`).
+PROPOSAL: Require an eligibility check before replacing a schedule whose inventory target was cleared. Add a recovery case with a known, existing inventory that has never synced, and require the failed plan to preserve the old schedule and its run record.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule resource spec Wire contract, schedule registry page Replacing a schedule
+EVIDENCE: AC-05 says a well-formed ID for a missing target passes plan and leaves the original schedule deleted when create fails. The R-30 change in D7 requires the opposite when refresh cleared the old target, the schedule type stays the same and the known ID returns 404. The AC-07 proof exercises that exception, but AC-07's criterion omits it. The owner summary and resource spec still say a cleared target leads to replacement, and the registry page gives both outcomes without qualifying its general rule (`plan/features/ansible-resources-api-parity.md:76-78,478-481,526-533,687-689,714-725`, `spec/resources/stackweaver_ansible_schedule.md:80-84`, `website/docs/r/ansible_schedule.html.markdown:128-151`).
+PROPOSAL: Qualify the create-time refusal rule wherever it appears. Add the cleared-target 404 case to AC-07 so its existing proof checks an explicit acceptance requirement to preserve the schedule and its run record.
