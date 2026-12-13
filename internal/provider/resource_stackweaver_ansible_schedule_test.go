@@ -458,6 +458,14 @@ resource "stackweaver_ansible_schedule" "upper" {
 				ExpectError:  regexp.MustCompile(`wait\s+for\s+its\s+first\s+sync`),
 			},
 			{
+				// A known, existing inventory that has never synced (noconn has no connection either)
+				// fails the plan, so the schedule whose inventory was deleted keeps its run record
+				// (R-31 F-02).
+				// An apply, so its plan refreshes first and sees the cleared target.
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
+			},
+			{
 				// Configuring an eligible inventory replaces the schedule; inventory b is recreated in
 				// the same apply and synced before the next step.
 				PreConfig: func() {

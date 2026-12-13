@@ -454,7 +454,7 @@ func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types
 
 // scheduleClearedTargetRefusal reads the configured own target of a schedule whose target refresh found
 // cleared, and fails the plan while it is missing (404) (R-30 F-01).
-func scheduleClearedTargetRefusal(ctx context.Context, svc *stackweaver.AnsibleSchedulesService, typ types.String, targets scheduleTargets, prior types.String) diag.Diagnostics {
+func scheduleClearedTargetRefusal(ctx context.Context, client *stackweaver.Client, typ types.String, targets scheduleTargets, prior types.String) diag.Diagnostics {
 	var diags diag.Diagnostics
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
 	if !ok || typ.IsUnknown() || typ.IsNull() || (!prior.IsNull() && prior.ValueString() != "") {
@@ -465,7 +465,10 @@ func scheduleClearedTargetRefusal(ctx context.Context, svc *stackweaver.AnsibleS
 	if !ok || target.IsNull() || target.IsUnknown() || target.ValueString() == "" {
 		return diags
 	}
-	exists, err := svc.TargetExists(ctx, base+url.PathEscape(target.ValueString()))
+	if rule.argument == "inventory_id" {
+		return scheduleInventoryEligibility(ctx, client, target.ValueString())
+	}
+	exists, err := stackweaver.NewAnsibleSchedulesService(client).TargetExists(ctx, base+url.PathEscape(target.ValueString()))
 	if err != nil {
 		diags.AddError("Error reading the schedule's target", err.Error())
 		return diags
@@ -476,6 +479,37 @@ func scheduleClearedTargetRefusal(ctx context.Context, svc *stackweaver.AnsibleS
 				"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
 				"Set %s to an existing target, or recreate the target first, then apply again.",
 				rule.argument, target.ValueString(), rule.argument))
+	}
+	return diags
+}
+
+// scheduleInventoryEligibility reads the inventory a cleared inventory_sync schedule's configuration
+// names and fails the plan unless Stackweaver would accept it as a target: a VCS inventory with a
+// connection, a repository and a path that has an applied sync (inventoryEligible,
+// core/services/ansible/scheduler.go:1016-1027 at 70610744d). The read does not expose the applied
+// sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
+// result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
+// first successful sync and is kept after a later failed one (R-31 F-02).
+func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			diags.AddAttributeError(path.Root("inventory_id"), "Schedule target not found",
+				fmt.Sprintf("inventory_id %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
+					"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
+					"Set inventory_id to an existing, synced VCS inventory, then apply again.", id))
+			return diags
+		}
+		diags.AddError("Error reading the schedule's inventory", err.Error())
+		return diags
+	}
+	if inv.Type != "vcs" || inv.VCSConnectionID == "" || inv.VCSRepository == "" || inv.InventoryPath == "" || inv.LastSyncAt == "" {
+		diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot be synced on a schedule",
+			fmt.Sprintf("Inventory %s is not yet a valid target for this schedule, whose inventory was deleted: Stackweaver "+
+				"accepts only a VCS inventory with a connection, a repository and a path that has completed its first sync, "+
+				"and it would refuse the replacement after Terraform had removed the schedule and its run record. Give the "+
+				"inventory a VCS connection, repository and path, wait for its first sync to succeed, then apply again.", id))
 	}
 	return diags
 }
@@ -535,7 +569,7 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 	// Only a target refresh found cleared on a schedule of the same type: a type change names a new
 	// target, which the create checks as before (R-20 F-03).
 	if typ.Equal(stateType) {
-		diags.Append(scheduleClearedTargetRefusal(ctx, svc, typ, targets, prior)...)
+		diags.Append(scheduleClearedTargetRefusal(ctx, client, typ, targets, prior)...)
 		if diags.HasError() {
 			return diags
 		}

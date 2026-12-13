@@ -23,6 +23,7 @@ type modifyPlanAPI struct {
 	mu       sync.Mutex
 	config   string
 	targets  map[string]bool
+	bodies   map[string]string // a target path answered with this document
 	requests []string
 }
 
@@ -37,6 +38,8 @@ func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{"id":"sch-1","type":"schedules","attributes":{"name":"nightly","schedule-type":"job_template",
 		  "cron-expression":"0 4 * * *","timezone":"UTC","status":"disabled","config":` + a.config + `},
 		  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`))
+	case r.Method == http.MethodGet && a.bodies[p] != "":
+		_, _ = w.Write([]byte(a.bodies[p]))
 	case r.Method == http.MethodGet && a.targets[p]:
 		_, _ = w.Write([]byte(`{"data":{"id":"x","type":"t","attributes":{}}}`))
 	default:
@@ -118,5 +121,35 @@ func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 	api = &modifyPlanAPI{config: `{"forks":5}`}
 	if resp := scheduleModifyPlan(t, api, state, state); resp.Diagnostics.HasError() || len(api.requests) != 0 {
 		t.Fatalf("no replacement: %v, requests %v; want no refusal and no read", resp.Diagnostics, api.requests)
+	}
+}
+
+// TestSchedulePlanRefusesIneligibleInventory pins R-31 F-02: when refresh found an inventory_sync
+// schedule's inventory cleared and the configuration names a known inventory, the plan reads it and
+// fails unless Stackweaver would accept it: a VCS inventory with a connection, a repository and a path
+// that has an applied sync, which the read shows as a set last-sync-at.
+func TestSchedulePlanRefusesIneligibleInventory(t *testing.T) {
+	const inv = "5c1e0a3e-7d42-4b8f-9a10-000000000009"
+	state := scheduleStoredState("")
+	state.Type, state.JobTemplateID, state.InventoryID = types.StringValue("inventory_sync"), types.StringNull(), types.StringNull()
+	plan := state
+	plan.InventoryID = types.StringValue(inv)
+	doc := func(attrs string) string {
+		return `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"b","inventory-type":"vcs",` + attrs + `}}}`
+	}
+	for name, attrs := range map[string]string{
+		"never synced":  `"vcs_connection_id":"c-1","vcs_repository":"r","inventory_path":"p","last-sync-at":null,"last-sync-status":"syncing"`,
+		"no connection": `"vcs_repository":"r","inventory_path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"successful"`,
+	} {
+		api := &modifyPlanAPI{config: "{}", bodies: map[string]string{"/ansible/inventories/" + inv: doc(attrs)}}
+		resp := scheduleModifyPlan(t, api, state, plan)
+		if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "first sync") {
+			t.Errorf("%s: diagnostics = %v, want the plan refused with what makes the inventory eligible", name, resp.Diagnostics)
+		}
+	}
+	api := &modifyPlanAPI{config: "{}", bodies: map[string]string{"/ansible/inventories/" + inv: doc(
+		`"vcs_connection_id":"c-1","vcs_repository":"r","inventory_path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"failed"`)}}
+	if resp := scheduleModifyPlan(t, api, state, plan); resp.Diagnostics.HasError() {
+		t.Errorf("an inventory with an applied sync: %v, want the replacement allowed", resp.Diagnostics)
 	}
 }
