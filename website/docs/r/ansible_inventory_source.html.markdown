@@ -80,7 +80,8 @@ The following arguments are supported:
 * `sync_schedule` - (Optional) Cron expression for scheduled sync (for example `0 */6 * * *`).
 * `sync_timeout` - (Optional) Sync timeout in seconds, from `0` to `86400`. Defaults to `0`, which
   inherits the timeout of the project, organization or deployment; removing it returns to `0`. A value
-  outside the range fails at plan.
+  outside the range fails with "sync-timeout must be zero (inherit) or a number of seconds up to 86400
+  (24 hours)": at plan when the value is known, otherwise at apply before anything is written.
 * `run_image_id` - (Optional) ID of an Ansible run image of the organization that this source's syncs run
   in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
   returns the source to inheriting. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.

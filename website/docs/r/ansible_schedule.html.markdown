@@ -100,8 +100,20 @@ when the type is known, otherwise at apply before any request.
 `extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
 schedule; setting one on a schedule of another type fails with "config is not accepted for <type>
 schedules; send an empty config", at plan when the type is known, otherwise at apply before any
-request. An unset launch value leaves the job template's value in place. Removing a launch value from
+request. A launch value unknown at plan is judged once it resolves. An unset launch value leaves the
+job template's value in place. Removing a launch value from
 configuration removes it from the schedule, so the job uses the template's value again.
+
+### Replacing a schedule
+
+Changing `type` or the target replaces the schedule. When the new configuration breaks one of the
+rules above and its values are known at plan, the plan fails and the schedule stays. When a value
+only resolves during apply, such as a `type` taken from a resource created in the same run, the
+provider refuses the new schedule only after Terraform has planned to replace the old one: by default
+Terraform destroys the old schedule first, and with `create_before_destroy` it keeps the old schedule
+through the failed apply but destroys it on the next one. To keep the schedule, apply the resources
+those values come from first (for example with `-target`), so the values are known when you plan the
+replacement.
 
 ## Attributes Reference
 

@@ -62,9 +62,10 @@ time.
   next refresh. A host a sync removed while the write waited answers 404; update reports it and the
   next read removes it from state.
 - **Delete:** `DELETE /ansible/hosts/:id`.
-- **Busy inventory retry:** a write (create, update or delete) answered with HTTP 409 whose error
-  detail is exactly "this inventory is busy with a sync or another change; nothing was saved, try
-  again" is sent again with the same body by `Client.do`, after waits of 1, 2, 4, 8 and 16 seconds:
+- **Busy inventory retry:** a write (create, update or delete) answered with HTTP 409 carrying the
+  JSON:API error code `inventory-busy` (`CodeInventoryBusy` in Stackweaver's
+  `backend/internal/api/v2/handlers/ansible/hosts.go`, #1165; its detail reads "this inventory is busy
+  with a sync or another change; nothing was saved, try again") is sent again with the same body by `Client.do`, after waits of 1, 2, 4, 8 and 16 seconds:
   six attempts in all, stopping early when the context ends. The API guarantees the refused write saved
   nothing, so a retried create cannot create twice. Any other 409 is returned at once. After the last
   attempt the error is returned with its detail.
