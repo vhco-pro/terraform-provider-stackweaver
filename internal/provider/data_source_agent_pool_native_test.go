@@ -176,3 +176,35 @@ func TestAgentPoolDataSourceQueueDepthRefusalReason(t *testing.T) {
 		t.Errorf("warning %q names the scope as the only requirement", msg)
 	}
 }
+
+// TestAccStackweaverAgentPoolDataSource_scopedReadKey proves AC-05's credential path on a slot (R-14
+// F-05): an organization key scoped to read, whose owner may manage the organization's agent pools,
+// reads the pool and its native settings, while the queue depth is refused for want of
+// runner:register; the queue-depth outputs stay null and the warning carries the API's reason.
+func TestAccStackweaverAgentPoolDataSource_scopedReadKey(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	token := testAccRequireEnv(t, "STACKWEAVER_ACC_OWNER_READ_TOKEN")[0]
+	pool := testAccAgentPoolFixture(t)
+	name, _ := testAccAttribute(testAccAPI(t, http.MethodGet, "/agent-pools/"+pool, nil), "name").(string)
+	meta := levelAccLiveMeta(t, token)
+
+	state, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": name, "organization": testAccOrganization()})
+	if diags.HasError() {
+		t.Fatalf("the lookup with a read key failed: %v", diags)
+	}
+	if state == nil || state.Attributes["id"] != pool || state.Attributes["local_readthrough"] != "true" {
+		t.Fatalf("state = %+v, want pool %s with its native settings", state, pool)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	const reason = "API key does not have the launcher registration scope (runner:register) for this organization"
+	if msg := diags[0].Summary + " " + diags[0].Detail; !strings.Contains(msg, reason) {
+		t.Errorf("warning %q does not carry the API's reason %q", msg, reason)
+	}
+	for _, k := range []string{"capacity", "in_flight", "headroom", "pending_by_engine.tofu", "pending_by_engine.ansible", "pending_by_engine.any"} {
+		if v, ok := state.Attributes[k]; ok {
+			t.Errorf("queue-depth attribute %s = %q, want null", k, v)
+		}
+	}
+}
