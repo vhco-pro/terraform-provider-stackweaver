@@ -3,7 +3,7 @@ status: draft
 status_description: "Normative revision after implementation review R-6 and spec review R-7; criteria reset; revising, then scoped spec re-review and owner re-acceptance."
 branch: feat/ansible-runner-settings
 issue: null
-goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action, within a bounded budget, until the API accepts it."
+goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
 covers:
   - internal/stackweaver/*.go
   - internal/provider/acceptance_helpers_test.go
