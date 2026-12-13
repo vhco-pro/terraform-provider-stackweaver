@@ -42,15 +42,19 @@ type poolRequest struct {
 // client. A native PATCH answers 422 with refuseNative when it is set; the queue depth answers
 // queueDepthStatus when it is set.
 type agentPoolAPI struct {
-	mu               sync.Mutex
-	requests         []poolRequest
-	name             string
-	orgScoped        bool
-	native           map[string]any
-	refuseNative     string
-	failNativeRead   bool
-	queueDepthDetail string
-	queueDepthDrop   bool
+	mu             sync.Mutex
+	requests       []poolRequest
+	name           string
+	orgScoped      bool
+	native         map[string]any
+	refuseNative   string
+	failNativeRead bool
+	// nativeReadStatus, when set, answers the native GET of the pool with this status.
+	nativeReadStatus int
+	// stockReadNotFound answers go-tfe's GET of the pool with 404.
+	stockReadNotFound bool
+	queueDepthDetail  string
+	queueDepthDrop    bool
 	// nativePatchStatus answers the native PATCH with this 5xx status without applying it.
 	nativePatchStatus int
 	queueDepthStatus  int
@@ -119,6 +123,16 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 1}},
 		})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent-pools/apool-1":
+		if a.stockReadNotFound && goTFE {
+			write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "not found"}}})
+			return
+		}
+		if a.nativeReadStatus != 0 && !goTFE {
+			write(a.nativeReadStatus, map[string]any{"errors": []any{map[string]any{
+				"status": fmt.Sprint(a.nativeReadStatus), "title": http.StatusText(a.nativeReadStatus), "detail": "the pool settings are unavailable",
+			}}})
+			return
+		}
 		if a.failNativeRead && !goTFE {
 			write(http.StatusServiceUnavailable, map[string]any{"errors": []any{map[string]any{
 				"status": "503", "title": "Service Unavailable", "detail": "the API is restarting",
@@ -941,5 +955,75 @@ func TestAgentPoolCreateNativeDiagnosticsAgreeWithState(t *testing.T) {
 				t.Fatalf("saved state = %+v, want pool apool-1 with cpu_limit %q, as the warning says", state, c.cpuLimit)
 			}
 		})
+	}
+}
+
+// TestAgentPoolRefreshNativeReadFailureKeepsPool pins R-16 F-02: when go-tfe reads the pool but the
+// native settings read fails (503, or 404 for a pool go-tfe found), a refresh keeps the pool and its
+// prior settings and warns that they are not confirmed.
+func TestAgentPoolRefreshNativeReadFailureKeepsPool(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		api    *agentPoolAPI
+		reason string
+	}{
+		{"503", &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), failNativeRead: true}, "the API is restarting"},
+		{"404", &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), nativeReadStatus: http.StatusNotFound}, "not found"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			meta := startAgentPoolAPI(t, c.api)
+			r := resourceTFEAgentPool()
+			prior := &sdkterraform.InstanceState{ID: "apool-1", Attributes: agentPoolPrior(map[string]string{
+				"cpu_limit": "500m", "memory_limit": "", "keep_failed_jobs_for": "3600", "limits_required": "false", "local_readthrough": "true",
+			})}
+			state, diags := r.RefreshWithoutUpgrade(context.Background(), prior, meta)
+			if diags.HasError() {
+				t.Fatalf("a failed settings read failed the refresh: %v", diags)
+			}
+			if len(diags) != 1 || diags[0].Severity != diag.Warning {
+				t.Fatalf("diagnostics = %v, want one warning", diags)
+			}
+			msg := diags[0].Summary + " " + diags[0].Detail
+			for _, w := range []string{c.reason, "not confirmed"} {
+				if !strings.Contains(msg, w) {
+					t.Errorf("warning %q does not contain %q", msg, w)
+				}
+			}
+			if state == nil || state.ID != "apool-1" || state.Attributes["cpu_limit"] != "500m" || state.Attributes["keep_failed_jobs_for"] != "3600" {
+				t.Fatalf("state = %+v, want the pool with its prior settings", state)
+			}
+		})
+	}
+}
+
+// TestAgentPoolCreateReadBack404KeepsID pins R-16 F-03: a 404 on the read-back right after a
+// confirmed create keeps the id and warns, and the next refresh decides; an ordinary refresh that
+// meets a 404 removes the pool from state.
+func TestAgentPoolCreateReadBack404KeepsID(t *testing.T) {
+	api := &agentPoolAPI{stockReadNotFound: true}
+	meta := startAgentPoolAPI(t, api)
+	state, diags := agentPoolApply(t, meta, nil, map[string]any{"name": "pool-a", "organization": "acme", "cpu_limit": "500m"})
+	if diags.HasError() {
+		t.Fatalf("the create returned an error: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning {
+		t.Fatalf("diagnostics = %v, want one warning", diags)
+	}
+	msg := diags[0].Summary + " " + diags[0].Detail
+	for _, w := range []string{"apool-1", "not found", "configured values", "refresh"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("warning %q does not contain %q", msg, w)
+		}
+	}
+	if state == nil || state.ID != "apool-1" || state.Attributes["cpu_limit"] != "500m" {
+		t.Fatalf("state = %+v, want the created pool with its configured values, as the warning says", state)
+	}
+
+	refreshed, diags := resourceTFEAgentPool().RefreshWithoutUpgrade(context.Background(), state, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed != nil && refreshed.ID != "" {
+		t.Errorf("an ordinary refresh that met a 404 kept the pool: %+v", refreshed)
 	}
 }

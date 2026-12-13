@@ -160,7 +160,15 @@ func dataSourceTFEAgentPoolReadContext(ctx context.Context, d *schema.ResourceDa
 
 	attrs, err := config.nativeRead(ctx, "/agent-pools/"+d.Id())
 	if err != nil {
-		return diag.Errorf("reading the native settings of agent pool %s: %s", d.Id(), err)
+		// go-tfe found the pool; a failed settings read, a 404 included, leaves the settings and
+		// the queue depth null with a warning, so a configuration that uses only the pool's id
+		// still plans (R-16 F-02).
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool settings not read",
+			Detail: fmt.Sprintf("Stackweaver returned agent pool %s, but reading its native settings failed: %s. "+
+				"The settings and the queue depth are left null; the next read tries again.", d.Id(), err),
+		}}
 	}
 	if err := setAgentPoolNative(d, attrs); err != nil {
 		return diag.FromErr(err)

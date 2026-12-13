@@ -237,3 +237,26 @@ func TestAccStackweaverAgentPoolDataSource_scopedReadKey(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentPoolDataSourceNativeReadFailureKeepsPool pins R-16 F-02: a lookup whose pool go-tfe found
+// but whose native settings read fails keeps the pool, leaves the settings and the queue depth null
+// and warns with the reason, so a configuration that uses only the pool's id still plans.
+func TestAgentPoolDataSourceNativeReadFailureKeepsPool(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), failNativeRead: true}
+	meta := startAgentPoolAPI(t, api)
+	state, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"})
+	if diags.HasError() {
+		t.Fatalf("a failed settings read failed the lookup: %v", diags)
+	}
+	if len(diags) != 1 || diags[0].Severity != diag.Warning || !strings.Contains(diags[0].Summary+" "+diags[0].Detail, "the API is restarting") {
+		t.Fatalf("diagnostics = %v, want one warning with the reason", diags)
+	}
+	if state.Attributes["id"] != "apool-1" {
+		t.Fatalf("the pool was not kept: %v", state.Attributes)
+	}
+	for _, k := range []string{"cpu_limit", "local_readthrough", "keep_failed_jobs_for", "capacity", "headroom"} {
+		if v, ok := state.Attributes[k]; ok && v != "" {
+			t.Errorf("%s = %q, want null when the settings were not read", k, v)
+		}
+	}
+}

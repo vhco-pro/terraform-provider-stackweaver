@@ -29,7 +29,7 @@ func resourceTFEAgentPool() *schema.Resource {
 		// Stackweaver delta: create is a CreateContext so a refused native PATCH can be a
 		// warning (see the native settings block below).
 		CreateContext: resourceTFEAgentPoolCreate,
-		Read:          resourceTFEAgentPoolRead,
+		ReadContext:   resourceTFEAgentPoolReadContext,
 		Update:        resourceTFEAgentPoolUpdate,
 		Delete:        resourceTFEAgentPoolDelete,
 		Importer: &schema.ResourceImporter{
@@ -150,11 +150,19 @@ func resourceTFEAgentPoolCreate(ctx context.Context, d *schema.ResourceData, met
 	// created and replace it on the next apply; one warning says what happened and agrees with the
 	// state that is saved.
 	keys, patchErr := agentPoolNativeCreate(ctx, d, config)
+	id := d.Id()
 	readErr := resourceTFEAgentPoolRead(d, meta)
-	return agentPoolCreateDiagnostics(d.Id(), keys, patchErr, readErr)
+	if readErr == nil && d.Id() == "" {
+		// A 404 right after a confirmed create is an unconfirmed read, not a deleted pool: the id
+		// stays, and the next refresh, which removes a pool it does not find, decides (R-16 F-03).
+		d.SetId(id)
+		readErr = fmt.Errorf("agent pool %s was not found when read back right after its creation", id)
+	}
+	return agentPoolCreateDiagnostics(id, keys, patchErr, readErr)
 }
 
-func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
+// agentPoolStockRead is go-tfe's read of the pool; a 404 clears the id.
+func agentPoolStockRead(d *schema.ResourceData, meta interface{}) error {
 	config := meta.(ConfiguredClient)
 
 	log.Printf("[DEBUG] Read configuration of agent pool: %s", d.Id())
@@ -177,9 +185,44 @@ func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
 	if err != nil {
 		return err
 	}
+	return nil
+}
+
+func resourceTFEAgentPoolRead(d *schema.ResourceData, meta interface{}) error {
+	config := meta.(ConfiguredClient)
+	if err := agentPoolStockRead(d, meta); err != nil {
+		return err
+	}
 
 	// Stackweaver delta: read the native pool settings.
+	if d.Id() == "" {
+		return nil
+	}
 	return agentPoolNativeRead(ctx, d, config)
+}
+
+// resourceTFEAgentPoolReadContext is the refresh: go-tfe's read, then the native settings. When
+// go-tfe reads the pool but the settings read fails (a 5xx, a transport error, or a 404 for a pool
+// go-tfe found), the pool stays in state with its prior settings and a warning says they are not
+// confirmed; the next refresh reads them again (R-16 F-02). go-tfe's AgentPool carries none of the
+// settings, so the second read cannot be avoided without forking go-tfe.
+func resourceTFEAgentPoolReadContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	config := meta.(ConfiguredClient)
+	if err := agentPoolStockRead(d, meta); err != nil {
+		return diag.FromErr(err)
+	}
+	if d.Id() == "" {
+		return nil
+	}
+	if err := agentPoolNativeRead(ctx, d, config); err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool settings not confirmed",
+			Detail: fmt.Sprintf("Stackweaver returned agent pool %s, but %s. Its native settings keep their last known values, "+
+				"which are not confirmed; the next refresh reads them again.", d.Id(), err),
+		}}
+	}
+	return nil
 }
 
 func resourceTFEAgentPoolUpdate(d *schema.ResourceData, meta interface{}) error {
