@@ -348,15 +348,17 @@ func scheduleTargetReplaces(typ types.String, argument string, state, plan types
 }
 
 // scheduleUnknownTargetError refuses an existing schedule whose known type's own target is unknown at
-// plan. Terraform cannot compare it with state, so it would replace the schedule, which loses its
+// plan while state holds a target. Terraform cannot compare it with state, so it would replace the schedule, which loses its
 // status and run history, even when the value resolves to the same target; a first create, which has
 // no state, may use an unknown target (R-27 F-01).
-func scheduleUnknownTargetError(typ types.String, t scheduleTargets) string {
+func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types.String) string {
 	if typ.IsNull() || typ.IsUnknown() {
 		return ""
 	}
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
-	if !ok || !t.field(rule.argument).IsUnknown() {
+	// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs a
+	// new target and is replaced in any case, so an unknown one is allowed then.
+	if !ok || !t.field(rule.argument).IsUnknown() || prior.IsNull() || prior.ValueString() == "" {
 		return ""
 	}
 	return rule.argument + " must be known at plan for an existing schedule: an unknown value would replace the schedule, " +
@@ -378,7 +380,14 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if msg := scheduleUnknownTargetError(typ, targets); msg != "" {
+	var prior types.String
+	if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok && !typ.IsUnknown() && !typ.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(rule.argument), &prior)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleUnknownTargetError(typ, targets, prior); msg != "" {
 		rule := scheduleTargetSentences[typ.ValueString()]
 		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
 	}

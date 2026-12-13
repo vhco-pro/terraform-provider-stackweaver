@@ -680,20 +680,27 @@ func TestScheduleTypeRefusedAtApply(t *testing.T) {
 }
 
 // TestScheduleUnknownTargetRefused pins R-27 F-01: an existing schedule whose own target is unknown at
-// plan is refused at plan, so it is never replaced on a value Terraform cannot compare; a known target,
-// a foreign unknown target and an unknown type pass.
+// plan is refused at plan while state holds a target, so it is never replaced on a value Terraform
+// cannot compare; a known target, a deleted (null) prior target, a foreign unknown target and an
+// unknown type pass.
 func TestScheduleUnknownTargetRefused(t *testing.T) {
 	s := types.StringValue
 	null, unknown := types.StringNull(), types.StringUnknown()
+	held := s("5c1e0a3e-7d42-4b8f-9a10-000000000001")
 	own := scheduleTargets{JobTemplateID: null, InventorySourceID: unknown, PlaybookID: null, WorkflowID: null, InventoryID: null}
-	if msg := scheduleUnknownTargetError(s("inventory_source"), own); !strings.Contains(msg, "known at plan") {
+	if msg := scheduleUnknownTargetError(s("inventory_source"), own, held); !strings.Contains(msg, "known at plan") {
 		t.Errorf("own target unknown: %q, want the refusal", msg)
 	}
-	foreign := scheduleTargets{JobTemplateID: unknown, InventorySourceID: s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), PlaybookID: null, WorkflowID: null, InventoryID: null}
-	if msg := scheduleUnknownTargetError(s("inventory_source"), foreign); msg != "" {
+	// A target Stackweaver cleared (deleted) reads null; the schedule must be replaced anyway, so an
+	// unknown replacement target is not refused.
+	if msg := scheduleUnknownTargetError(s("inventory_source"), own, null); msg != "" {
+		t.Errorf("own target unknown after the old one was deleted: %q, want no refusal", msg)
+	}
+	foreign := scheduleTargets{JobTemplateID: unknown, InventorySourceID: held, PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if msg := scheduleUnknownTargetError(s("inventory_source"), foreign, held); msg != "" {
 		t.Errorf("foreign target unknown: %q, want no refusal", msg)
 	}
-	if msg := scheduleUnknownTargetError(unknown, own); msg != "" {
+	if msg := scheduleUnknownTargetError(unknown, own, held); msg != "" {
 		t.Errorf("unknown type: %q, want no refusal", msg)
 	}
 }
