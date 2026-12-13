@@ -124,6 +124,8 @@ func TestAccStackweaverAnsibleJobTemplate_runSettings(t *testing.T) {
 	images, pool, bindings := testAccRunSettingsFixtures(t)
 	org := testAccOrganization()
 	addr := "stackweaver_ansible_job_template.jt"
+	withRetention := strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+		`resource "stackweaver_ansible_job_template" "jt" {`, "resource \"stackweaver_ansible_job_template\" \"jt\" {\n  retention_days = 30", 1)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -167,6 +169,20 @@ func TestAccStackweaverAnsibleJobTemplate_runSettings(t *testing.T) {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
+			{
+				// A retention override applies ... (R-16 F-04)
+				Config: withRetention,
+				Check:  testAccCheckJobTemplateRetention(addr, float64(30)),
+			},
+			{
+				// ... and removing it clears it: the API reads null and the next plan is empty.
+				Config: testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+				Check:  testAccCheckJobTemplateRetention(addr, nil),
+			},
+			{
+				Config:   testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+				PlanOnly: true,
+			},
 		},
 	})
 }
@@ -190,6 +206,25 @@ func testAccCheckLevelRefsCleared(addr, pathFormat string) resource.TestCheckFun
 			if v := testAccAttribute(out, k); v != nil {
 				return fmt.Errorf("%s = %v after clearing, want null", k, v)
 			}
+		}
+		return nil
+	}
+}
+
+// testAccCheckJobTemplateRetention reads the template's retention-days from the API; want nil means
+// the API holds no override.
+func testAccCheckJobTemplateRetention(addr string, want any) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		id := s.RootModule().Resources[addr].Primary.ID
+		out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/job-templates/"+id, nil, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			return fmt.Errorf("reading the template: %w", err)
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("reading the template: status %d", status)
+		}
+		if got := testAccAttribute(out, "retention-days"); got != want {
+			return fmt.Errorf("API retention-days = %v, want %v", got, want)
 		}
 		return nil
 	}
