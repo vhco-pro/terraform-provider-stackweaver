@@ -41,12 +41,12 @@ func TestTrimmedValuesRefusedAtPlan(t *testing.T) {
 				}
 				return true
 			}
-			for _, bad := range []string{"", " ", " x", "x ", "\tx", "x\n"} {
+			for _, bad := range []string{"", " ", " x", "x ", "\tx", "x\n", "\u00a0", "x\u00a0", "\u2003x", "\u3000"} {
 				if check(bad) {
 					t.Errorf("%T %s accepts %q", r, name, bad)
 				}
 			}
-			for _, good := range []string{"x", "a b", "sha256:0123"} {
+			for _, good := range []string{"x", "a b", "sha256:0123", "a\u00a0b"} {
 				if !check(good) {
 					t.Errorf("%T %s refuses %q", r, name, good)
 				}

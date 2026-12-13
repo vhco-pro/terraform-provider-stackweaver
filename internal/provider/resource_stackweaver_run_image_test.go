@@ -218,9 +218,9 @@ resource "stackweaver_run_image" "test" {
 				),
 			},
 			{
-				// A whitespace-only digest fails at plan, before any request, so the pin the API
-				// holds stays (R-8 F-01).
-				Config:      config("ansible", "ghcr.io/example/ansible-runner:2", "   "),
+				// A whitespace-only digest, Unicode whitespace included, fails at plan, before any
+				// request, so the pin the API holds stays (R-8 F-01, R-9 F-01).
+				Config:      config("ansible", "ghcr.io/example/ansible-runner:2", " \u00a0\u2003"),
 				ExpectError: regexp.MustCompile(`must\s+not\s+be\s+empty\s+or\s+start\s+or\s+end\s+with\s+whitespace`),
 			},
 			{
