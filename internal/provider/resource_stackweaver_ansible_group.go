@@ -111,6 +111,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 			"inventory_id": schema.StringAttribute{
 				Description: "ID of the owning inventory. Changing it to another inventory forces a new group; another spelling of the same inventory UUID does not, and state keeps the configured spelling.",
 				Required:    true,
+				Validators:  []validator.String{groupInventoryIDSyntax},
 				// Two spellings of one inventory UUID are the same inventory: only another inventory
 				// replaces the group (R-24 F-02).
 				PlanModifiers: []planmodifier.String{
@@ -144,7 +145,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 			},
 			"parent_id": schema.StringAttribute{
 				Description: "ID of the parent group for nested groups. Changing it moves the group in place. On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these; the API refuses during apply: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. State keeps the configured spelling of the parent's UUID. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
-				Validators:  []validator.String{groupParentNotEmpty{}},
+				Validators:  []validator.String{groupParentNotEmpty{}, groupParentIDSyntax},
 				Optional:    true,
 			},
 			"source_id": schema.StringAttribute{
@@ -183,6 +184,17 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	// (R-12 F-02, R-23 F-01).
 	if msg := groupNameLength.errorFor(plan.Name); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", msg)
+		return
+	}
+	for name, check := range map[string]struct {
+		v types.String
+		u uuidSyntax
+	}{"inventory_id": {plan.InventoryID, groupInventoryIDSyntax}, "parent_id": {plan.ParentID, groupParentIDSyntax}} {
+		if msg := check.u.errorFor(check.v); msg != "" {
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Invalid id", msg)
+		}
+	}
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
@@ -281,6 +293,10 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	var priorParent types.String
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &priorParent)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupParentIDSyntax.errorFor(plan.ParentID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Invalid id", msg)
 		return
 	}
 	// "" names no group on every update, a top-level group's included (R-24 F-06).
@@ -406,7 +422,11 @@ func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsible
 	var diags diag.Diagnostics
 	opts.Name = changedString(plan.Name, state.Name)
 	opts.Description = changedString(plan.Description, state.Description)
-	opts.ParentID = changedString(plan.ParentID, state.ParentID)
+	// Two spellings of one parent UUID are the same parent: sending it would move back a group
+	// another writer moved after the plan (R-25 F-04).
+	if !keepIDSpelling(state.ParentID, plan.ParentID).Equal(state.ParentID) {
+		opts.ParentID = changedString(plan.ParentID, state.ParentID)
+	}
 	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
 		vars, d := mapVariables(ctx, plan.Variables)
 		diags.Append(d...)

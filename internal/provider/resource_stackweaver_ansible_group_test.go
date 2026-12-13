@@ -67,7 +67,7 @@ func TestGroupParentEmptyRefused(t *testing.T) {
 	if msg := check(""); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "leave parent_id out") || !strings.Contains(msg, "remove its resource block") {
 		t.Errorf("parent_id = \"\": %q, want the refusal with its alternatives", msg)
 	}
-	if msg := check("grp-parent"); msg != "" {
+	if msg := check("5c1e0a3e-7d42-4b8f-9a10-000000000002"); msg != "" {
 		t.Errorf("parent_id = grp-parent: %q, want no error", msg)
 	}
 }

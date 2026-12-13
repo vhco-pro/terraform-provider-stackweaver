@@ -163,11 +163,11 @@ func TestRefusalsAtApplyBeforeAnyWrite(t *testing.T) {
 	t.Run("group parent", func(t *testing.T) {
 		r := NewAnsibleGroupResource()
 		api := configuredRefusalResource(t, r)
-		plan, _ := objectWith(t, r, map[string]attr.Value{"inventory_id": s("inv-1"), "name": s("child"), "parent_id": s("")})
+		plan, _ := objectWith(t, r, map[string]attr.Value{"inventory_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "name": s("child"), "parent_id": s("")})
 		assertRefusedBeforeWrite(t, "create with an empty parent", r, api, plan, nil, "parent_id must name a group")
-		_, state := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("child"), "parent_id": s("g-parent")})
+		_, state := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "name": s("child"), "parent_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000002")})
 		for _, v := range []attr.Value{s(""), types.StringNull()} {
-			plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("inv-1"), "name": s("child"), "parent_id": v})
+			plan, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "name": s("child"), "parent_id": v})
 			assertRefusedBeforeWrite(t, "update removing the parent", r, api, plan, &state, "cannot detach a group from its parent in place")
 		}
 	})
@@ -586,4 +586,70 @@ func TestScheduleTimezoneNotEmpty(t *testing.T) {
 		"inventory_source_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *"), "timezone": s("")})
 	assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "timezone must not be empty")
 	assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "timezone must not be empty")
+}
+
+// TestGroupIDSyntax pins R-25 F-02: a known inventory_id or parent_id that uuid.Parse refuses fails at
+// plan with the API's sentence ("Invalid inventory ID", "Invalid parent group ID"), and one that
+// resolves only at apply is refused before any request.
+func TestGroupIDSyntax(t *testing.T) {
+	var gresp resource.SchemaResponse
+	NewAnsibleGroupResource().Schema(context.Background(), resource.SchemaRequest{}, &gresp)
+	refusal := func(attrName, v string) string {
+		a, ok := gresp.Schema.Attributes[attrName].(rschema.StringAttribute)
+		if !ok {
+			t.Fatalf("%s is missing", attrName)
+		}
+		for _, val := range a.Validators {
+			resp := &validator.StringResponse{}
+			val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root(attrName), ConfigValue: types.StringValue(v)}, resp)
+			if resp.Diagnostics.HasError() {
+				return resp.Diagnostics.Errors()[0].Detail()
+			}
+		}
+		return ""
+	}
+	if got := refusal("inventory_id", "not-a-uuid"); !strings.HasPrefix(got, "Invalid inventory ID") {
+		t.Errorf("inventory_id not-a-uuid: %q, want the API's \"Invalid inventory ID\"", got)
+	}
+	if got := refusal("parent_id", "not-a-uuid"); !strings.HasPrefix(got, "Invalid parent group ID") {
+		t.Errorf("parent_id not-a-uuid: %q, want the API's \"Invalid parent group ID\"", got)
+	}
+	for _, ok := range []string{"5c1e0a3e-7d42-4b8f-9a10-000000000001", "5C1E0A3E-7D42-4B8F-9A10-000000000001"} {
+		if got := refusal("inventory_id", ok) + refusal("parent_id", ok); got != "" {
+			t.Errorf("%s refused: %q", ok, got)
+		}
+	}
+	s := types.StringValue
+	r := NewAnsibleGroupResource()
+	api := configuredRefusalResource(t, r)
+	inv := "5c1e0a3e-7d42-4b8f-9a10-000000000001"
+	bad, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s("not-a-uuid"), "name": s("web")})
+	assertRefusedBeforeWrite(t, "create with a late malformed inventory_id", r, api, bad, nil, "Invalid inventory ID")
+	badParent, _ := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s(inv), "name": s("web"), "parent_id": s("not-a-uuid")})
+	assertRefusedBeforeWrite(t, "create with a late malformed parent_id", r, api, badParent, nil, "Invalid parent group ID")
+	_, attached := objectWith(t, r, map[string]attr.Value{"id": s("g-1"), "inventory_id": s(inv), "name": s("web"), "parent_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000002")})
+	assertRefusedBeforeWrite(t, "update with a late malformed parent_id", r, api, badParent, &attached, "Invalid parent group ID")
+}
+
+// TestGroupUpdateParentSpelling pins R-25 F-04: an update whose parent_id differs from state only in
+// spelling sends no parent relationship, so it cannot move a group another writer moved back.
+func TestGroupUpdateParentSpelling(t *testing.T) {
+	state := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
+		Description: types.StringValue(""), Variables: types.MapNull(types.StringType),
+		ParentID: types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002"), SourceID: types.StringNull(),
+		CreatedAt: types.StringValue("c"), UpdatedAt: types.StringValue("u")}
+	plan := state
+	plan.ParentID = types.StringValue("5C1E0A3E-7D42-4B8F-9A10-000000000002")
+	plan.Description = types.StringValue("changed")
+	opts, d := groupUpdateOptions(context.Background(), plan, state)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if opts.ParentID != nil {
+		t.Errorf("a spelling-only parent change sends parent %q, want none", *opts.ParentID)
+	}
+	plan.ParentID = types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000003")
+	if opts, _ := groupUpdateOptions(context.Background(), plan, state); opts.ParentID == nil {
+		t.Error("another parent sends nothing, want the new parent")
+	}
 }

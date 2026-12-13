@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -57,5 +59,39 @@ func (n nameLength) MarkdownDescription(ctx context.Context) string { return n.D
 func (n nameLength) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if msg := n.errorFor(req.ConfigValue); msg != "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid name", msg)
+	}
+}
+
+// uuidSyntax refuses a known id that uuid.Parse, which the API uses, does not accept, with the API's
+// sentence, so a replacement onto a mistyped id fails at plan and keeps the object (R-25 F-02). ""
+// is left to the attribute's own rule.
+type uuidSyntax struct {
+	sentence, argument string
+}
+
+// groupInventoryIDSyntax and groupParentIDSyntax carry the group create handler's refusals
+// (backend/internal/api/v2/handlers/ansible/groups.go:140-165 at 70610744d).
+var (
+	groupInventoryIDSyntax = uuidSyntax{"Invalid inventory ID", "inventory_id"}
+	groupParentIDSyntax    = uuidSyntax{"Invalid parent group ID", "parent_id"}
+)
+
+func (u uuidSyntax) errorFor(v types.String) string {
+	if v.IsNull() || v.IsUnknown() || (u.argument == "parent_id" && v.ValueString() == "") {
+		return ""
+	}
+	if _, err := uuid.Parse(v.ValueString()); err != nil {
+		return u.sentence + ": " + u.argument + " must be a UUID, the id Stackweaver gave the " + map[string]string{"inventory_id": "inventory", "parent_id": "parent group"}[u.argument] + "."
+	}
+	return ""
+}
+
+func (u uuidSyntax) Description(context.Context) string { return "a UUID" }
+
+func (u uuidSyntax) MarkdownDescription(ctx context.Context) string { return u.Description(ctx) }
+
+func (u uuidSyntax) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if msg := u.errorFor(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid id", msg)
 	}
 }
