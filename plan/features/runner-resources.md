@@ -739,6 +739,8 @@ cannot pass without exercising its criteria (`missingFixtureAction`, `TestRunner
       Evidence: before `a0488d5` the unit test failed to build; after it, it passes. With `TF_ACC` set and `STACKWEAVER_ACC_LAUNCHER` emptied, `TestAccStackweaverAgentPoolJITToken_basic` failed with "missing fixture: set STACKWEAVER_ACC_LAUNCHER; a runner acceptance run does not skip a test it selected"; without `TF_ACC` the acceptance tests are left out as before.
 - [x] T64 `website/docs/r/identity_binding.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/data-sources/tfe_agent_pool.md`, this document - R-17 F-01, F-02 and F-05 in the docs and criteria (AC-05, AC-07, AC-12)
       Evidence: `0854706`; D2 and the data source spec no longer say a failed settings read fails the lookup.
+- [x] T65 full acceptance run after the R-17 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `f9126ce` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 45 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables and is not a runner test, so it still skips); the cross-pool VCS inventory test is the new one, and no runner test skipped. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
