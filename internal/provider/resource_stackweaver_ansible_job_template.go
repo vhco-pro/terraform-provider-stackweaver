@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -334,9 +335,11 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Computed:    true,
 			},
 			"retention_days": schema.Int64Attribute{
-				Description: "Per-template job retention override in days. 0 keeps jobs forever. Omit, or remove, to inherit the organization setting, which can delete old jobs. Must not be negative; a negative override an earlier provider stored also keeps jobs forever, so set 0 to keep that history.",
-				Optional:    true,
-				Validators:  []validator.Int64{retentionRange{}},
+				Description:   "Per-template job retention override in days. 0 keeps jobs forever; -1 removes the override so the template inherits the organization setting, which can delete old jobs. Left out, the provider keeps the value Stackweaver holds. Other negative values are refused.",
+				Optional:      true,
+				Computed:      true,
+				Validators:    []validator.Int64{retentionRange{}},
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"job_slice_count": schema.Int64Attribute{
 				Description: "Number of job slices. Defaults to 1; a value greater than 1 slices the launch.",
@@ -457,7 +460,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    int(plan.TimeoutSeconds.ValueInt64()),
 		AllowSimultaneous: plan.AllowSimultaneous.ValueBool(),
-		RetentionDays:     int64PtrFromPlan(plan.RetentionDays),
+		RetentionDays:     retentionForCreate(plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		RunImageID:        plan.RunImageID.ValueString(),
 		IdentityBindingID: plan.IdentityBindingID.ValueString(),
@@ -493,6 +496,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	}
 	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
 	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -531,6 +535,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Read(ctx context.Context, req re
 	}
 	model.RunImageID = keepIDSpelling(state.RunImageID, model.RunImageID)
 	model.IdentityBindingID = keepIDSpelling(state.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(state.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -601,7 +606,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    &timeoutSeconds,
 		AllowSimultaneous: &allowSimultaneous,
-		RetentionDays:     retentionForUpdate(plan.RetentionDays, state.RetentionDays),
+		RetentionDays:     retentionForUpdate(plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
 		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
@@ -627,6 +632,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	}
 	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
 	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -658,33 +664,47 @@ func (r *resourceStackweaverAnsibleJobTemplate) ImportState(ctx context.Context,
 	importAnsibleOrganization(ctx, req, resp, r.config.Organization)
 }
 
-// retentionForUpdate is what an update sends for retention_days: the configured value, or -1, the
-// API's clear value (playbooks.go:1334-1339 at 70610744d), when the configuration removes a value the
-// state holds, so the template inherits the organization setting again (R-16 F-04).
-func retentionForUpdate(plan, state types.Int64) *int {
-	if !plan.IsNull() && !plan.IsUnknown() {
-		v := int(plan.ValueInt64())
-		return &v
+// retentionForCreate is what a create sends for retention_days: a value of 0 or more as it is, and
+// nothing for -1 (inherit) or a value left out, so no override is stored (R-18 F-01).
+func retentionForCreate(plan types.Int64) *int {
+	if plan.IsNull() || plan.IsUnknown() || plan.ValueInt64() < 0 {
+		return nil
 	}
-	if plan.IsNull() && !state.IsNull() && !state.IsUnknown() {
-		inherit := -1
-		return &inherit
-	}
-	return nil
+	v := int(plan.ValueInt64())
+	return &v
 }
 
-// retentionError refuses a known negative retention_days: the API reads a negative value as clearing
-// the override, so it would read back null and fail the apply. A negative override an earlier provider
-// stored keeps jobs forever (CleanupExpiredJobs deletes only under a positive retention), so the
-// refusal points to 0, which keeps them forever too, and warns that removing the argument inherits
-// (R-17 F-01). A stored negative value reads back as it is, so the plan shows its change to 0.
+// retentionForUpdate is what an update sends for retention_days: the planned value, -1 included,
+// which is the API's clear value (playbooks.go:1334-1339 at 70610744d). Left out of the
+// configuration, the plan carries the stored value (Optional and Computed, UseStateForUnknown), so an
+// update sends it back unchanged and never clears an override by omission (R-18 F-01).
+func retentionForUpdate(plan types.Int64) *int {
+	if plan.IsNull() || plan.IsUnknown() {
+		return nil
+	}
+	v := int(plan.ValueInt64())
+	return &v
+}
+
+// retentionState is retention_days in state after a write or read: a configured -1 stays -1 while the
+// API holds no override (the API reads the cleared override as null); any value the API holds is read
+// as it is, so an override set elsewhere shows as drift.
+func retentionState(prior, api types.Int64) types.Int64 {
+	if api.IsNull() && !prior.IsNull() && !prior.IsUnknown() && prior.ValueInt64() == -1 {
+		return prior
+	}
+	return api
+}
+
+// retentionError refuses a known negative retention_days other than -1. Stackweaver reads a negative
+// value on an update as clearing the override, and stores it as it is on a create, where it keeps
+// jobs forever, so only -1, the documented inherit value, is accepted (R-18 F-01).
 func retentionError(v types.Int64) string {
-	if v.IsNull() || v.IsUnknown() || v.ValueInt64() >= 0 {
+	if v.IsNull() || v.IsUnknown() || v.ValueInt64() >= -1 {
 		return ""
 	}
-	return "retention_days must not be negative. A negative value, which earlier providers sent, keeps this template's jobs forever; " +
-		"to keep that history, set retention_days = 0, which also keeps jobs forever. Remove the argument only to inherit the " +
-		"organization setting, which can delete old jobs."
+	return "retention_days must be 0 or more, or -1 to inherit the organization setting. Stackweaver reads another " +
+		"negative value as clearing the override, which can delete old jobs; 0 keeps jobs forever."
 }
 
 // retentionRange applies retentionError at plan; a value only known at apply is refused there.
