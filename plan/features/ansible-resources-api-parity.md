@@ -738,6 +738,8 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-04: The state upgrade from provider 0.4.1 refuses a stored `config` with keys other than the four launch values, and no recovery path is documented or tested; tracked in [vhco-pro/terraform-provider-stackweaver#56](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/56). From: R-8 F-07, deferred at acceptance. Verdict: pending.
 - D-05: No pre-merge check builds the signed provider packages through the release configuration without publishing; tracked in [vhco-pro/terraform-provider-stackweaver#57](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/57). From: R-8 F-12, deferred at acceptance. Verdict: pending.
 - D-06: The schedule enabled argument, reconciled through the enable and disable actions, after Stackweaver can create a schedule disabled (michielvha/stackweaver#1324); tracked in [vhco-pro/terraform-provider-stackweaver#60](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/60). From: owner cut on 2026-12-13. Verdict: pending.
+- D-07: Telling a job template's legacy `retention_days = -1` (stored by provider 0.4.1, which keeps jobs forever) apart from a configured `-1` that now means inherit. From: R-18 F-01, stated limit. Verdict: pending.
+- D-08: The credential registry page still calls `ssh_private_key`, `vault_password`, `become_password` and the cloud secrets write-only, although Terraform keeps them in state; pre-existing wording outside this feature's changes. From: R-18 F-05, deferred at acceptance. Verdict: pending.
 
 ## Review Log
 
