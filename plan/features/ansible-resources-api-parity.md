@@ -900,6 +900,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-19 | spec | `7f73165` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 6 blocking; revising |
 | 2026-12-13 | R-20 | spec | `670880a` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 5 blocking; F-01 needs a Stackweaver change, the rest revising |
 | 2026-12-13 | R-21 | spec | `e5deae1` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 3 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-22 | spec | `9d4e60a` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 3 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1845,3 +1846,40 @@ SEVERITY: should-fix
 WHERE: Design D5, AC-05, Test Plan AC-05
 EVIDENCE: The acceptance test changes all four launch fields together, removes `limit` on its own and then removes the three remaining fields together (`internal/provider/resource_stackweaver_ansible_schedule_test.go:173-185,209-231`). A provider that retains `extra_vars`, `tags` or `skip_tags` when that field alone is removed can pass the sequence if it sends `{}` when all fields are absent. A stale `tags` or `skip_tags` override changes which tasks the next scheduled job runs.
 PROPOSAL: Add table-driven cases that remove `extra_vars`, `tags` and `skip_tags` individually and assert that the PATCH omits the removed key and preserves every other launch value.
+
+### R-22
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: AC-09 promises that a move succeeds if the destination accepts manual groups and the parent is omitted or belongs to the destination. Stackweaver also refuses a name already in use in that inventory (`70610744d:core/services/ansible/inventory.go:508-535`). The move plan checks no destination names (`internal/provider/resource_stackweaver_ansible_group.go:350-370`). An operator can follow the documented checks and still lose the original group and its host and child links before the destination rejects the create.
+PROPOSAL: Require the name to be available in the destination and add that check to the operator guidance. Add a replacement case with a duplicate name and verify the refusal and the fate of the original group.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-05, Test Plan AC-05, schedule registry page Replacing a schedule
+EVIDENCE: The replacement guide lists four causes of a create refusal after planning. Stackweaver also rejects an empty schedule name on create (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:86-105`), while PATCH accepts it and saves it (`schedules.go:113-125`, `core/services/ansible/scheduler.go:1052-1066`). The provider requires `name` but does not check its length (`internal/provider/resource_stackweaver_ansible_schedule.go:468-471`). A schedule can therefore have an empty name from an earlier successful apply, then be deleted before a replacement with an otherwise valid target fails.
+PROPOSAL: Check the create-time name constraint when planning a replacement with a known name, and tell operators how to correct an existing empty name. Verify that a target change on such a schedule keeps the original.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, Task T95, schedule resource spec type row and registry page Replacing a schedule
+EVIDENCE: The R-21 revision says Stackweaver validates cron and timezone only on create. `UpdateSchedule` calls the same `validateTiming` function whenever the PATCH contains either field (`70610744d:core/services/ansible/scheduler.go:1070-1079`). The provider sends both on an in-place timing edit (`internal/provider/resource_stackweaver_ansible_schedule.go:813-823`). The invalid-cron replacement test exercises only the create path.
+PROPOSAL: State that cron and timezone are validated on both POST and PATCH, while the date window is checked on POST. Keep the replacement proof and check that a refused in-place timing edit preserves the existing schedule and its timing.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: AC-09, Test Plan AC-09, Task T94
+EVIDENCE: AC-09 includes a successful move under a parent in the destination and refusal of a move into a constructed inventory. The successful move test always omits `parent_id`, and the refusal test covers a VCS destination and a parent in the wrong inventory (`internal/provider/resource_stackweaver_ansible_group_test.go:457-512,743-765`). Those checks can pass if replacement drops a valid destination parent or mishandles the constructed-inventory refusal, which is a separate API branch (`70610744d:core/services/ansible/inventory.go:311-318`).
+PROPOSAL: Add a move that reads back the new parent relationship and a move to a constructed inventory that verifies the API refusal.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D9, Test Plan AC-09 and AC-10, host and group registry pages under Updates and inventory syncs
+EVIDENCE: Both registry pages say the next plan shows a concurrent edit to an unsent field as a difference from the configuration (`website/docs/r/ansible_host.html.markdown:74-78`, `website/docs/r/ansible_group.html.markdown:108-112`). The AC-09 proof specifies a different result for an omitted `hostname`: refresh records the change in `resource_drift` and the plan remains empty. An operator looking for a proposed change could miss the recorded drift.
+PROPOSAL: Say that refresh records the other writer's value as drift. Explain that Terraform may have no change to apply when the field is omitted from the configuration.
