@@ -711,12 +711,31 @@ resource "stackweaver_ansible_inventory" "vcs" {
   inventory_path = "ansible-examples/inventory/test.ini"
 }
 
+resource "stackweaver_ansible_inventory" "constructed" {
+  organization        = %[1]q
+  name                = %[6]q
+  type                = "constructed"
+  source_vars         = "plugin: constructed"
+  input_inventory_ids = [stackweaver_ansible_inventory.a.id]
+}
+
 resource "stackweaver_ansible_group" "parent" {
   inventory_id = stackweaver_ansible_inventory.a.id
   name         = "parent"
 }
-`, org, testAccName("grp-mv-a"), testAccName("grp-mv-b"), testAccName("grp-mv-vcs"), vcs[1])
-	group := func(inventory, parent string) string {
+
+# A group of the destination: a parent there, and a group whose name a move would duplicate.
+resource "stackweaver_ansible_group" "b_parent" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "b-parent"
+}
+
+resource "stackweaver_ansible_group" "b_web" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "web-taken"
+}
+`, org, testAccName("grp-mv-a"), testAccName("grp-mv-b"), testAccName("grp-mv-vcs"), vcs[1], testAccName("grp-mv-con"))
+	named := func(name, inventory, parent string) string {
 		line := ""
 		if parent != "" {
 			line = "\n  parent_id    = " + parent
@@ -724,10 +743,11 @@ resource "stackweaver_ansible_group" "parent" {
 		return base + fmt.Sprintf(`
 resource "stackweaver_ansible_group" "g" {
   inventory_id = %s
-  name         = "web"%s
+  name         = %q%s
 }
-`, inventory, line)
+`, inventory, name, line)
 	}
+	group := func(inventory, parent string) string { return named("web", inventory, parent) }
 	var oldID string
 	gone := func(when string) func() {
 		return func() {
@@ -761,8 +781,54 @@ resource "stackweaver_ansible_group" "g" {
 			},
 			{
 				PreConfig: gone("after the move keeping the original parent"),
-				Config:    base,
+				Config:    group("stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
+				Check:     keep,
 			},
+			{
+				// A constructed destination refuses manual groups (R-22 F-04).
+				Config:      group("stackweaver_ansible_inventory.constructed.id", ""),
+				ExpectError: regexp.MustCompile(`constructed\s+inventories\s+are\s+built\s+from\s+their\s+inputs`),
+			},
+			{
+				PreConfig: gone("after the move into a constructed inventory"),
+				Config:    named("web-taken", "stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
+				Check:     keep,
+			},
+			{
+				// The name is already used in the destination (R-22 F-01).
+				Config:      named("web-taken", "stackweaver_ansible_inventory.b.id", ""),
+				ExpectError: regexp.MustCompile(`a\s+group\s+named\s+"web-taken"\s+already\s+exists\s+in\s+this\s+inventory`),
+			},
+			{
+				PreConfig: gone("after the move onto a name the destination uses"),
+				Config:    group("stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
+				Check:     keep,
+			},
+			{
+				// An eligible move under a parent of the destination succeeds and reads the parent
+				// back (R-22 F-04).
+				Config: group("stackweaver_ansible_inventory.b.id", "stackweaver_ansible_group.b_parent.id"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.b", "id"),
+					resource.TestCheckResourceAttrPair(addr, "parent_id", "stackweaver_ansible_group.b_parent", "id"),
+					func(s *terraform.State) error {
+						id := s.RootModule().Resources[addr].Primary.ID
+						doc, _, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+id, nil, token)
+						if err != nil {
+							return err
+						}
+						data, _ := doc["data"].(map[string]any)
+						rels, _ := data["relationships"].(map[string]any)
+						p, _ := rels["parent"].(map[string]any)
+						pd, _ := p["data"].(map[string]any)
+						if want := s.RootModule().Resources["stackweaver_ansible_group.b_parent"].Primary.ID; pd["id"] != want {
+							return fmt.Errorf("the API reads parent %v, want %s", pd["id"], want)
+						}
+						return nil
+					},
+				),
+			},
+			{Config: group("stackweaver_ansible_inventory.b.id", "stackweaver_ansible_group.b_parent.id"), PlanOnly: true},
 		},
 	})
 }
