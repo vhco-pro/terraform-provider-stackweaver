@@ -386,12 +386,12 @@ func TestScheduleTargetSyntax(t *testing.T) {
 // TestScheduleTypeOneOf pins R-21 F-02: a known type other than the API's five fails at plan, so a
 // typo in a replacement keeps the schedule.
 func TestScheduleTypeOneOf(t *testing.T) {
-	attr, ok := scheduleSchema(1).Attributes["type"].(rschema.StringAttribute)
+	typeAttr, ok := scheduleSchema(1).Attributes["type"].(rschema.StringAttribute)
 	if !ok {
 		t.Fatal("type is missing")
 	}
 	check := func(v string) bool {
-		for _, val := range attr.Validators {
+		for _, val := range typeAttr.Validators {
 			resp := &validator.StringResponse{}
 			val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("type"), ConfigValue: types.StringValue(v)}, resp)
 			if resp.Diagnostics.HasError() {
