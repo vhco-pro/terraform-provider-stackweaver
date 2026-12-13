@@ -503,7 +503,9 @@ at plan time, and takes the response only for computed fields (`updated_at`) and
 planned value was unknown, such as `variables` when the configuration leaves it out. Taking the
 whole response would fail the apply with Terraform's inconsistent-result error whenever another
 writer changed an unsent attribute between plan and apply; keeping the planned value lets the next
-refresh show that writer's value as drift. A host or group a sync
+refresh show that writer's value as drift; when the attribute is left out of the configuration the
+plan can then be empty, and the host and group pages tell operators to read the drift note (R-22 F-05).
+A host or group a sync
 removed while the write waited answers 404, which update reports and the next read removes from
 state, as reads already do.
 
