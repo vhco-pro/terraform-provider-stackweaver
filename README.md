@@ -88,8 +88,9 @@ to 0. If you already set any of them through the Stackweaver UI or API, add the 
 configuration before your first apply with the new provider; the first plan then shows no change for
 them. Read the values from the plan, which shows each one being cleared, or from the UI.
 
-A job template's `retention_days` left out of the configuration keeps the value Stackweaver holds, so
-an upgrade with an unchanged configuration never changes it. `0` keeps jobs forever, and `-1` removes
+A job template's `retention_days` left out of the configuration is never sent, so the value
+Stackweaver holds stays as it is, whatever another writer set, and an upgrade with an unchanged
+configuration never changes it. `0` keeps jobs forever, and `-1` removes
 the override so the template inherits the organization's retention, which can delete old jobs. An
 earlier provider could store another negative value, which keeps jobs forever; the new provider
 refuses it, so set `0` to keep that history. A template an earlier provider created with `-1` also
@@ -102,7 +103,7 @@ history. To inherit, apply `0` first and then `-1`.
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
 `config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
 first plan and moves the stored values into the new attributes, so the plan shows no change once your
-configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+configuration matches, except for a rounded number described below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
 values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
 its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or

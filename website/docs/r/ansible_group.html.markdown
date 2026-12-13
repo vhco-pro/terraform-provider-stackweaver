@@ -68,7 +68,8 @@ The following arguments are supported:
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
   moves the group under the other parent in place. Removing it from an existing
   group, or setting it to `""`, fails at plan, or at apply before any request when a value is only known then, because Stackweaver cannot detach a
-  group from its parent in place. To make the group top-level:
+  group from its parent in place. On an in-place update the group stays under its parent; a
+  replacement is the exception described below. To make the group top-level:
 
   1. Remove the group's resource block, and apply. Stackweaver deletes the group:
      its host memberships are removed, and its child groups become top-level
@@ -80,15 +81,11 @@ The following arguments are supported:
   `parent_id` from a value that is only known during apply and resolves to `""`,
   the provider refuses the new group before any request, but in the default order
   Terraform has already destroyed the old group: its host memberships are removed
-  and its child groups become top-level groups. To keep the old group until the
-  new one exists, make `parent_id` known at plan (apply the resource it comes from
-  first, for example with `-target`), or set `create_before_destroy`:
-
-  ```hcl
-  lifecycle {
-    create_before_destroy = true
-  }
-  ```
+  and its child groups become top-level groups. To keep the old group, make
+  `parent_id` known at plan (apply the resource it comes from first, for example
+  with `-target`). With `create_before_destroy`, the failed apply leaves the old
+  group in place as a deposed object, but the next plan includes deleting it;
+  check the next plan for that deletion before you apply it.
 
 ## Attributes Reference
 

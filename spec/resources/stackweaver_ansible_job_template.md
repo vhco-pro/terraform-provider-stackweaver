@@ -63,7 +63,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = no timeout |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
 | `job_slice_count` | int | Optional+Computed | no | `1` | no | `job-slice-count`; normalized (>1 slices the launch) |
-| `retention_days` | int | Optional+Computed | no | - (the value Stackweaver holds) | no | `retention-days`; left out, `UseStateForUnknown` keeps the stored value, so an update sends it back unchanged and never clears it by omission; `0` keeps jobs forever; `-1` inherits: a create omits it and an update sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and state keeps -1 while the API reads null; another negative value is refused at plan, or at apply before any request when late, because the API reads it as clearing the override; a stored negative value reads back as it is, so a `-1` provider 0.4.1 stored at create (`playbooks.go:1124`), which keeps jobs forever, plans no change while `-1` is configured (Scope stated limit, R-18 F-01); applying `0` and then `-1` inherits |
+| `retention_days` | int | Optional+Computed | no | - (the value Stackweaver holds) | no | `retention-days`; left out of the configuration, an update omits `retention-days` (decided from the configuration, not the plan), so the value the API holds, including one another writer set after the plan, stays and is read into state; there is no `UseStateForUnknown`, so a plan with other changes shows it as known after apply (R-19 F-01); `0` keeps jobs forever; `-1` inherits: a create omits it and an update sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and state keeps -1 while the API reads null; another negative value is refused at plan, or at apply before any request when late, because the API reads it as clearing the override; a stored negative value reads back as it is, so a `-1` provider 0.4.1 stored at create (`playbooks.go:1124`), which keeps jobs forever, plans no change while `-1` is configured (Scope stated limit, R-18 F-01); applying `0` and then `-1` inherits |
 | `schedule_enabled` | bool | Optional | no | `false` | no | `schedule-enabled` |
 | `schedule_cron` | string | Optional | no | `""` | no | `schedule-cron`; cron expression |
 | `allow_callbacks` | bool | Optional+Computed | no | `false` | no | `allow-callbacks`; **update-only input** (not settable on create) |
@@ -88,7 +88,8 @@ request struct - it is **not** a manageable attribute today (flag below).
 - **Update:** `PATCH /ansible/job-templates/:id` - pointer/optional JSON:API attributes; adds
   `allow-callbacks` and `launch-on-webhook` over the create set. `run-image-id` and
   `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state holds
-  a value (clears the level so it inherits), and are omitted when both are null. Relationships (playbook,
+  a value (clears the level so it inherits), and are omitted when both are null. `retention-days` is
+  sent only when the configuration sets `retention_days`. Relationships (playbook,
   inventory, credential, agent-pool) are re-settable. `project_id` is not updatable → ForceNew.
 - **Delete:** `DELETE /ansible/job-templates/:id` → `204`.
 - **List (read/import helpers):** `GET /organizations/:name/ansible/job-templates`,

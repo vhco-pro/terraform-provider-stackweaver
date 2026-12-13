@@ -108,28 +108,27 @@ configuration removes it from the schedule, so the job uses the template's value
 
 ### Replacing a schedule
 
-Changing `type` or the target replaces the schedule. When the new configuration breaks one of the
-rules above and its values are known at plan, the plan fails and the schedule stays. When a value
-only resolves during apply, such as a `type` taken from a resource created in the same run, the
-provider refuses the new schedule only after Terraform has planned to replace the old one: by default
-Terraform destroys the old schedule first, and with `create_before_destroy` it keeps the old schedule
-through the failed apply but destroys it on the next one. To keep the schedule, apply the resources
-those values come from first (for example with `-target`), so the values are known when you plan the
-replacement.
+Changing `type` or the target replaces the schedule. The plan checks what the configuration says:
+that exactly one target is set, that it matches `type`, that it is a UUID (a mistyped id fails with
+Stackweaver's sentence, such as `Invalid inventory-id`), and the launch argument rules. When the new
+configuration breaks one of these rules and its values are known at plan, the plan fails and the
+schedule stays.
 
-The plan checks only what the configuration says: that exactly one target is set, that it matches
-`type`, and the launch argument rules. Whether an `inventory_sync` target can be synced (a VCS inventory
-with a connection and an applied sync) is checked by Stackweaver only when it creates the new schedule.
-A replacement onto an inventory that fails this check therefore passes the plan, and in the default
-order Terraform has already destroyed the old schedule when the create is refused. Before you replace
-an `inventory_sync` schedule, read the new inventory (its type, its VCS connection and its last sync),
-or set `create_before_destroy` so the old schedule stays until the new one exists:
+Two cases pass the plan and are refused only when the provider creates the new schedule:
 
-```hcl
-lifecycle {
-  create_before_destroy = true
-}
-```
+* A value that resolves during apply, such as a `type` taken from a resource created in the same run.
+* An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
+  VCS inventory with a connection, a repository and a path that has synced once.
+
+In Terraform's default order the old schedule is destroyed before that create, so the apply fails
+with the old schedule already gone. With `create_before_destroy`, the failed apply leaves the old
+schedule in Stackweaver, and Terraform records it as deposed. That is not a lasting guarantee: the
+next plan includes deleting the deposed schedule, and applying it removes it, whether or not the new
+schedule was created. Check the next plan for that deletion before you apply it.
+
+To keep the schedule, avoid both cases before you plan the replacement: apply the resources the values
+come from first (for example with `-target`), so they are known at plan, and read the new inventory of
+an `inventory_sync` schedule (its type, its VCS connection and its last sync).
 
 ## Attributes Reference
 
@@ -168,7 +167,8 @@ limit      = "webservers"
 ```
 
 The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+attributes, so the plan shows no change once the configuration matches, except for a rounded number described
+below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
 values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
 its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or

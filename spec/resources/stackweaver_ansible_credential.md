@@ -18,8 +18,10 @@ compat_doc: n/a (native surface; source of record is this spec + core/models/ans
 scoped to an organization (optionally narrowed to a project) that job templates, jobs, and inventory
 sources attach for host access, vault decryption, or cloud-inventory auth, and that launchers use to
 pull run images (`registry`). Supported types: `ssh`, `vault`, `machine-ssh`, `aws`, `azure`, `gcp`,
-`vmware`, `registry`. All secret material is
-AES-256-GCM encrypted at rest and **never returned by the API** - see the write-only pattern below.
+`vmware`, `registry`. Stackweaver stores all secret material AES-256-GCM encrypted at rest, and
+credential CRUD responses never return it. Terraform keeps each sensitive value in state, and an
+authorized launcher can receive a `registry` credential's password to pull run images (see the secret
+pattern below).
 Model: `core/models/ansible_credential.go` (`AnsibleCredential`).
 
 ## Client approach
@@ -31,11 +33,11 @@ attribute keys and a `project` relationship - see the handler in
 `backend/internal/api/v2/handlers/ansible/credentials.go`. The native client marshals that envelope
 (confirm exact keys against the handler at implement time).
 
-## Write-only secret pattern (CRITICAL)
+## Secret pattern (CRITICAL)
 
 Every secret field on the model is tagged `json:"-"` (`SSHPrivateKey`, `SSHPassphrase`, `Password`,
 `VaultPassword`, `BecomePassword`, `AWSAccessKeyID`, `AWSSecretAccessKey`, `AzureClientSecret`,
-`GCPServiceAccount`). These are **accepted on write and never echoed on read**. The API instead
+`GCPServiceAccount`). These are **accepted on write and never returned in credential CRUD responses**. The API instead
 surfaces four presence booleans - `has-ssh-private-key`, `has-password`, `has-vault-password`,
 `has-become-password` - and nothing for the AWS/Azure/GCP secrets.
 
@@ -85,7 +87,7 @@ Provider consequences:
 ## Wire contract
 
 - **Create:** `POST /organizations/:name/ansible/credentials` - attributes: `name`, `description?`,
-  `credential-type` (one of the eight types in the schema), `username?`, the nine write-only secret attributes (`ssh-private-key`,
+  `credential-type` (one of the eight types in the schema), `username?`, the nine secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
   `azure-client-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
@@ -98,7 +100,8 @@ Provider consequences:
   referenced by a job template, job, or inventory source.
 - **JSON:API type:** `ansible-credentials`. Response `relationships` always includes `organization`;
   `project` is set on the request, not echoed in the response relationships. Secret attributes are
-  write-only (accepted, never returned). `vault_id` exists on the model but is **not** wired into the
+  accepted on write and never returned in credential CRUD responses; the launcher pull-credential
+  route returns a `registry` credential's password to an authorized launcher. `vault_id` exists on the model but is **not** wired into the
   create/update request structs (see divergences).
 
 ## Acceptance criteria (these ARE the test)

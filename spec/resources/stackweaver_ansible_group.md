@@ -39,7 +39,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | group-specific variables; may carry secret values (not encrypted at rest) |
-| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place; removing it from an existing group, or setting `""`, fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`); to make it top-level, remove the block and apply (the delete removes its host memberships and sets its child groups' parent to null, `fk_ansible_inventory_host_groups_ansible_inventory_group` CASCADE and `fk_ansible_inventory_groups_children` SET NULL in `core/models/fk_delete_rules.go` at `70610744d`), then add it back without `parent_id` and apply |
+| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place; removing it from an existing group, or setting `""`, fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`); the refusal keeps the group under its parent only on an in-place update: when an `inventory_id` change replaces the group and `parent_id` resolves to `""` only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused, so make `parent_id` known at plan or use `create_before_destroy` (R-19 F-02); to make it top-level, remove the block and apply (the delete removes its host memberships and sets its child groups' parent to null, `fk_ansible_inventory_host_groups_ansible_inventory_group` CASCADE and `fk_ansible_inventory_groups_children` SET NULL in `core/models/fk_delete_rules.go` at `70610744d`), then add it back without `parent_id` and apply |
 | `source_id` | string (uuid) | Computed | - | - | no | dynamic-source owner (null = manual); server/sync-set, **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
 
@@ -80,6 +80,10 @@ marshalling; confirm exact keys against the handler at implement time.
 5. Nested groups round-trip: a child group with `parent_id` set to a sibling group's `id` reads back
    that parent and re-`plan`s clean; removing `parent_id` from an existing child fails at plan with
    "Stackweaver cannot detach a group from its parent in place", and the API still reads the parent.
+   This holds for an in-place update. Moving an attached group with a host member and a child group to
+   another inventory with `parent_id` resolving to `""` only at apply is refused at create, after the
+   old group was destroyed: the host remains without that membership, the child group is top-level,
+   and the old group's parent remains.
 6. `source_id` is server/sync-owned: a manually-created group reads back `source_id = null`, never
    appears in the create request, and never causes drift.
 7. `destroy` removes it; a subsequent `GET /ansible/groups/:id` returns 404.
