@@ -57,7 +57,13 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   replacement; the registry page gives the order that avoids the fallback: a new binding in its own
   block, the consumers moved to it, then the old block removed. That order needs the new binding on
   the consumers' pool: the API refuses a binding of another pool than the consumer runs on, and a
-  pool change that leaves the old binding selected, so a cross-pool move passes through the fallback.
+  pool change that leaves the resolved binding (its own, or one inherited from its project or
+  organization) on the old pool (`checkIdentityBindingOffered` in
+  `backend/internal/api/v2/handlers/terraform/workspaces.go`). The API accepts a pool and binding
+  change together, but the provider sends a workspace's pool in the go-tfe update and its binding in
+  a later native PATCH, so a cross-pool move passes through the fallback: reset the workspace's
+  selection with `identity_binding_id = ""`, clear an inherited project or organization binding on
+  the old pool, change the pool, then select the new binding, each as its own apply.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

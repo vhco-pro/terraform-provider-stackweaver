@@ -47,8 +47,8 @@ warning.
 | `organization` | string | Optional+Computed | yes | provider default | no | org name; changing it recreates |
 | `organization_scoped` | bool | Optional | no | `true` | no | true = all workspaces may use by default |
 | `keep_failed_jobs_for` | int | Optional+Computed | no | none | no | seconds a failed job's container or pod is kept; reset value `0` |
-| `cpu_limit` | string | Optional+Computed | no | none | no | each job's CPU limit (`0.5`, `500m`); reset value `""` |
-| `memory_limit` | string | Optional+Computed | no | none | no | each job's memory limit (`512Mi`); reset value `""` |
+| `cpu_limit` | string | Optional+Computed | no | none | no | each job's CPU limit (`0.5`, `500m`); reset value `""`; a value that starts or ends with whitespace, Unicode included, fails at plan (`validateAgentPoolLimit`), because the API trims it |
+| `memory_limit` | string | Optional+Computed | no | none | no | each job's memory limit (`512Mi`); reset value `""`; a value that starts or ends with whitespace, Unicode included, fails at plan, because the API trims it |
 | `limits_required` | bool | Optional+Computed | no | none | no | refuse a placement that cannot enforce the limits; reset value `false` |
 | `local_readthrough` | bool | Optional+Computed | no | none | no | launchers keep a node-local read-through cache copy; reset value `true` (a new pool reads it on) |
 

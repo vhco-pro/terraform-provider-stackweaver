@@ -15,10 +15,16 @@ lifetime.
 Each time Terraform opens the ephemeral resource it mints a new token. Neither the resource nor the
 token is stored in Terraform state.
 
-Minting a token needs a credential whose user may manage the organization's agent pools. A scoped
-organization API key also needs the `runner:register` scope on the pool's organization, and an agent
-token must belong to the pool. A just-in-time token cannot mint another. A refused mint fails with
-Stackweaver's reason.
+Who can mint a token depends on the credential the provider uses:
+
+* A user's own credential needs permission to manage the organization's agent pools.
+* A scoped organization API key needs the `runner:register` scope on the pool's organization, and its
+  owner needs permission to manage the organization's agent pools.
+* An agent token must belong to the pool, and its owner needs permission to manage the
+  organization's agent pools.
+* A just-in-time token cannot mint another.
+
+A refused mint fails with Stackweaver's reason.
 
 This is a native Stackweaver ephemeral resource with no Terraform Enterprise equivalent.
 

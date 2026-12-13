@@ -29,7 +29,7 @@ filters the result.
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `organization` | string | Required | - | - | no | |
 | `name` | string | Required | - | - | no | |
-| `agent_pool_id` | string | Optional+Computed | - | - | no | narrows the lookup; conflicts with `hosted`; null for the hosted binding |
+| `agent_pool_id` | string | Optional+Computed | - | - | no | narrows the lookup; conflicts with `hosted`; for the hosted binding, the organization's hosted pool id, which the API returns in the `agent-pool` relationship (`core/repository/identity_binding.go:247-272`) |
 | `hosted` | bool | Optional+Computed | - | - | no | narrows to the hosted (`true`) or customer (`false`) bindings; conflicts with `agent_pool_id` |
 | `id` | string | Computed | - | - | no | |
 | `mechanism` | string | Computed | - | - | no | |

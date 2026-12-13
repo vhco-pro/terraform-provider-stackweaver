@@ -59,7 +59,7 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The ID of the identity binding.
-* `agent_pool_id` - ID of the binding's agent pool. Null for the hosted capacity's binding.
+* `agent_pool_id` - ID of the binding's agent pool. For the hosted capacity's binding, the ID of the organization's hosted pool.
 * `hosted` - Whether the binding is the hosted capacity's.
 * `mechanism` - The workload identity mechanism.
 * `service_account` - The Kubernetes ServiceAccount the job pod runs as.

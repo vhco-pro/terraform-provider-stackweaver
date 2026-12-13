@@ -50,8 +50,11 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
 - **Delete:** `DELETE /run-images/:id`; a 404 counts as deleted. The API clears the image from every
   workspace, project, organization, job template and inventory source that selected it, and each
   falls back to the next level (`run_images.go:297-323` at `70610744d`). A change of `kind` or
-  `organization` deletes it through the replacement; the registry page gives the order that moves
-  compatible selections first.
+  `organization` deletes it through the replacement. The API refuses a selection of another
+  organization's image or of the wrong kind (`backend/internal/api/v2/levelrefs/levelrefs.go:44-62`),
+  so only a new image of the same kind in the same organization can take over the selections; the
+  registry page gives that order and names each consumer's selection attribute (`run_image_id` on a
+  workspace, `tofu_run_image_id` and `ansible_run_image_id` on a project or organization).
 - **JSON:API type:** `run-images`. The API's 422 sentences reach the diagnostic unchanged, such as
   "digest must be sha256:<64 lowercase hex characters>".
 - **Import:** `<organization>/<run image id>`. Any other form fails with "the run image import ID must

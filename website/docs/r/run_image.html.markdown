@@ -52,14 +52,21 @@ Deleting a run image clears it from every workspace, project, organization, job 
 source that selected it, and each of them falls back to the image of the next level up, or to the
 default. Changing `kind` or `organization` deletes the image through its replacement in the same way.
 
-To move selections to a new image without that fallback:
+To move selections to a new image of the same `kind` in the same organization without that
+fallback:
 
-1. Add the new image in its own resource block, with its own name and the same `kind`.
-2. Point each consumer's `run_image_id` at the new image, and apply.
+1. Add the new image in its own resource block, with its own name, the same `kind` and the same
+   `organization`.
+2. Point each consumer's selection at the new image, and apply: `run_image_id` on a
+   `stackweaver_workspace` (a `tofu` image), `tofu_run_image_id` or `ansible_run_image_id` on a
+   `stackweaver_project` or `stackweaver_organization`, and the selection of a job template or
+   inventory source (an `ansible` image).
 3. Remove the old image's block, and apply.
 
-An image of another `kind` cannot take over the old image's selections, because a workspace selects a
-`tofu` image and a job template or inventory source an `ansible` one.
+A change of `kind` or `organization` cannot keep the selections: a consumer selects only an image of
+its own organization, and a workspace only a `tofu` image, a job template or inventory source only an
+`ansible` one. Those consumers fall back when the old image is deleted; select a suitable image for
+them afterwards.
 
 ## Attributes Reference
 

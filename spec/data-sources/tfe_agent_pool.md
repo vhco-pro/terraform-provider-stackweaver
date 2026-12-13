@@ -64,9 +64,13 @@ refused queue-depth read can be a warning.
 - **Native settings:** `GET /agent-pools/:id` (native) after the lookup; any error fails the lookup.
 - **Queue depth:** `GET /agent-pools/:id/queue-depth` (type `queue-depths`): `pending-by-engine`
   (`tofu`, `ansible`, `any`), `capacity`, `in-flight`, `headroom`. This route authorizes differently
-  from the pool read: an organization-scoped API key needs the `runner:register` scope. A 403 leaves
-  the four queue-depth attributes null, keeps the pool and its settings, and returns the warning
-  "Agent pool queue depth not read", naming `runner:register`. Any other queue-depth error fails the
+  from the pool read, by credential type (`authorizeQueueDepth` in `backend/internal/api/v2/handlers/agent_pools.go`,
+  `registrationKeyVerdict` in `runner_agent.go`, at `70610744d`): a user's credential (session or
+  unrestricted API key) needs permission to manage the organization's agent pools; a scoped
+  organization API key needs `runner:register` on the pool's organization and an owner who may
+  manage its agent pools now; an agent token must belong to the pool. A 403 leaves the four queue-depth attributes null, keeps the
+  pool and its settings, and returns the warning "Agent pool queue depth not read" with the API's
+  reason and that rule. Any other queue-depth error fails the
   lookup.
 
 ## Acceptance criteria (these ARE the test)
@@ -82,7 +86,8 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 6. The data source reads the pool's native settings and a queue depth with `capacity` and `headroom`
    present.
 7. With a key that may read the pool but not its queue depth, the lookup still returns the pool and
-   its settings, with the queue-depth attributes null and the warning naming `runner:register`.
+   its settings, with the queue-depth attributes null and the warning carrying the API's reason and
+   the rule by credential type.
 
 ## Runtime criterion
 

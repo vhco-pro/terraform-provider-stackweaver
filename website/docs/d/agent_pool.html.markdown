@@ -45,6 +45,12 @@ In addition to all arguments above, the following attributes are exported:
 * `headroom` - How many more jobs the pool's launchers can take now.
 
 The queue depth (`pending_by_engine`, `capacity`, `in_flight` and `headroom`) needs more access than
-the rest of the pool: an organization API key needs the `runner:register` scope. When Stackweaver
-refuses the queue depth, the data source still returns the pool and its settings, leaves the
-queue-depth attributes null and returns a warning naming the scope.
+the rest of the pool:
+
+* A user's own credential needs permission to manage the organization's agent pools.
+* A scoped organization API key needs the `runner:register` scope on the pool's organization, and its
+  owner needs permission to manage the organization's agent pools.
+* An agent token must belong to the pool.
+
+When Stackweaver refuses the queue depth, the data source still returns the pool and its settings,
+leaves the queue-depth attributes null and returns a warning with Stackweaver's reason.
