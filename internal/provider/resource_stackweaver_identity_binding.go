@@ -152,6 +152,7 @@ func (r *resourceStackweaverIdentityBinding) Schema(_ context.Context, _ resourc
 				Description:   "The agent pool the binding belongs to. Changing it replaces the binding.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Validators:    []validator.String{canonicalID()},
 			},
 			"name": schema.StringAttribute{
 				Description: "The binding's name, unique within the pool.",

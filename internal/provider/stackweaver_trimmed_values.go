@@ -6,6 +6,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 )
 
@@ -35,3 +37,25 @@ func (trimmedValueValidator) ValidateString(_ context.Context, req validator.Str
 // trimmedLimit reports whether v is a valid agent pool limit: "" (the reset value) or a value
 // strings.TrimSpace leaves unchanged.
 func trimmedLimit(v string) bool { return v == "" || strings.TrimSpace(v) == v }
+
+// canonicalIDMessage is the plan-time refusal of an id the API would return in another spelling.
+const canonicalIDMessage = "must be a UUID in canonical lowercase form, such as 0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c, because Stackweaver returns it that way"
+
+// canonicalID refuses, at plan, an id that is not a UUID in the canonical lowercase form the API
+// returns: another spelling of a valid UUID would read back different from the configuration.
+func canonicalID() validator.String { return canonicalIDValidator{} }
+
+type canonicalIDValidator struct{}
+
+func (canonicalIDValidator) Description(context.Context) string         { return canonicalIDMessage }
+func (canonicalIDValidator) MarkdownDescription(context.Context) string { return canonicalIDMessage }
+
+func (canonicalIDValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	v := req.ConfigValue.ValueString()
+	if id, err := uuid.Parse(v); err != nil || id.String() != v {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid ID", req.Path.String()+" "+canonicalIDMessage+".")
+	}
+}

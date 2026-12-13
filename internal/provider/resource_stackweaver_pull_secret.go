@@ -126,6 +126,7 @@ func (r *resourceStackweaverPullSecret) Schema(_ context.Context, _ resource.Sch
 				Description:   "The agent pool the pull Secret belongs to. Changing it replaces the pull Secret.",
 				Required:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Validators:    []validator.String{canonicalID()},
 			},
 			"name": schema.StringAttribute{
 				Description: "The pull Secret's name in Stackweaver.",
@@ -145,7 +146,7 @@ func (r *resourceStackweaverPullSecret) Schema(_ context.Context, _ resource.Sch
 			"registry_credential_id": schema.StringAttribute{
 				Description: "The registry credential Stackweaver builds the Secret from; required unless reference is true. Remove the argument to clear it.",
 				Optional:    true,
-				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
+				Validators:  []validator.String{canonicalID(), stringvalidator.LengthAtLeast(1)},
 			},
 			"reference": schema.BoolAttribute{
 				Description: "Whether the Secret is declared outside Stackweaver, which then only refers to it. Defaults to false.",

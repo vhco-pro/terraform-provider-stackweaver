@@ -54,3 +54,44 @@ func TestTrimmedValuesRefusedAtPlan(t *testing.T) {
 		}
 	}
 }
+
+// TestCanonicalIDsRefusedAtPlan pins R-10 F-04: the API parses these ids as UUIDs and returns them in
+// canonical lowercase form, so another spelling of a valid UUID would read back different from the
+// configuration (and replace a binding or pull Secret on every plan); it fails at plan instead.
+func TestCanonicalIDsRefusedAtPlan(t *testing.T) {
+	ctx := context.Background()
+	cases := map[resource.Resource][]string{
+		NewIdentityBindingResource(): {"agent_pool_id"},
+		NewPullSecretResource():      {"agent_pool_id", "registry_credential_id"},
+		NewRunImageResource():        {"registry_credential_id"},
+	}
+	const canonical = "0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c"
+	for r, attrs := range cases {
+		var resp resource.SchemaResponse
+		r.Schema(ctx, resource.SchemaRequest{}, &resp)
+		for _, name := range attrs {
+			a, ok := resp.Schema.Attributes[name].(schema.StringAttribute)
+			if !ok {
+				t.Fatalf("%T has no string attribute %s", r, name)
+			}
+			check := func(v string) bool {
+				for _, val := range a.Validators {
+					var out validator.StringResponse
+					val.ValidateString(ctx, validator.StringRequest{Path: path.Root(name), ConfigValue: types.StringValue(v)}, &out)
+					if out.Diagnostics.HasError() {
+						return false
+					}
+				}
+				return true
+			}
+			for _, bad := range []string{"0B5C7A2E-3F4D-4E1A-9C8B-7D6E5F4A3B2C", "{" + canonical + "}", "urn:uuid:" + canonical, "0b5c7a2e3f4d4e1a9c8b7d6e5f4a3b2c", "not-a-uuid", ""} {
+				if check(bad) {
+					t.Errorf("%T %s accepts %q", r, name, bad)
+				}
+			}
+			if !check(canonical) {
+				t.Errorf("%T %s refuses the canonical %q", r, name, canonical)
+			}
+		}
+	}
+}

@@ -53,7 +53,11 @@ func TestRunImageResourceSchema(t *testing.T) {
 		if d := validateString(t, s, name, types.StringValue("")); !d.HasError() {
 			t.Errorf("an empty %s was accepted", name)
 		}
-		if d := validateString(t, s, name, types.StringValue("x")); d.HasError() {
+		valid := "x"
+		if name == "registry_credential_id" {
+			valid = "0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c"
+		}
+		if d := validateString(t, s, name, types.StringValue(valid)); d.HasError() {
 			t.Errorf("a non-empty %s was refused: %v", name, d)
 		}
 	}

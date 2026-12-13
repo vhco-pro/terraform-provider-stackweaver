@@ -43,7 +43,7 @@ func TestPullSecretResourceSchema(t *testing.T) {
 	if d := validateString(t, s, "registry_credential_id", types.StringValue("")); !d.HasError() {
 		t.Error("an empty registry_credential_id was accepted")
 	}
-	if d := validateString(t, s, "registry_credential_id", types.StringValue("cred-1")); d.HasError() {
+	if d := validateString(t, s, "registry_credential_id", types.StringValue("0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c")); d.HasError() {
 		t.Errorf("registry_credential_id refused: %v", d)
 	}
 }
@@ -157,6 +157,20 @@ resource "stackweaver_pull_secret" "reference" {
 					tfresource.TestCheckResourceAttr(name, "registry_credential_id", credential),
 					tfresource.TestCheckResourceAttr(name, "reference", "false"),
 				),
+			},
+			{
+				// Another spelling of the same credential id fails at plan, before any write
+				// (R-10 F-04).
+				Config: fmt.Sprintf(`
+resource "stackweaver_pull_secret" "test" {
+  agent_pool_id          = %q
+  name                   = "tf-acc-pull"
+  secret_name            = "sw-acc-pull"
+  registry               = "ghcr.io"
+  registry_credential_id = %q
+}
+`, pool, strings.ToUpper(credential)),
+				ExpectError: regexp.MustCompile(`must\s+be\s+a\s+UUID\s+in\s+canonical\s+lowercase\s+form`),
 			},
 			{
 				Config: config("registry.example:5000", ""),

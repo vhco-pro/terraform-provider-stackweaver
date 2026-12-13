@@ -174,7 +174,7 @@ func (r *resourceStackweaverRunImage) Schema(_ context.Context, _ resource.Schem
 			"registry_credential_id": schema.StringAttribute{
 				Description: "The registry credential the image is pulled with. Remove the argument to clear it.",
 				Optional:    true,
-				Validators:  nonEmpty,
+				Validators:  []validator.String{canonicalID()},
 			},
 			"description": schema.StringAttribute{
 				Description: "A description of the run image. Remove the argument to clear it.",
