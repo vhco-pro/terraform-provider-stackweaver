@@ -929,6 +929,18 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 		return
 	}
 
+	// An ID-only import starts with no type. The read returns no workflow target
+	// (michielvha/stackweaver#1327), so an imported workflow schedule would read without one and a
+	// matching configuration would plan its replacement, losing its status and run history: refuse
+	// the import until the API returns the workflow (R-29 F-03).
+	if state.Type.IsNull() && schedule.Type == "workflow" {
+		resp.Diagnostics.AddError("Workflow schedules cannot be imported yet",
+			fmt.Sprintf("Schedule %s is a workflow schedule. Stackweaver's read does not return a schedule's workflow, so "+
+				"after an import Terraform would see no workflow_id and plan to replace the schedule, which would lose its "+
+				"status and run history. Manage it outside Terraform until Stackweaver returns the workflow "+
+				"(michielvha/stackweaver#1327).", id))
+		return
+	}
 	// A legacy config key cannot show in state, so the refresh says so instead of looking clean
 	// (R-28 F-02).
 	if issues := scheduleConfigIssues(ctx, schedule.Config); issues != "" {

@@ -1625,3 +1625,67 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_importWorkflowRefused proves R-29 F-03: an ID-only import of a
+// disabled workflow schedule is refused, and the schedule stays as it was.
+func TestAccStackweaverAnsibleSchedule_importWorkflowRefused(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-wf")
+	wf, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/workflows", map[string]any{
+		"data": map[string]any{"type": "ansible-workflows", "attributes": map[string]any{"name": testAccName("wf")}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow: status %d, %v", status, err)
+	}
+	wfID, _ := wf["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token) })
+	sch, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/schedules", map[string]any{
+		"data": map[string]any{"type": "schedules", "attributes": map[string]any{
+			"name": name, "schedule-type": "workflow", "workflow-id": wfID, "cron-expression": "0 4 * * *", "timezone": "UTC",
+		}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow schedule: status %d, %v", status, err)
+	}
+	schID, _ := sch["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+schID, nil, token) })
+	if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+schID+"/actions/disable", nil, token); err != nil || status >= 300 {
+		t.Fatalf("disabling the schedule: status %d, %v", status, err)
+	}
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "workflow"
+  workflow_id     = %q
+  cron_expression = "0 4 * * *"
+}
+`, org, name, wfID)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:        config,
+				ResourceName:  "stackweaver_ansible_schedule.s",
+				ImportState:   true,
+				ImportStateId: schID,
+				ExpectError:   regexp.MustCompile(`Workflow\s+schedules\s+cannot\s+be\s+imported\s+yet`),
+			},
+		},
+		CheckDestroy: func(*terraform.State) error {
+			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
+			if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
+				return fmt.Errorf("after the refused import the schedule answers %d, %v with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
+			}
+			return nil
+		},
+	})
+}

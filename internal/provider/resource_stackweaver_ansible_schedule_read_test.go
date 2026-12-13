@@ -278,3 +278,38 @@ func TestScheduleRefreshWarnsOfMistypedLaunchValues(t *testing.T) {
 		t.Fatalf("warnings = %v, want one naming limit", diags.Warnings())
 	}
 }
+
+// TestScheduleImportRefusesWorkflow pins R-29 F-03: an ID-only import of a workflow schedule is
+// refused, because the read returns no workflow target (michielvha/stackweaver#1327) and a matching
+// configuration would then plan a replacement; a refresh of a managed workflow schedule is not.
+func TestScheduleImportRefusesWorkflow(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"workflow","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"disabled","config":{}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	_, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+		id := p.ID
+		*p = modelStackweaverAnsibleSchedule{ID: id}
+		nullStrings(p)
+	})
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Detail(), "workflow") {
+		t.Fatalf("diagnostics = %v, want the import refused for a workflow schedule", diags)
+	}
+	_, diags = refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+		p.Type, p.InventoryID, p.WorkflowID = types.StringValue("workflow"), types.StringNull(), types.StringValue("wf-1")
+	})
+	if diags.HasError() {
+		t.Fatalf("a managed workflow schedule's refresh: %v, want no error", diags)
+	}
+}
+
+// nullStrings sets every unset field of an import-shaped prior state to null of its type.
+func nullStrings(p *modelStackweaverAnsibleSchedule) {
+	for _, f := range []*types.String{&p.Name, &p.Description, &p.Type, &p.JobTemplateID, &p.InventorySourceID, &p.PlaybookID,
+		&p.WorkflowID, &p.InventoryID, &p.CronExpression, &p.Timezone, &p.StartDateTime, &p.EndDateTime, &p.Limit, &p.Tags,
+		&p.SkipTags, &p.Status, &p.NextRunAt, &p.LastRunAt, &p.LastRunStatus, &p.LastJobID, &p.LastWorkItemID, &p.LastRunError} {
+		*f = types.StringNull()
+	}
+	p.ExtraVars = types.MapNull(types.StringType)
+	p.RunCount = types.Int64Null()
+}
