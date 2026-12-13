@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -220,5 +222,97 @@ func TestScheduleExampleUsesSchema(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("found no arguments in the example")
+	}
+}
+
+// TestScheduleConfigUpgradeV0EmptyForms pins R-11 F-06: provider 0.4.1 stored no config, a blank
+// string, the JSON literal null or an empty object for a schedule without launch values; each
+// upgrades to unset launch arguments. A JSON value that is not an object, or text that is not JSON,
+// fails naming the schedule.
+func TestScheduleConfigUpgradeV0EmptyForms(t *testing.T) {
+	ctx := context.Background()
+	for name, raw := range map[string]string{"omitted": "", "blank": "  \n", "literal null": "null", "empty object": "{}"} {
+		lv, err := upgradeScheduleConfigV0(ctx, "sch-1", raw)
+		if err != nil {
+			t.Errorf("%s: %v, want unset launch arguments", name, err)
+			continue
+		}
+		if !lv.ExtraVars.IsNull() || !lv.Limit.IsNull() || !lv.Tags.IsNull() || !lv.SkipTags.IsNull() {
+			t.Errorf("%s: upgraded to %+v, want every launch argument null", name, lv)
+		}
+	}
+	for _, raw := range []string{`[]`, `"x"`, `3`, `{`, `nul`} {
+		if _, err := upgradeScheduleConfigV0(ctx, "sch-1", raw); err == nil || !strings.Contains(err.Error(), "sch-1") {
+			t.Errorf("config %q: err = %v, want a rejection naming the schedule", raw, err)
+		}
+	}
+}
+
+// scheduleStateV0 is schema version 0 state of a job_template schedule with config.
+func scheduleStateV0(config types.String) modelStackweaverAnsibleScheduleV0 {
+	return modelStackweaverAnsibleScheduleV0{
+		ID: types.StringValue("sch-1"), Name: types.StringValue("nightly"), Description: types.StringValue(""),
+		Type: types.StringValue("job_template"), JobTemplateID: types.StringValue("jt-1"),
+		InventorySourceID: types.StringNull(), PlaybookID: types.StringNull(), WorkflowID: types.StringNull(),
+		CronExpression: types.StringValue("0 4 * * *"), Timezone: types.StringValue("UTC"),
+		StartDateTime: types.StringNull(), EndDateTime: types.StringNull(), Config: config,
+		Status: types.StringValue("enabled"), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
+		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(), RunCount: types.Int64Value(0),
+	}
+}
+
+// upgradeScheduleState runs the registered version 0 state upgrader on old and returns the state it
+// writes, before any refresh.
+func upgradeScheduleState(t *testing.T, old modelStackweaverAnsibleScheduleV0) (modelStackweaverAnsibleSchedule, *resource.UpgradeStateResponse) {
+	t.Helper()
+	ctx := context.Background()
+	up, ok := (&resourceStackweaverAnsibleSchedule{}).UpgradeState(ctx)[0]
+	if !ok || up.PriorSchema == nil {
+		t.Fatal("no registered upgrader from schema version 0")
+	}
+	prior := tfsdk.State{Schema: *up.PriorSchema}
+	if d := prior.Set(ctx, old); d.HasError() {
+		t.Fatal(d)
+	}
+	resp := &resource.UpgradeStateResponse{State: tfsdk.State{Schema: scheduleSchema(1)}}
+	up.StateUpgrader(ctx, resource.UpgradeStateRequest{State: &prior}, resp)
+	var got modelStackweaverAnsibleSchedule
+	if !resp.Diagnostics.HasError() {
+		if d := resp.State.Get(ctx, &got); d.HasError() {
+			t.Fatal(d)
+		}
+	}
+	return got, resp
+}
+
+// TestScheduleStateUpgraderCarriesLaunchValues pins R-11 F-07: the registered upgrader itself, before
+// any refresh, puts each of the four stored keys into its schema version 1 attribute.
+func TestScheduleStateUpgraderCarriesLaunchValues(t *testing.T) {
+	got, resp := upgradeScheduleState(t, scheduleStateV0(types.StringValue(
+		`{"extra_vars":{"env":"staging"},"limit":"web","tags":"deploy","skip_tags":"slow"}`)))
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if v, ok := got.ExtraVars.Elements()["env"].(types.String); !ok || v.ValueString() != "staging" {
+		t.Errorf("extra_vars = %v, want {env = staging}", got.ExtraVars)
+	}
+	for name, c := range map[string]struct{ got, want string }{
+		"limit": {got.Limit.ValueString(), "web"}, "tags": {got.Tags.ValueString(), "deploy"}, "skip_tags": {got.SkipTags.ValueString(), "slow"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", name, c.got, c.want)
+		}
+	}
+	if got.ID.ValueString() != "sch-1" || got.JobTemplateID.ValueString() != "jt-1" || !got.InventoryID.IsNull() {
+		t.Errorf("id %v, job_template_id %v, inventory_id %v; want sch-1, jt-1 and null", got.ID, got.JobTemplateID, got.InventoryID)
+	}
+
+	// No config stored (attribute null): every launch argument is unset.
+	got, resp = upgradeScheduleState(t, scheduleStateV0(types.StringNull()))
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if !got.ExtraVars.IsNull() || !got.Limit.IsNull() || !got.Tags.IsNull() || !got.SkipTags.IsNull() {
+		t.Errorf("null config upgraded to %+v, want unset launch arguments", got)
 	}
 }
