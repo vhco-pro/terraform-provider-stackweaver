@@ -134,9 +134,9 @@ func TestEffectiveSettingsDataSourceKinds(t *testing.T) {
 
 // --- acceptance tests ---
 
-// TestAccStackweaverEffectiveSettingsDataSource_kinds sets an organization run timeout and
-// identity binding through the API, then reads each kind's effective settings. It records the
-// organization's two values first and restores exactly those afterwards.
+// TestAccStackweaverEffectiveSettingsDataSource_kinds sets a run timeout and an identity binding on
+// a project the test owns, then reads each kind's effective settings under it. It changes nothing
+// outside what it creates (R-13 F-04); the organization level is TestAccStackweaverEffectiveSettingsDataSource_organization's.
 func TestAccStackweaverEffectiveSettingsDataSource_kinds(t *testing.T) {
 	testAccRunnerPreCheck(t)
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
@@ -148,40 +148,11 @@ func TestAccStackweaverEffectiveSettingsDataSource_kinds(t *testing.T) {
 	const timeout = 1234
 	name := testAccName("eff")
 
-	// The objects are created with only the organization run timeout set; the organization
-	// identity binding is set afterwards, because the API refuses to save an object whose
-	// effective binding its pool does not offer, and reading effective settings saves nothing.
-	var recorded bool
-	recordOrganization := func() {
-		if recorded {
-			return
-		}
-		recorded = true
-		before := testAccAPI(t, http.MethodGet, "/organizations/"+org, nil)
-		priorTimeout := testAccAttribute(before, "run-timeout")
-		priorBinding, _ := testAccAttribute(before, "identity-binding-id").(string)
-		t.Cleanup(func() {
-			testAccAPI(t, http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
-				"type": "organizations", "attributes": map[string]any{
-					"run-timeout": priorTimeout, "identity-binding-id": priorBinding,
-				},
-			}})
-		})
-	}
-	setTimeout := func() {
-		recordOrganization()
-		testAccAPI(t, http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
-			"type": "organizations", "attributes": map[string]any{"run-timeout": timeout},
-		}})
-	}
-	setBinding := func() {
-		recordOrganization()
-		testAccAPI(t, http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
-			"type": "organizations", "attributes": map[string]any{"identity-binding-id": binding},
-		}})
-	}
-
-	config := fmt.Sprintf(`
+	// The objects are created with only the project's run timeout set; the project's identity
+	// binding is set in a later step, because the API refuses to save an object whose effective
+	// binding its pool does not offer, and a project's binding is saved without checking them.
+	config := func(projectSettings string) string {
+		return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
 }
@@ -189,6 +160,7 @@ provider "stackweaver" {
 resource "stackweaver_project" "p" {
   organization = %[1]q
   name         = %[2]q
+%[6]s
 }
 
 resource "stackweaver_workspace" "w" {
@@ -229,23 +201,28 @@ resource "stackweaver_ansible_inventory_source" "src" {
 data "stackweaver_effective_settings" "ws" {
   object = "workspace"
   id     = stackweaver_workspace.w.id
+  depends_on = [stackweaver_project.p]
 }
 
 data "stackweaver_effective_settings" "jt" {
   object = "job_template"
   id     = stackweaver_ansible_job_template.jt.id
+  depends_on = [stackweaver_project.p]
 }
 
 data "stackweaver_effective_settings" "src" {
   object = "inventory_source"
   id     = stackweaver_ansible_inventory_source.src.id
+  depends_on = [stackweaver_project.p]
 }
 
 data "stackweaver_effective_settings" "inv" {
   object = "inventory"
   id     = stackweaver_ansible_inventory.inv.id
+  depends_on = [stackweaver_project.p]
 }
-`, org, name, vcs[0], vcs[1], pool)
+`, org, name, vcs[0], vcs[1], pool, projectSettings)
+	}
 
 	want := fmt.Sprint(timeout)
 	tfresource.Test(t, tfresource.TestCase{
@@ -253,24 +230,93 @@ data "stackweaver_effective_settings" "inv" {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				PreConfig: setTimeout,
-				Config:    config,
+				Config: config(fmt.Sprintf("  run_timeout = %d", timeout)),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.ws", "settings.run_timeout.value", want),
-					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.ws", "settings.run_timeout.level", "organization"),
+					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.ws", "settings.run_timeout.level", "project"),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.jt", "settings.run_timeout.value", want),
-					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.jt", "settings.run_timeout.level", "organization"),
+					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.jt", "settings.run_timeout.level", "project"),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.src", "settings.run_timeout.value", want),
-					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.src", "settings.run_timeout.level", "organization"),
+					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.src", "settings.run_timeout.level", "project"),
 				),
 			},
 			{
-				PreConfig: setBinding,
-				Config:    config,
+				Config: config(fmt.Sprintf("  run_timeout = %d\n  identity_binding_id = %q", timeout, binding)),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.%", "1"),
 					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.identity_binding_id.value", binding),
-					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.identity_binding_id.level", "organization"),
+					tfresource.TestCheckResourceAttr("data.stackweaver_effective_settings.inv", "settings.identity_binding_id.level", "project"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverEffectiveSettingsDataSource_organization reads organization-level settings in
+// an organization this run creates with the platform administrator fixture token, so it never
+// changes the shared fixture organization (R-13 F-04). It sets the organization's run timeout and
+// identity binding and reads both on a workspace at level organization, then deletes the
+// organization, which removes everything it holds.
+func TestAccStackweaverEffectiveSettingsDataSource_organization(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	token := testAccRequireEnv(t, "STACKWEAVER_ACC_ADMIN_TOKEN")[0]
+	org := testAccName("eff-org")
+	call := func(method, path string, doc any, want int) map[string]any {
+		t.Helper()
+		out, status, err := testAccAPIRaw(method, path, doc, token)
+		if err != nil || status != want {
+			t.Fatalf("%s %s: status %d, want %d: %v %v", method, path, status, want, err, out)
+		}
+		return out
+	}
+	call(http.MethodPost, "/organizations", map[string]any{"data": map[string]any{
+		"type": "organizations", "attributes": map[string]any{"name": org, "email": "eff-org@acc.test"},
+	}}, http.StatusCreated)
+	t.Cleanup(func() {
+		if _, status, err := testAccAPIRaw(http.MethodDelete, "/organizations/"+org, nil, token); err != nil || (status != http.StatusNoContent && status != http.StatusNotFound) {
+			t.Errorf("deleting organization %s: status %d: %v", org, status, err)
+		}
+	})
+	pool := call(http.MethodPost, "/organizations/"+org+"/agent-pools", map[string]any{"data": map[string]any{
+		"type": "agent-pools", "attributes": map[string]any{"name": testAccName("pool")},
+	}}, http.StatusCreated)
+	poolID := pool["data"].(map[string]any)["id"].(string)
+	binding := call(http.MethodPost, "/agent-pools/"+poolID+"/identity-bindings", map[string]any{"data": map[string]any{
+		"type": "identity-bindings", "attributes": map[string]any{"name": testAccName("bind"), "mechanism": "gcp-workload-identity",
+			"service-account": "sw-acc-effective-org", "reference": true},
+	}}, http.StatusCreated)
+	bindingID := binding["data"].(map[string]any)["id"].(string)
+	ws := call(http.MethodPost, "/organizations/"+org+"/workspaces", map[string]any{"data": map[string]any{
+		"type": "workspaces", "attributes": map[string]any{"name": testAccName("ws")},
+	}}, http.StatusCreated)
+	wsID := ws["data"].(map[string]any)["id"].(string)
+	const timeout = 2345
+	call(http.MethodPatch, "/organizations/"+org, map[string]any{"data": map[string]any{
+		"type": "organizations", "attributes": map[string]any{"run-timeout": timeout, "identity-binding-id": bindingID},
+	}}, http.StatusOK)
+
+	const eff = "data.stackweaver_effective_settings.ws"
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  token        = %q
+  organization = %q
+}
+
+data "stackweaver_effective_settings" "ws" {
+  object = "workspace"
+  id     = %q
+}
+`, token, org, wsID),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(eff, "settings.run_timeout.value", fmt.Sprint(timeout)),
+					tfresource.TestCheckResourceAttr(eff, "settings.run_timeout.level", "organization"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.value", bindingID),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "organization"),
 				),
 			},
 		},
