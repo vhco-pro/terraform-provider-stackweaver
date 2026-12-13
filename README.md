@@ -78,6 +78,16 @@ values and tracking attributes of `stackweaver_ansible_schedule` and its `invent
 the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
 inventory sync schedules and orders host and group edits against inventory syncs.
 
+### Upgrading from 0.5.x and earlier: settings set outside Terraform
+
+`stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
+`identity_binding_id`, `stackweaver_ansible_inventory_source` gains `sync_timeout`, and
+`stackweaver_ansible_inventory` gains `identity_binding_id`. Leaving one of these out of the
+configuration means the provider resets it: an unset selection inherits, and `sync_timeout` returns
+to 0. If you already set any of them through the Stackweaver UI or API, add the same values to your
+configuration before your first apply with the new provider; the first plan then shows no change for
+them. Read the values from the plan, which shows each one being cleared, or from the UI.
+
 ### Upgrading from 0.5.x and earlier: schedule launch values
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and

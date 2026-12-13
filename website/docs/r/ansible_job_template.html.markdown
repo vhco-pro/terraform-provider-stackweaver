@@ -111,6 +111,12 @@ In addition to all arguments above, the following attributes are exported:
 * `created_at` - Timestamp when the job template was created.
 * `updated_at` - Timestamp when the job template was last updated.
 
+## Upgrading from provider 0.5.x and earlier
+
+Earlier providers had no `run_image_id` and `identity_binding_id`. If you set any of them through the Stackweaver UI or API, add the
+same values to the configuration before your first apply with this provider: left out, they are
+reset. The first plan shows each one that would be cleared.
+
 ## Import
 
 The required organization name is not returned by the native read API. Import

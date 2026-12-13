@@ -74,8 +74,10 @@ is not a string fails the upgrade with an error naming the schedule, rather than
 - **Read:** `GET /ansible/schedules/:schedule_id` - answers a `schedules` resource: the attributes
   `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`,
   `inventory-id`, `last-run-error`, the timestamps and the run tracking, and the relationships
-  `organization`, `job-template`, `inventory-source`, `playbook`, `last-job`, `last-work-item` and
-  `created-by` when set (there is no `workflow` relationship). The four launch values are read from
+  `organization`, `job-template`, `inventory-source`, `playbook`, `inventory` (type
+  `ansible-inventories`, while the target inventory exists), `last-job`, `last-work-item` and
+  `created-by` when set (there is no `workflow` relationship; `schedules.go:340-342,372-375` at
+  `70610744d`). The four launch values are read from
   `config`, `inventory_id` from `inventory-id`, `last_work_item_id` from the `last-work-item`
   relationship and `last_run_error` from `last-run-error`.
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document

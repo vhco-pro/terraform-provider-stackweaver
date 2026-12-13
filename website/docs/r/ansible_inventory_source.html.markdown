@@ -101,6 +101,12 @@ In addition to all arguments above, the following attributes are exported:
 * `last_sync_log` - Stderr and warnings captured from the most recent sync.
 * `hosts_count` - Number of hosts discovered by the most recent sync.
 
+## Upgrading from provider 0.5.x and earlier
+
+Earlier providers had no `run_image_id`, `identity_binding_id` and `sync_timeout`. If you set any of them through the Stackweaver UI or API, add the
+same values to the configuration before your first apply with this provider: left out, they are
+reset. The first plan shows each one that would be cleared.
+
 ## Import
 
 Ansible inventory sources can be imported using their ID. For example:
