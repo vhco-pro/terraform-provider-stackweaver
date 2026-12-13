@@ -39,7 +39,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | group-specific variables; may carry secret values (not encrypted at rest) |
-| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; updatable in place |
+| `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place; removing it from an existing group fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`) |
 | `source_id` | string (uuid) | Computed | - | - | no | dynamic-source owner (null = manual); server/sync-set, **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
 
@@ -74,10 +74,11 @@ marshalling; confirm exact keys against the handler at implement time.
    round-trip into state.
 2. Re-`plan` after apply shows **no drift** - `variables` settles to `{}`, and computed
    `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
-3. Updating `name`/`description`/`variables`/`parent_id` applies **in place**.
+3. Updating `name`/`description`/`variables`, or changing `parent_id` to another group, applies **in place**.
 4. Changing `inventory_id` forces **recreate** (ForceNew).
 5. Nested groups round-trip: a child group with `parent_id` set to a sibling group's `id` reads back
-   that parent and re-`plan`s clean; clearing `parent_id` promotes it to top-level in place.
+   that parent and re-`plan`s clean; removing `parent_id` from an existing child fails at plan with
+   "Stackweaver cannot detach a group from its parent in place", and the API still reads the parent.
 6. `source_id` is server/sync-owned: a manually-created group reads back `source_id = null`, never
    appears in the create request, and never causes drift.
 7. `destroy` removes it; a subsequent `GET /ansible/groups/:id` returns 404.

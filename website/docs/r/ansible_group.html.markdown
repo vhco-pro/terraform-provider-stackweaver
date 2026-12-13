@@ -65,9 +65,12 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the group.
 * `variables` - (Optional) Map of group-specific variables. May carry secret
   values (not encrypted at rest).
-* `parent_id` - (Optional) ID of the parent group for nested groups. Note: the
-  backend cannot detach an existing parent in place, so clearing `parent_id`
-  after it has been set is not supported.
+* `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
+  moves the group under the other parent in place. Removing it from an existing
+  group fails at plan, because Stackweaver cannot detach a group from its parent
+  in place: keep it, move the group under another parent, or recreate the group
+  with `terraform apply -replace` (the new group starts without the old group's
+  hosts and children).
 
 ## Attributes Reference
 

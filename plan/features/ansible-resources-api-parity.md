@@ -184,6 +184,11 @@ Out of scope:
   value is read back as its JSON text. A number or nested value the API holds is written back as a
   string only when that schedule's launch values change, never by an update to another attribute
   (R-6 F-01).
+- Not handled: detaching a group from its parent in place. Stackweaver's group update never clears a
+  parent (`backend/internal/api/v2/handlers/ansible/groups.go`, `Update` passes `clearParent=false`),
+  so the provider refuses removing an existing `parent_id` at plan (D9). A Stackweaver follow-up
+  should let a PATCH with a null `parent` relationship detach the group; the provider then drops the
+  refusal and sends that null (R-7 F-01).
 
 ## Design
 
@@ -280,6 +285,12 @@ refresh show that writer's value as drift. A host or group a sync
 removed while the write waited answers 404, which update reports and the next read removes from
 state, as reads already do.
 
+A group's `parent_id` changes in place to another group. Removing an existing `parent_id` fails at
+plan with "Stackweaver cannot detach a group from its parent in place", naming the alternatives (keep
+it, move the group under another parent, or `terraform apply -replace` to recreate it without one):
+the API ignores a missing parent relationship and cannot clear one, so the removal would otherwise
+apply as a no-op and the parent would return on the next refresh (R-7 F-01).
+
 ### Compatibility and rollback
 
 A provider with this feature against an older Stackweaver: D1 to D6 and D9 work against the current
@@ -311,7 +322,8 @@ schedules; the release notes say to keep the newer provider once applied.
       action, and any other 409 fails at once with its detail.
 - [ ] AC-09: An update that changes only some of a host's or group's attributes sends only those
       attributes and succeeds when another writer changed an unsent attribute after the plan, leaving
-      that writer's value on the server.
+      that writer's value on the server; removing an existing group's `parent_id` fails at plan and
+      leaves the group under its parent.
 - [ ] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
       above, the host and group spec files and registry pages state the busy retry and the
       changed-only update, and the README names the minimum Stackweaver version.
@@ -338,7 +350,7 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | AC-06 | Unit test of the state upgrader: a 0.4.1 state with `config = "{\"limit\":\"web\",\"extra_vars\":{\"a\":\"1\"}}"` becomes `limit = "web"`, `extra_vars = {a = "1"}`; a string with an unknown key fails naming the schedule. Acceptance `TestAccStackweaverAnsibleSchedule_upgradeFromConfig`: step 1 applies with `ExternalProviders` `stackweaver = { source = "vhco-pro/stackweaver", version_constraint = "0.4.1" }`; step 2 uses the in-process factory under the same local name `stackweaver` with the typed configuration and expects an empty plan; the test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, so both steps use the source address `registry.terraform.io/vhco-pro/stackweaver` |
 | AC-07 | Unit test: the create document carries `inventory-id` and no other target key; update carries neither type nor target; `TestScheduleInventorySyncTargetRule` refuses an `inventory_sync` configuration with any other target with the API's sentence "an inventory_sync schedule takes only inventory-id" (must pass: that sentence with the remedy appended; must fail: the same sentence with `inventory_id`). Acceptance `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule`: a plan of an `inventory_sync` schedule with `playbook_id` fails with that sentence. Acceptance `TestAccStackweaverAnsibleSchedule_inventorySync` against a slot running the #1112 API with a launcher, a VCS connection and the fixture repository (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, `STACKWEAVER_ACC_VCS_REPOSITORY`, skipped with a message when unset, run when recording evidence): a VCS inventory on `ansible-examples/inventory/test.ini` syncs once, the schedule applies and reads `inventory_id`, a run-now through the API sets `last_work_item_id`, a changed `inventory_id` plans a replacement, a static inventory fails with "only a VCS inventory with a repository and path can be synced on a schedule". |
 | AC-08 | Unit tests with `httptest`: a server answering the busy 409 twice then 200 sees three identical requests and the call succeeds; a 409 with the duplicate-name detail is returned after one request; a server answering busy every time sees six requests with waits of 1, 2, 4, 8 and 16 seconds (clock injected) and the error carries the detail; a cancelled context stops retries. No acceptance step: the API answers busy only after a 10-second lock wait during a sync's apply, which a test cannot make deterministic |
-| AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`, with a configuration that leaves `hostname` out: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and a `ConfigPlanChecks.PostApplyPostRefresh` check finds that hostname change in the plan's `resource_drift` while the plan stays empty |
+| AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`, with a configuration that leaves `hostname` out: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and a `ConfigPlanChecks.PostApplyPostRefresh` check finds that hostname change in the plan's `resource_drift` while the plan stays empty Unit test `TestGroupParentRemovalRefused`: removing a set parent returns the refusal naming the alternatives; setting, keeping, changing or an unknown parent pass. Acceptance `TestAccStackweaverAnsibleGroup_parentRemovalRefused`: a child group under a parent; removing `parent_id` fails with "cannot detach a group from its parent in place", the next plan with the parent is empty, and the API still reads the parent (a removal that applied as a no-op fails this test on the non-empty refresh plan). |
 | AC-10 | Written check: each attribute named in D1 to D7 appears in its `website/docs/r/` page and its `spec/resources/` file (`grep` per attribute); `spec/resources/stackweaver_ansible_host.md`, `stackweaver_ansible_group.md`, `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` contain the busy sentence and state that updates send only changed attributes; the README compatibility section names the Stackweaver version that carries #1112 and #1165 |
 
 ## Tasks

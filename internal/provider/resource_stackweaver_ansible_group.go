@@ -26,6 +26,7 @@ var (
 	_ resource.Resource                = &resourceStackweaverAnsibleGroup{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleGroup{}
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleGroup{}
 )
 
 // NewAnsibleGroupResource is the factory registered in frameworkResources.
@@ -132,7 +133,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				Computed:    true,
 			},
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Note: the backend cannot detach an existing parent in place.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place; removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place.",
 				Optional:    true,
 			},
 			"source_id": schema.StringAttribute{
@@ -280,9 +281,38 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	resp.Diagnostics.Append(resp.State.Set(ctx, groupStateAfterUpdate(plan, model))...)
 }
 
+// groupParentRemovalError states why removing an existing parent_id cannot apply, or "" when the
+// planned parent can: the API has no way to detach a group from its parent in place (its group
+// update never clears the parent), so the removal would otherwise apply as a no-op and the parent
+// would return on the next refresh (R-7 F-01). Reparenting to another group works in place.
+func groupParentRemovalError(state, plan types.String) string {
+	if state.IsNull() || state.IsUnknown() || state.ValueString() == "" || !plan.IsNull() {
+		return ""
+	}
+	return "Stackweaver cannot detach a group from its parent in place. Keep parent_id, set it to " +
+		"another group of the inventory, or replace the group with terraform apply -replace to " +
+		"recreate it without a parent (the new group starts without the old group's hosts and children)."
+}
+
+// ModifyPlan refuses removing an existing parent_id (groupParentRemovalError).
+func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var state, plan types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &state)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("parent_id"), &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupParentRemovalError(state, plan); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Cannot remove the parent group", msg)
+	}
+}
+
 // groupUpdateOptions sends only the attributes whose known planned value differs from the state
-// (D9). A removed parent is passed as "", which the client does not send: the API has no way to
-// detach a group, so the next refresh shows the parent as drift.
+// (D9). A removed parent never reaches here: ModifyPlan refuses it, because the API has no way to
+// detach a group.
 func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
 	var opts stackweaver.AnsibleGroupUpdateOptions
 	var diags diag.Diagnostics
