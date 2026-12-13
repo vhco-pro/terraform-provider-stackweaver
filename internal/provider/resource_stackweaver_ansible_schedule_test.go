@@ -644,3 +644,125 @@ resource "stackweaver_ansible_schedule" "s" {
 		}},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_replacementRefusal proves what R-14 F-02 states. A replacement
+// whose inputs are known and invalid fails at plan, so the schedule stays; that includes inputs from
+// a resource applied in an earlier run, which is the documented procedure. A replacement whose inputs
+// resolve only at apply cannot be protected: with create_before_destroy the refused create leaves the
+// original in Stackweaver, but Terraform keeps it as a deposed object and the next apply destroys it.
+func TestAccStackweaverAnsibleSchedule_replacementRefusal(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-repl"), testAccName("sched-repl")
+	addr := "stackweaver_ansible_schedule.s"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "terraform_data" "type" {
+  input = "playbook_sync"
+}
+`, org, inv)
+	original := base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+}
+`, name)
+	invalid := func(typ, lifecycle string) string {
+		return base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "playbook_sync"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %s
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+  limit           = "web"
+  %s
+}
+`, name, typ, lifecycle)
+	}
+	var originalID string
+	readable := func() (int, error) {
+		_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
+		return status, err
+	}
+	mustExist := func(when string) func() {
+		return func() {
+			if status, err := readable(); err != nil || status != http.StatusOK {
+				t.Fatalf("%s: the original schedule answers %d, %v; want 200", when, status, err)
+			}
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: original,
+				Check: func(s *terraform.State) error {
+					originalID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// A literal invalid type: refused at plan.
+				Config:      invalid(`"playbook_sync"`, ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// The documented procedure: the type comes from terraform_data.type, applied in an
+				// earlier run, so it is known at plan and the replacement is refused there.
+				PreConfig:   mustExist("after the literal refusal"),
+				Config:      invalid("terraform_data.type.output", ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// Late: terraform_data.late is created in this apply. With create_before_destroy the
+				// refused create leaves the original in Stackweaver.
+				PreConfig:   mustExist("after the known-input refusal"),
+				Config:      invalid("terraform_data.late.output", "lifecycle {\n    create_before_destroy = true\n  }"),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// ... but Terraform holds it as deposed: the next apply creates a schedule and
+				// destroys the original, which is the boundary the docs state.
+				PreConfig: mustExist("after the refused create_before_destroy replacement"),
+				Config:    original,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate)},
+				},
+				Check: func(s *terraform.State) error {
+					if status, err := readable(); err != nil || status != http.StatusNotFound {
+						return fmt.Errorf("the deposed original answers %d, %v; want 404 after the next apply", status, err)
+					}
+					if s.RootModule().Resources[addr].Primary.ID == originalID {
+						return fmt.Errorf("the schedule kept id %s, want a new one", originalID)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
