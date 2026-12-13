@@ -992,3 +992,160 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleGroup_lateAndMalformedIDs proves R-25 F-01, F-02 and F-03. Malformed
+// inventory_id and parent_id values fail at plan and the group keeps its host membership and child
+// link. An inventory_id unknown at plan replaces the group even when it resolves to the same inventory,
+// so the links go. A name that resolves to "" only during a move is refused before the create, after
+// Terraform's default order destroyed the source.
+func TestAccStackweaverAnsibleGroup_lateAndMalformedIDs(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_group.g"
+	token := os.Getenv("TFE_TOKEN")
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web1"
+}
+`, org, testAccName("grp-late-a"), testAccName("grp-late-b"))
+	group := func(inventory, name, parent, extra string) string {
+		line := ""
+		if parent != "" {
+			line = "\n  parent_id    = " + parent
+		}
+		return base + extra + fmt.Sprintf(`
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = %s
+  name         = %s%s
+}
+`, inventory, name, line)
+	}
+	plain := group("stackweaver_ansible_inventory.a.id", `"web"`, "", "")
+	var groupID, hostID, childID string
+	relData := func(kind, id, name string) (any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/"+kind+"/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading %s %s: %v", kind, id, err)
+		}
+		data, _ := doc["data"].(map[string]any)
+		rels, _ := data["relationships"].(map[string]any)
+		r, _ := rels[name].(map[string]any)
+		if r == nil {
+			return nil, status
+		}
+		return r["data"], status
+	}
+	link := func(s *terraform.State) error {
+		res := s.RootModule().Resources
+		groupID, hostID = res[addr].Primary.ID, res["stackweaver_ansible_host.h"].Primary.ID
+		invA := res["stackweaver_ansible_inventory.a"].Primary.ID
+		if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+groupID, nil, token); err != nil || status >= 300 {
+			return fmt.Errorf("adding the host to the group: status %d, %w", status, err)
+		}
+		doc, status, err := testAccAPIRaw(http.MethodPost, "/ansible/inventories/"+invA+"/groups", map[string]any{"data": map[string]any{
+			"type": "ansible-groups", "attributes": map[string]any{"name": testAccName("child")},
+			"relationships": map[string]any{"parent": map[string]any{"data": map[string]any{"type": "ansible-groups", "id": groupID}}},
+		}}, token)
+		if err != nil || status >= 300 {
+			return fmt.Errorf("creating the child group: status %d, %w", status, err)
+		}
+		data, _ := doc["data"].(map[string]any)
+		childID, _ = data["id"].(string)
+		return nil
+	}
+	intact := func(when string) func() {
+		return func() {
+			if _, status := relData("groups", groupID, "parent"); status != http.StatusOK {
+				t.Fatalf("%s: the group answers %d; want 200", when, status)
+			}
+			if g, _ := relData("hosts", hostID, "groups"); len(g.([]any)) != 1 {
+				t.Fatalf("%s: the host's groups = %v; want the group", when, g)
+			}
+			if p, _ := relData("groups", childID, "parent"); p == nil {
+				t.Fatalf("%s: the child lost its parent", when)
+			}
+		}
+	}
+	gone := func(when string) func() {
+		return func() {
+			if _, status := relData("groups", groupID, "parent"); status != http.StatusNotFound {
+				t.Fatalf("%s: the old group answers %d; want 404", when, status)
+			}
+			if g, _ := relData("hosts", hostID, "groups"); len(g.([]any)) != 0 {
+				t.Fatalf("%s: the host's groups = %v; want none", when, g)
+			}
+			if p, _ := relData("groups", childID, "parent"); p != nil {
+				t.Fatalf("%s: the child still has parent %v", when, p)
+			}
+		}
+	}
+	lateInventory := `
+resource "terraform_data" "inv" {
+  input = stackweaver_ansible_inventory.a.id
+}
+`
+	lateName := `
+resource "terraform_data" "name" {
+  input = ""
+}
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{Config: plain, Check: link},
+			{
+				// Malformed ids fail at plan with the API's sentences (R-25 F-02).
+				Config:      group(`"not-a-uuid"`, `"web"`, "", ""),
+				ExpectError: regexp.MustCompile(`Invalid\s+inventory\s+ID`),
+			},
+			{
+				PreConfig:   intact("after the malformed inventory_id"),
+				Config:      group("stackweaver_ansible_inventory.b.id", `"web"`, `"not-a-uuid"`, ""),
+				ExpectError: regexp.MustCompile(`Invalid\s+parent\s+group\s+ID`),
+			},
+			{
+				// An inventory_id unknown at plan replaces the group, though it resolves to the same
+				// inventory (R-25 F-01).
+				PreConfig: intact("after the malformed parent_id"),
+				Config:    group("terraform_data.inv.output", `"web"`, "", lateInventory),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate)},
+				},
+			},
+			{
+				PreConfig: gone("after the late same-inventory id"),
+				Config:    group("terraform_data.inv.output", `"web"`, "", lateInventory),
+				Check:     link,
+			},
+			{
+				// A name resolving to "" during a move is refused before the create, after the
+				// default order destroyed the source (R-25 F-03).
+				Config:      group("stackweaver_ansible_inventory.b.id", "terraform_data.name.output", "", lateInventory+lateName),
+				ExpectError: regexp.MustCompile(`name\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				PreConfig: gone("after the late empty name in a move"),
+				Config:    base,
+			},
+		},
+	})
+}
