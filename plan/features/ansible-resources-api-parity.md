@@ -548,6 +548,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-7 | spec | `b662706` | gpt-6.2-sol | procedural | full pass of the revision after R-6: 6 blocking, 3 should-fix; revising as draft |
 | 2026-12-13 | R-8 | spec | `46a3b67` | gpt-6.2-sol | procedural | full pass of the R-7 revision: 10 blocking, 2 should-fix; owner direction requested on scope |
 | 2026-12-13 | R-9 | spec | `42e24d5` | gpt-6.2-sol | procedural | scoped re-review of the R-8 revision: 4 blocking, 4 should-fix, mostly on the new `enabled` argument; revising |
+| 2026-12-13 | R-10 | spec | `5164323` | gpt-6.2-sol | procedural | scoped re-review of the R-9 revision: 6 blocking, 3 should-fix; revising |
 
 ### R-1
 
@@ -986,3 +987,68 @@ SEVERITY: should-fix
 WHERE: Frontmatter `status_description`, Owner summary, Tasks T30-T32, Review Log
 EVIDENCE: The revised summary says the follow-ups still await the owner's direction, although `545297d` records that decision. It also says full acceptance follows acceptance, while T32 records a pre-acceptance run without the provider commit. The branch adds the enablement implementation in `18b901c` before adding D10 to the draft in `86dbdfc`. The latest owner acceptance in the Review Log is for R-4, and the pinned feature-document convention requires renewed acceptance before implementation resumes on a revised baseline.
 PROPOSAL: Record the owner's follow-up decision and identify the enablement work and test run as pre-acceptance evidence, with the tested provider commit if it can be established. Distinguish that evidence from verification against the eventual accepted baseline.
+
+### R-10
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope schedule item, Design D10, AC-11, Test Plan AC-11, Task T33, schedule resource spec and registry page
+EVIDENCE: A real toggle-only plan can leave `description` unknown because it is Optional and Computed and has no default or plan modifier (`internal/provider/resource_stackweaver_ansible_schedule.go:298-302`, Terraform Plugin Framework v1.19.0 `internal/fwserver/server_planresourcechange.go:191-200,250-252`). The update compares that unknown with the known prior description and sends a PATCH with an empty description before the action (`resource_stackweaver_ansible_schedule.go:645-660`). This can clear a description set through the UI and recalculate the next run. The request-count test copies the description from prior state into its hand-built plan (`resource_stackweaver_ansible_schedule_enabled_test.go:237-255`). The live test checks status and the Terraform action, so an extra PATCH can pass unnoticed (`resource_stackweaver_ansible_schedule_test.go:546-560`).
+PROPOSAL: Treat an unknown unconfigured description as absent from the PATCH. Test a toggle with `description` omitted and a nonempty description on the server, and assert that the only write is the status action.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Scope `extra_vars` limit, Design D5, AC-06, Test Plan AC-05 and AC-06, Tasks T10, T19 and T35, README upgrade section, schedule resource spec and registry page
+EVIDENCE: AC-06 requires a legacy `config` with any unsupported value type to fail upgrade. The AC-05 proof deliberately writes `extra_vars = { retries = 3 }` with provider 0.4.1 and requires that same state to upgrade so Terraform can edit the description (`internal/provider/resource_stackweaver_ansible_schedule_test.go:415-449`). The upgrader calls the read converter, which turns the number into `"3"` (`resource_stackweaver_ansible_schedule.go:146-162,229-255`). The AC-06 proof checks rejection of an unknown key only. Both rows can pass while the value-type rejection promised by AC-06 fails.
+PROPOSAL: Define which legacy values the upgrader rejects and which it converts, then align AC-06 and the upgrade docs. If legacy non-string `extra_vars` must be rejected, seed the AC-05 numeric fixture through the API after migration and add a separate upgrade rejection check.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Scope disabled-create limit, Design D10, AC-11, Test Plan AC-11, Tasks T33 and T35, schedule resource spec and registry page
+EVIDENCE: AC-11 promises that a failed disable leaves no schedule behind. D10 allows deletion to fail and the test requires null Terraform state even in that case (`internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go:210-225`). Canceling the apply after create is one way to reach this outcome. The disable and cleanup DELETE use the same canceled context (`resource_stackweaver_ansible_schedule.go:568-579`, `internal/stackweaver/client.go:173-186`). The schedule can remain enabled outside Terraform state, and a retry can create another one. The Scope limit says “if the disable fails, the provider deletes it again.”
+PROPOSAL: Give cleanup a bounded context that survives cancellation of the apply. Make the criterion distinguish confirmed deletion from unconfirmed cleanup, document how to recover the named schedule before retrying, and test cancellation and cleanup failure.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D9, AC-09, Test Plan AC-09, Tasks T22 and T27, group resource spec and registry page
+EVIDENCE: D9 recommends removing `parent_id` and using `terraform apply -replace` to recreate the group without a parent. Terraform first asks the provider to plan against the existing state and returns provider errors before selecting the replacement action. The provider's `ModifyPlan` refuses that first plan whenever the existing group has a parent and the planned parent is null (`internal/provider/resource_stackweaver_ansible_group.go:291-302,326-339`). AC-09 checks refusal and parent retention, so it can pass while the documented recovery fails. [Terraform v1.14.7 planning source](https://github.com/hashicorp/terraform/blob/v1.14.7/internal/terraform/node_resource_abstract_instance.go#L900-L1065)
+PROPOSAL: Replace the `-replace` advice with a verified recreation procedure that explains what happens to host memberships and child groups. Exercise the procedure against an attached group before documenting it.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope schedule item, Design D10, AC-11, Test Plan AC-11, schedule resource spec and registry page
+EVIDENCE: D10 compares the planned `enabled` value with prior Terraform state. If both are `false` and someone enables the schedule after a description edit is planned, the provider applies the edit, skips the disable action, and returns `enabled = true` from the PATCH response (`internal/provider/resource_stackweaver_ansible_schedule.go:645-698,733-743`). Terraform can reject the result after the edit has been saved, with the schedule still running. The saved-plan test covers only the case where `enabled` is omitted (`resource_stackweaver_ansible_schedule_test.go:596-627`).
+PROPOSAL: Define how a configured `enabled` value is reconciled when the live status changes after planning. Add a saved-plan check with `enabled = false` and an external enable before apply.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D4, AC-04, Test Plan AC-04, Task T35, credential schema, credential resource spec and registry page
+EVIDENCE: D4 and the AC-04 proof say Stackweaver never returns the password through the API. The credential CRUD responses omit it, but the authenticated launcher pull-credential endpoint returns the decrypted registry password to authorized launchers (`70610744d:backend/internal/api/v2/handlers/runner_agent_images.go:114-172`, `backend/internal/api/v2/routes/routes.go:1670`). The Terraform schema also describes `password` as write-only for host or SCM access, and the spec and registry attribute tables still call it write-only (`internal/provider/resource_stackweaver_ansible_credential.go:188-192`, `spec/resources/stackweaver_ansible_credential.md:64-72`, `website/docs/r/ansible_credential.html.markdown:121-124`). The proposed documentation check can pass by finding the state disclosure elsewhere on the page.
+PROPOSAL: Qualify the no-readback guarantee to credential CRUD responses and name authorized launcher access. Describe `password` consistently as a sensitive attribute retained in Terraform state, and check its schema and attribute descriptions as part of AC-04.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: blocking
+WHERE: Background API contract, Design D6 and Compatibility and rollback, Test Plan AC-07 and AC-10, schedule schema, schedule resource spec and registry page
+EVIDENCE: Compatibility says all of D6 works against `d3c04fd82`, but that revision has no `last-run-error` response attribute. At `70610744d`, the API records a reason for an `inventory_sync` occurrence that requests no work (`core/services/ansible/scheduler.go:426-477,548-587`, `backend/internal/api/v2/handlers/ansible/schedules.go:326-338`). The provider schema and public docs describe the attribute as a general explanation of why the last run requested no work. A failed inventory-source or playbook sync can leave it empty, and the mocked refresh test proves decoding only.
+PROPOSAL: State that `last_run_error` reports the reason an `inventory_sync` occurrence requested no work and requires the #1112 API. Use that scope in the schema and public docs, and name it in the AC-10 check.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5 and D9, AC-05 and AC-09, Test Plan AC-05 and AC-09
+EVIDENCE: The launch-value and group-parent proofs promise a plan-time refusal. The corresponding negative steps use `ExpectError` without `PlanOnly` (`internal/provider/resource_stackweaver_ansible_schedule_test.go:148-165`, `internal/provider/resource_stackweaver_ansible_group_test.go:125-130`). They can accept the same provider diagnostic from apply. The group test checks the parent after the failure, which still passes if the provider refuses before sending an update during apply.
+PROPOSAL: Make the negative steps plan-only and retain the parent readback check. Include must-pass and must-fail examples for the diagnostic patterns in the Test Plan rows.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `covers`, Scope schedule item, Design D5 and D7, Task T16, schedule resource spec example
+EVIDENCE: The branch changes `examples/resources/stackweaver_ansible_schedule/resource.tf:8-20` to use the typed launch values and to list `inventory_id`, and the resource spec points readers to it. The example is absent from `covers` and from the task that updates the public examples and docs. A later change can restore `config` in this example without changing a covered path.
+PROPOSAL: Add the schedule example to `covers` and name its verification in the documentation task.
