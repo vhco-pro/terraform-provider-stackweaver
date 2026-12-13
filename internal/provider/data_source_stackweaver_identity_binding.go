@@ -74,7 +74,8 @@ func (m *modelStackweaverIdentityBindingDataSource) applyServer(b *stackweaver.I
 // findIdentityBinding reads every page of the organization's bindings and returns the one named
 // name, narrowed to pool poolID when it is set, and by hosted: nil considers every binding, true only
 // the hosted capacity's, false only customer pools'. No match, or more than one, is an error; when
-// hosted is set and several customer bindings still match, the error asks for agent_pool_id.
+// hosted is set and several customer bindings still match, the error asks for agent_pool_id in its
+// place, because the two conflict.
 func findIdentityBinding(ctx context.Context, svc *stackweaver.IdentityBindingsService, org, name, poolID string, hosted *bool) (*stackweaver.IdentityBinding, error) {
 	all, err := svc.ListOrganization(ctx, org)
 	if err != nil {
@@ -106,8 +107,9 @@ func findIdentityBinding(ctx context.Context, svc *stackweaver.IdentityBindingsS
 	}
 	choose := "set agent_pool_id or hosted to choose one"
 	if hosted != nil {
-		// hosted already narrowed the lookup; only a pool can choose among what is left.
-		choose = "set agent_pool_id to choose one"
+		// hosted already narrowed the lookup and conflicts with agent_pool_id, so only a pool,
+		// in its place, can choose among what is left.
+		choose = "set agent_pool_id instead of hosted to choose one"
 	}
 	return nil, fmt.Errorf("organization %q has %d identity bindings named %q, on %s; %s",
 		org, len(matches), name, strings.Join(pools, ", "), choose)
