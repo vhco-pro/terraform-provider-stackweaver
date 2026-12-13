@@ -102,3 +102,76 @@ resource "stackweaver_workspace" "test" {
 		},
 	})
 }
+
+// TestAccStackweaverWorkspace_poolOnlyUpdate proves the mode rules on a pool-only update (R-14 F-02):
+// the provider checks a pool against execution_mode only when execution_mode is configured, and the
+// API checks it against the resulting mode, the stored one when a request omits it. An existing
+// agent workspace moves to another pool with the mode left out; a remote workspace given a pool
+// with the mode left out is refused with the API's sentence.
+func TestAccStackweaverWorkspace_poolOnlyUpdate(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	org := testAccOrganization()
+	const name = "stackweaver_workspace.test"
+	config := func(wsName, lines string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_workspace" "test" {
+  name         = %q
+  organization = %q
+  %s
+}
+`, wsName, org, lines)
+	}
+
+	t.Run("agent", func(t *testing.T) {
+		wsName := testAccName("ws-poolonly-agent")
+		tfresource.Test(t, tfresource.TestCase{
+			PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Steps: []tfresource.TestStep{
+				{
+					Config: config(wsName, fmt.Sprintf("execution_mode = \"agent\"\n  agent_pool_id = %q", poolA)),
+					Check:  tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolA),
+				},
+				{
+					// The mode is left out; the API keeps the stored agent mode and moves the pool.
+					Config: config(wsName, fmt.Sprintf("agent_pool_id = %q", poolB)),
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						tfresource.TestCheckResourceAttr(name, "execution_mode", "agent"),
+						tfresource.TestCheckResourceAttr(name, "agent_pool_id", poolB),
+						func(s *terraform.State) error {
+							id, err := testAccStateID(s, name)
+							if err != nil {
+								return err
+							}
+							if got := testAccRelationshipID(testAccAPI(t, http.MethodGet, "/workspaces/"+id, nil), "agent-pool"); got != poolB {
+								return fmt.Errorf("the API assigns pool %q, want %s", got, poolB)
+							}
+							return nil
+						},
+					),
+				},
+			},
+		})
+	})
+
+	t.Run("remote", func(t *testing.T) {
+		wsName := testAccName("ws-poolonly-remote")
+		tfresource.Test(t, tfresource.TestCase{
+			PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Steps: []tfresource.TestStep{
+				{
+					Config: config(wsName, `execution_mode = "remote"`),
+					Check:  tfresource.TestCheckResourceAttr(name, "execution_mode", "remote"),
+				},
+				{
+					// The mode is left out, so the provider does not check; the API refuses a pool
+					// for the stored remote mode.
+					Config:      config(wsName, fmt.Sprintf("agent_pool_id = %q", poolA)),
+					ExpectError: regexp.MustCompile(`agent-pool-id\s+needs\s+execution-mode\s+agent`),
+				},
+			},
+		})
+	})
+}
