@@ -543,10 +543,12 @@ release or later, and their objects stay on the server whatever the provider doe
       destroyed; removing the annotations of a binding whose mechanism needs none clears them;
       changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
       Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverIdentityBinding_basic`, `_clearAnnotations`, `_crossPoolInheritedBlocks`, `_moveConsumer`; unit `TestTrimmedValuesRefusedAtPlan` and `TestCanonicalIDsRefusedAtPlan` passed (`go test ./internal/provider/ -run '<the row's unit tests>' -count=1 -v` at `b99aba6`: all named unit tests passed (27 across AC-01 to AC-13)). Limitations: preparing a replacement binding's ServiceAccount and cloud trust is a stated limit, not exercised.
-- [x] AC-02: A pull Secret can be created with a registry credential, changed and imported, and its
+- [ ] AC-02: A pull Secret can be created with a registry credential, changed and imported, and its
       Stackweaver record destroyed, leaving any Kubernetes Secret the launcher created to the
       operator; a `reference` Secret applies without a credential.
       Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b99aba6` on worktree slot 4 (Stackweaver main `70610744d`, TLS terminator, slot launchers on the container driver, the VCS fixture and the `STACKWEAVER_ACC_*` fixtures), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, not a runner test). Passed: `TestAccStackweaverPullSecret_basic`, whose `CheckDestroy` read 404 for every recorded pull Secret id; unit `TestPullSecretCredentialRule`, `TestTrimmedValuesRefusedAtPlan`, `TestCanonicalIDsRefusedAtPlan` passed. Limitations: that a launcher-created Kubernetes Secret stays in the cluster rests on the API code (`PullSecretRepository.Delete`, `core/repository/pull_secret.go:55-58` at `70610744d`); slot 4 runs the container driver, which creates no such Secret.
+      Evidence: R-23 at `6562efb`: untested. The slot runs the container driver, so no check observes a launcher-created Kubernetes Secret surviving destroy; the rest of the criterion passed.
+      Residual: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/65
 - [x] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
       a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces
       it; an empty `digest` fails at plan.
@@ -840,6 +842,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-21 | spec | `2d892db` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-22 | spec | `d8bd9ae` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 0 blocking, 3 should-fix, 1 nit; acceptance requested |
 | 2026-12-13 | R-22 | spec | `1cc6b9c` | n/a | n/a | accepted by owner |
+| 2026-12-13 | R-23 | implementation | `6562efb` | gpt-6.2-sol | procedural | 12 of 13 criteria met; AC-02 untested for the Kubernetes Secret clause, residual #65 (owner-deferred D-08); 1 nit |
 
 ### R-1
 
@@ -1872,3 +1875,64 @@ SEVERITY: nit
 WHERE: Context, Owner summary. Design D2, request sequencing and create read-back. `website/docs/r/agent_pool.html.markdown:81-92`.
 EVIDENCE: The revised registry page still describes the native request as following every create or stock-field update and introduces the create warning as a settings request failure. The resource spec explicitly skips the native PATCH when there are no settings to send (`spec/resources/tfe_agent_pool.md:74-79`). The stock-create check also expects a warning when only read-back fails (`internal/provider/resource_stackweaver_agent_pool_native_test.go:1098-1126`).
 PROPOSAL: State that the native PATCH runs only when it has settings to send. Include the read-back warning for a create with no native settings configured.
+
+### R-23
+
+CRITERION: AC-01 An identity binding can be created on a pool, changed in place, imported and destroyed; removing the annotations of a binding whose mechanism needs none clears them; changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverIdentityBinding_basic` and `TestAccStackweaverIdentityBinding_clearAnnotations` passed on isolated slot 4 at the target. They checked the in-place update, import, pool replacement plan, invalid mechanism diagnostic, empty annotations through the API, and 404 for the recorded IDs after destroy.
+
+CRITERION: AC-02 A pull Secret can be created with a registry credential, changed and imported, and its Stackweaver record destroyed, leaving any Kubernetes Secret the launcher created to the operator; a `reference` Secret applies without a credential.
+VERDICT: untested
+EVIDENCE: `TestAccStackweaverPullSecret_basic` passed on isolated slot 4 at the target. It checked the credential-backed create, update, import, credential-free reference, and 404 for the destroyed records. The slot uses the container driver. The test never creates a Kubernetes Secret or observes whether one survives destroy and launcher reconciliation.
+
+CRITERION: AC-03 A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces it; an empty `digest` fails at plan.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverRunImage_basic` passed on isolated slot 4 at the target. It checked an empty plan after refresh, an in-place update, digest removal through the API, composite-ID import, kind replacement, and destroy. `make test` passed at the target, including `TestTrimmedValuesRefusedAtPlan` for the literal empty digest and `TestRunImageReadKeepsOrganization` for refresh.
+
+CRITERION: AC-04 An agent pool can set, change and import every native setting, and setting every reset value leaves the pool reading like a new one; a configuration that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose native settings the API refuses leaves an untainted pool and a warning, and the next apply sends only the native PATCH.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPool_nativeSettings` and `TestAccStackweaverAgentPool_createNativeRefused` passed on isolated slot 4 at the target. They checked all five settings, import, reset, the empty stock plan, and a refused create followed by an untainted in-place correction. `make test` passed at the target. Its HTTP test server checks the warning, compares reset values to a new pool, and captures exactly one native write for the corrective CPU-only update.
+
+CRITERION: AC-05 The agent pool data source returns the native settings and the queue depth, and with a key that may read the pool but not its queue depth, or with the queue depth unavailable, it still returns the pool, with the queue depth null and a warning carrying the reason; when go-tfe finds the pool but its native settings read fails, it keeps the pool id, leaves the settings and the queue depth null and returns a warning.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolDataSource_native` and `TestAccStackweaverAgentPoolDataSource_scopedReadKey` passed on isolated slot 4 at the target. The scoped-key test checked the retained ID and settings, absent queue outputs, and the API's missing-scope reason. `make test` passed at the target, including the HTTP tests for queue-depth server and transport failures and for a failed native settings read.
+
+CRITERION: AC-06 Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at plan with the provider's sentence.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolPolicy_relationships`, `TestAccStackweaverWorkspace_remoteClearsPool`, and `TestAccStackweaverWorkspace_poolOnlyUpdate` passed on isolated slot 4 at the target. The relationship test read back all three cleared sets through the API. The workspace test checked the cleared pool and the provider's plan diagnostic. `make test` also passed the go-tfe relationship byte checks at the target.
+
+CRITERION: AC-07 The identity binding data source finds a binding by name; it errors on no match and on a match in two pools, including when the two matches are on different pages, and a filter (`agent_pool_id`, or `hosted` true or false) succeeds only when exactly one candidate remains, including a customer binding named like the hosted one; otherwise it errors.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverIdentityBindingDataSource_lookup` passed on isolated slot 4 at the target. `make test` passed at the target, including the lookup tests for no match, collisions within and across pages, explicit pool selection, a hosted and customer name collision, and ambiguity after `hosted = false`. Hosted responses were exercised through the HTTP test server.
+
+CRITERION: AC-08 The pull Secret and run image data sources find an object by id and by name.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic` passed on isolated slot 4 at the target. Both compared the attributes returned by each lookup form against the resource created by the test.
+
+CRITERION: AC-09 Opening the JIT token ephemeral resource returns a token that registers a launcher once, and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAgentPoolJITToken_basic` passed on isolated slot 4 at the target. The first launcher registered in a pool created for the test, the second registration with the same token was refused, and the checks found neither the resource entry nor the token value in persisted state, including decoded provider-private state.
+
+CRITERION: AC-10 The hosted capacity data source reads the organization's capacity for a member and surfaces the 403 for a non-member.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverHostedCapacityDataSource_basic` passed on isolated slot 4 at the target. The member read returned the pool and capacity fields, and the other organization's credential received the membership refusal. `make test` passed the 403 diagnostic check at the target.
+
+CRITERION: AC-11 The effective settings data source returns each setting's value and level for each of the four object kinds.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverEffectiveSettingsDataSource_kinds` and `TestAccStackweaverEffectiveSettingsDataSource_organization` passed on isolated slot 4 at the target. `make test` passed `TestEffectiveSettingsDataSourceKinds`, which compares the complete value and level map and the request path for each of the four object kinds.
+
+CRITERION: AC-12 Every spec file Scope names exists or is updated with the surface and wire contract it describes, registry docs describe every new and changed attribute, including the agent pool resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver provider plan table matches D6.
+VERDICT: met
+EVIDENCE: At the target, I checked the 15 scoped specs, the index links, 102 schema entries against the registry pages, and the relationship, workspace, and replacement instructions. Stackweaver tag `5.142.1` contains the #1261 policy changes, and its provider plan at `950753bcf` describes hosted capacity as a data source and names the administrator route required for the follow-up resource. `TestAccStackweaverIdentityBinding_replaceInheritedOnInventory` passed on isolated slot 4 at the target.
+
+CRITERION: AC-13 A workspace's agent pool and identity binding change together in one apply, with no fallback in between, when its stored execution mode is agent or the same apply sets it to agent, and go-tfe's request bytes for that update are unchanged.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverIdentityBinding_crossPoolMove` and `TestAccStackweaverIdentityBinding_inheritedAgentMove` passed on isolated slot 4 at the target. `make test` passed `TestWorkspacePoolAndBindingMoveTogether` and `TestWorkspaceMoveFromStoredRemote`. Both capture the combined native write before the go-tfe update and compare the go-tfe writes with the corresponding golden.
+
+FINDING: F-01
+KIND: factual
+SEVERITY: nit
+WHERE: `website/docs/r/agent_pool.html.markdown:81-92`.
+EVIDENCE: The registry page describes a settings request after every create and introduces the warning as a settings request failure. `TestAgentPoolStockCreateReadBackFails` passed at the target and checks a create that sends no native PATCH and still warns when the read-back fails.
+PROPOSAL: State that the settings PATCH runs only when it has settings to send. Include the read-back warning for a create with no native settings configured.
