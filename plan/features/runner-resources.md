@@ -73,10 +73,20 @@ resource moves to a follow-up feature that waits for a Stackweaver administrator
 
 Proof: unit tests on every request document, and acceptance tests that create, change, import and
 destroy each resource against a Stackweaver worktree slot, with fixtures created through the
-Stackweaver API. They passed against Stackweaver main with #1261 on 2026-12-13, and an implementation
-review at the current commit follows this revision. Merging follows the repository's
-contract-verified merge rules in `.vh-adlc/loop.yaml`, or the owner where those do not apply;
-releasing the provider stays with the owner.
+Stackweaver API. Observed so far: the full acceptance group passed at `dbe14eb` against Stackweaver
+main `70610744d` (2026-12-13), and the tests changed by the R-8 and R-9 revisions passed in targeted
+runs on the same slot. Pending on this revision: the full acceptance rerun (T22), then an
+implementation review.
+
+Changes since the accepted baseline (R-4): values the API trims are refused at plan; deleting an
+identity binding or a run image is documented with its cascade and a move order; a created agent pool
+survives a failed read-back; the agent pool limits refuse surrounding whitespace; a pull Secret
+Stackweaver creates needs its credential at plan; the JIT token docs state the permission rule; the
+proofs check destroys and the persisted JIT state; a provider downgrade is a stated limit.
+
+Merging follows the repository's contract-verified merge rules in `.vh-adlc/loop.yaml`, or the owner
+where those do not apply. A merge to main runs CI, and a successful main build can tag and publish a
+provider release automatically (`AGENTS.md`, `.github/workflows/ci.yml`).
 
 ### Background
 
@@ -242,7 +252,10 @@ Removing the line is the way to clear them. The attributes the API trims (`name`
 `service_account` of a binding; `name`, `secret_name` and `registry` of a pull Secret; `name`,
 `image` and `digest` of a run image) also refuse at plan a value that is empty or starts or ends with
 whitespace: the read-back would differ from the configuration, and a whitespace-only `digest` would
-reach the API as an empty one and clear the pin (R-8 F-01). Every other rule stays with the API.
+reach the API as an empty one and clear the pin (R-8 F-01). Whitespace means what the API's `strings.TrimSpace` removes, Unicode
+included (R-9 F-01). A pull Secret Stackweaver creates (`reference` false or unset) needs
+`registry_credential_id` at plan, the API's rule, so removing the credential applies only together
+with `reference = true` (R-9 F-08). Every other rule stays with the API.
 
 Import IDs: an identity binding and a pull Secret import by their id (the pool id is read from the
 `agent-pool` relationship, which carries the pool's id); a run image imports by
@@ -256,7 +269,12 @@ in the same way from every workspace, project, organization, job template, inven
 inventory that selected it, and each falls back to the next level (`IdentityBindingRepository.Delete`,
 `core/repository/identity_binding.go`) (R-8 F-02). The resource and registry docs state this and give
 the order that avoids the fallback: create the new binding in its own block, point the consumers at
-it, apply, then remove the old block.
+it, apply, then remove the old block. That order works within a pool. A consumer selects only a binding of the pool
+it runs on, and the API refuses a pool change that leaves the old binding selected
+(`backend/internal/api/v2/handlers/terraform/workspace_identity_binding_pool_test.go:71-80` at
+`70610744d`); the provider sends a workspace's pool in the go-tfe update and its binding in a later
+native PATCH. A move to a binding on another pool therefore passes through the fallback, and the docs
+say so (R-9 F-02, Open Question 1).
 
 ### D2. Agent pool native settings
 
@@ -272,7 +290,10 @@ them, a TFE configuration included, plans no change. To clear one, a configurati
 value, which returns it to what a new pool has: `""` for `cpu_limit` and `memory_limit`, 0 for
 `keep_failed_jobs_for`, false for `limits_required` and true for `local_readthrough` (a new pool
 reads it on, `agent_pools.go:150`; false turns the cache off). Removing the line keeps the server
-value. Not handled: removing a limit line does not clear
+value. The API trims `cpu-limit` and `memory-limit` (`agent_pools.go:954-966` at `70610744d`), so a
+configured limit that starts or ends with whitespace, Unicode included, fails at plan: a
+whitespace-only one would clear a stored limit, and a padded one would never converge. `""` stays the
+reset value (R-9 F-03). Not handled: removing a limit line does not clear
 the limit, because the attribute is shared with TFE configurations that never name it (R-1 F-05).
 
 After a create, a failed native PATCH does not fail the create: the resource reads the native
@@ -317,7 +338,10 @@ The pull Secret and run image data sources take an id, or a name with `agent_poo
 `expires_in` (Optional, 1 to 3600 seconds, validated at plan time), returning `token` (sensitive)
 and `expires_at`, read from the `agent-jit-tokens` document `POST /agent-pools/:id/jit-token` answers
 (`agent_pools.go:792`). Each open mints a new token; nothing is stored in state, as with the existing
-ephemeral agent token.
+ephemeral agent token. Minting needs a credential whose user may manage the organization's agent
+pools; a scoped organization API key also needs `runner:register` on the pool's organization, and an
+agent token must belong to the pool (`agent_pools.go:716-770`, `:811-853` at `70610744d`). The API's
+403 sentence reaches the diagnostic unchanged (R-9 F-05).
 
 ### D6. Hosted capacity
 
@@ -400,18 +424,18 @@ recorded.
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit tests on the create and update documents, including removal sending `"annotations": {}`. Acceptance `TestAccStackweaverIdentityBinding_basic` on a slot: create an `azure-workload-identity` binding with its client id annotation, change annotations, `ImportStateVerify`, change `agent_pool_id` and check a replacement is planned (`plancheck.ResourceActionReplace`), an `ExpectError` step with mechanism `bogus`. `TestAccStackweaverIdentityBinding_clearAnnotations`: a `gcp-workload-identity` binding with `reference = true` and one annotation, then the annotation removed, reads empty annotations through the API. Both tests record every binding id they held, the replaced one included, and their `CheckDestroy` reads each from the API and requires 404. `TestAccStackweaverIdentityBinding_moveConsumer`: a workspace on the pool selects an old binding, a new binding is added and the workspace moves to it, then the old one is removed; `stackweaver_effective_settings` reads the selected binding at level `workspace` at every step, and `CheckDestroy` requires 404 for both. Unit test `TestTrimmedValuesRefusedAtPlan`: `name` and `service_account` refuse `""`, `" "`, and a value with leading or trailing whitespace. |
-| AC-02 | Acceptance `TestAccStackweaverPullSecret_basic`: a registry credential created through the API, a Secret using it, change `registry`, import, then a `reference = true` Secret without a credential; `CheckDestroy` reads both Secrets' ids from the API and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `secret_name` and `registry`. |
-| AC-03 | Unit tests: removing `digest` sends `"digest": ""`; a read never overwrites `organization` from the relationship; `digest = ""` fails validation. Acceptance `TestAccStackweaverRunImage_basic`: create an `ansible` image, `plancheck.ExpectEmptyPlan` on the next plan, change `image` and `digest`, remove `digest` and read it empty through the API, import with ID `<organization>/<id>` and `ImportStateVerify`, change `kind` and check a replacement is planned; before the removal, a whitespace-only `digest` fails at plan and the API still holds the previous digest; `CheckDestroy` reads both image ids, the replaced one included, and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `image` and `digest`. |
-| AC-04 | Unit tests: the native PATCH document carries only the native attributes; go-tfe's request equals a golden captured from the resource at `2238b26`; a create whose native PATCH answers 422 returns a warning, no error, and state holding the read-back values; `TestAgentPoolCreateReadBackFailureKeepsPool`: a create whose native PATCH answers 422 and whose read-back then answers 503 returns warnings naming both, no error, and the created pool, and the next apply with the API back updates the same pool in place. Acceptance `TestAccStackweaverAgentPool_nativeSettings`: set all five, change each, set the reset values and check through the API that the pool reads as a new pool does (`cpu-limit` and `memory-limit` empty, `keep-failed-jobs-for` 0, `limits-required` false, `local-readthrough` true), import; a `tfe_agent_pool` configuration without them applies, then `plancheck.ExpectEmptyPlan`; `TestAccStackweaverAgentPool_createNativeRefused`: a new pool with `cpu_limit = "1m"` applies with the warning and no taint, and the next apply with `cpu_limit = "500m"` plans an in-place update. |
+| AC-01 | Unit tests on the create and update documents, including removal sending `"annotations": {}`. Acceptance `TestAccStackweaverIdentityBinding_basic` on a slot: create an `azure-workload-identity` binding with its client id annotation, change annotations, `ImportStateVerify`, change `agent_pool_id` and check a replacement is planned (`plancheck.ResourceActionReplace`), an `ExpectError` step with mechanism `bogus`. `TestAccStackweaverIdentityBinding_clearAnnotations`: a `gcp-workload-identity` binding with `reference = true` and one annotation, then the annotation removed, reads empty annotations through the API. Both tests record every binding id they held, the replaced one included, and their `CheckDestroy` reads each from the API and requires 404. `TestAccStackweaverIdentityBinding_moveConsumer`: a workspace on the pool selects an old binding, a new binding is added and the workspace moves to it, then the old one is removed; `stackweaver_effective_settings` reads the selected binding at level `workspace` at every step, and `CheckDestroy` requires 404 for both. Unit test `TestTrimmedValuesRefusedAtPlan`: `name` and `service_account` refuse `""`, `" "` and a value with leading or trailing ASCII or Unicode whitespace (U+00A0, U+2003, U+3000), and accept `a` U+00A0 `b`. |
+| AC-02 | Acceptance `TestAccStackweaverPullSecret_basic`: a registry credential created through the API, a Secret using it, change `registry`, import, then a `reference = true` Secret without a credential; `CheckDestroy` reads both Secrets' ids from the API and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `secret_name` and `registry`. Unit test `TestPullSecretCredentialRule`: a created Secret without a credential is refused with the API's sentence, a reference Secret is not. In the acceptance test, removing the credential with `reference` false fails at plan with "a pull Secret Stackweaver creates needs registry-credential-id", and with `reference = true` applies and the API holds no credential. |
+| AC-03 | Unit tests: removing `digest` sends `"digest": ""`; a read never overwrites `organization` from the relationship; `digest = ""` fails validation. Acceptance `TestAccStackweaverRunImage_basic`: create an `ansible` image, `plancheck.ExpectEmptyPlan` on the next plan, change `image` and `digest`, remove `digest` and read it empty through the API, import with ID `<organization>/<id>` and `ImportStateVerify`, change `kind` and check a replacement is planned; before the removal, a digest of a space, U+00A0 and U+2003 fails at plan and the API still holds the previous digest; `CheckDestroy` reads both image ids, the replaced one included, and requires 404. Unit test `TestTrimmedValuesRefusedAtPlan` covers `name`, `image` and `digest`. |
+| AC-04 | Unit tests: the native PATCH document carries only the native attributes; go-tfe's request equals a golden captured from the resource at `2238b26`; a create whose native PATCH answers 422 returns a warning, no error, and state holding the read-back values; `TestAgentPoolCreateReadBackFailureKeepsPool`: a create whose native PATCH answers 422 and whose read-back then answers 503 returns warnings naming both, no error, and the created pool, and a refresh of that saved state with the API back reads the server's value, the real plan updates the same pool in place without `RequiresNew`, and the apply sends only the native PATCH. `TestAgentPoolLimitsRefuseTrimmedValues`: `cpu_limit` and `memory_limit` refuse whitespace-only and padded values, Unicode included, and accept `""`. In `TestAccStackweaverAgentPool_nativeSettings`, a `cpu_limit` of a space and U+00A0 fails at plan and the next step with the stored values plans no change. Acceptance `TestAccStackweaverAgentPool_nativeSettings`: set all five, change each, set the reset values and check through the API that the pool reads as a new pool does (`cpu-limit` and `memory-limit` empty, `keep-failed-jobs-for` 0, `limits-required` false, `local-readthrough` true), import; a `tfe_agent_pool` configuration without them applies, then `plancheck.ExpectEmptyPlan`; `TestAccStackweaverAgentPool_createNativeRefused`: a new pool with `cpu_limit = "1m"` applies with the warning and no taint, and the next apply with `cpu_limit = "500m"` plans an in-place update. |
 | AC-05 | Unit test with `httptest`: a queue-depth read answered 403 leaves the queue-depth attributes null, returns a warning naming `runner:register`, and keeps the settings. Acceptance `TestAccStackweaverAgentPoolDataSource_native`: the data source reads the pool's settings and a queue depth with `capacity` and `headroom` present. |
 | AC-06 | Unit tests pinning go-tfe's bytes for set, change and empty set on the three relationship resources. Acceptance `TestAccStackweaverAgentPoolPolicy_relationships` and `TestAccStackweaverWorkspace_remoteClearsPool` against a slot running the #1261 API: set two workspaces, change to one, clear, read through the API an empty set; a workspace moved from `agent` to `remote` reads `agent_pool_id` empty and a plan is empty; an `ExpectError` step for `remote` with a pool matching "execution_mode must be set to 'agent' to assign agent_pool_id". |
 | AC-07 | Unit tests with an `httptest` server: two pools with the same binding name (error lists both pools), a customer binding named like the hosted one resolved by `hosted = true` and by `agent_pool_id`, and a collision split across pages 1 and 2 of 100 (both pages requested, error raised). Acceptance `TestAccStackweaverIdentityBindingDataSource_lookup`: a binding found by name on a slot. |
 | AC-08 | Acceptance `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic`: lookup by id and by name equals the resource's attributes. |
-| AC-09 | Acceptance `TestAccStackweaverAgentPoolJITToken_basic`: a `terraform_data` resource's `local-exec` provisioner receives the token through an ephemeral reference, writes it to a file in the test's temporary directory and starts `stackweaver-launcher --single` with it detached under a 120-second timeout. The test then reads the file, waits (bounded) until the launcher appears in `GET /organizations/:name/runners`, starts a second launcher with the same token and expects its registration to be refused, stops the first launcher, and checks that `terraform show -json` holds no `stackweaver_agent_pool_jit_token` entry and does not contain the token value, and that no state file in the test's Terraform working directory contains the token, in its text or in any instance's base64-decoded provider-private state, or stores a resource of that type. The test never prints the token. |
+| AC-09 | Acceptance `TestAccStackweaverAgentPoolJITToken_basic`: a `terraform_data` resource's `local-exec` provisioner receives the token through an ephemeral reference, writes it to a file in the test's temporary directory and starts `stackweaver-launcher --single` with it detached under a 120-second timeout. The test then reads the file, waits (bounded) until the launcher appears in `GET /organizations/:name/runners`, starts a second launcher with the same token and expects its registration to be refused, stops the first launcher, and checks that `terraform show -json` holds no `stackweaver_agent_pool_jit_token` entry and does not contain the token value, and that no state file in the test's Terraform working directory contains the token, in its text or in any instance's base64-decoded provider-private state, or stores a resource of that type. The test never prints the token. `TestAccStackweaverAgentPoolJITToken_refused`: a member's token that may not manage agent pools fails to open the token with "You do not have permission to manage agent pools". |
 | AC-10 | Acceptance `TestAccStackweaverHostedCapacityDataSource_basic` with `TFE_TOKEN`: the data source reads `max_concurrent_jobs` and `launchers_online`; with `STACKWEAVER_ACC_OTHER_ORG_TOKEN` (an owner of another organization) it expects "You are not a member of this organization". |
-| AC-11 | Acceptance `TestAccStackweaverEffectiveSettingsDataSource_kinds`: a `PreConfig` step sets an organization run timeout and an organization identity binding through the API; for a workspace, a job template and an inventory source the run timeout reads back with level `organization`, and for an inventory the identity binding does. The test records the organization's run timeout and identity binding before the change and restores exactly those values afterwards. |
-| AC-12 | Written check: each spec file Scope names exists at the feature head and names its surface's attributes and, for the #1261 files, the `data` array and `[]` clearing rule (`grep` per file); each new or changed attribute appears in its `website/docs/` page (`grep` per name, including `website/docs/r/agent_pool.html.markdown` and `website/docs/d/agent_pool.html.markdown`), and `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown` exists; `spec/README.md` lists the new names; the README compatibility section names the Stackweaver release carrying #1261; the Stackweaver plan table's agent pool row no longer lists hosted settings and its hosted capacity row lists the data source and names the follow-up resource. |
+| AC-11 | Unit test `TestEffectiveSettingsDataSourceKinds`: for each of the four object kinds, the complete returned map of settings, values and levels reaches state. Acceptance `TestAccStackweaverEffectiveSettingsDataSource_kinds`: a `PreConfig` step sets an organization run timeout and an organization identity binding through the API; for a workspace, a job template and an inventory source the run timeout reads back with level `organization`, and for an inventory the identity binding does. The test records the organization's run timeout and identity binding before the change and restores exactly those values afterwards. |
+| AC-12 | Written check: each spec file Scope names exists at the feature head and names its surface's attributes and, for the #1261 files, the `data` array and `[]` clearing rule (`grep` per file); each new or changed attribute appears in its `website/docs/` page (`grep` per name, including `website/docs/r/agent_pool.html.markdown` and `website/docs/d/agent_pool.html.markdown`), and `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown` exists; `spec/README.md` lists the new names; the README compatibility section names the Stackweaver release carrying #1261; the Stackweaver plan table's agent pool row no longer lists hosted settings and its hosted capacity row lists the data source and names the follow-up resource. The registry pages and spec files of the identity binding and the run image state the deletion cascade and the move order (`grep -n 'Replacing a'` on both pages), and the pull Secret page states that removing the credential needs `reference = true`. |
 
 ## Tasks
 
@@ -459,10 +483,23 @@ recorded.
 - [x] T21 `website/docs/r/identity_binding.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `website/docs/r/run_image.html.markdown`, `website/docs/r/pull_secret.html.markdown`, `spec/resources/stackweaver_run_image.md`, `spec/resources/stackweaver_pull_secret.md`, `spec/resources/tfe_agent_pool.md` - the binding deletion cascade and the order that avoids it, the trimmed-value rule, and the warning on a failed read-back after create (AC-12)
       Evidence: `f48aa64` adds the deletion cascade and the move order to `website/docs/r/identity_binding.html.markdown` and `spec/resources/stackweaver_identity_binding.md`, the trimmed-value rule to the run image and pull Secret pages and specs, and the read-back warning to `website/docs/r/agent_pool.html.markdown` and `spec/resources/tfe_agent_pool.md`.
 - [ ] T22 completion acceptance rerun - every acceptance test above on slot 4 (Stackweaver main with #1261); all pass, recorded under each criterion (AC-01 to AC-11)
+- [x] T23 `internal/provider/stackweaver_trimmed_values.go`, `internal/provider/stackweaver_trimmed_values_test.go`, `internal/provider/resource_stackweaver_run_image_test.go` - R-9 F-01: Unicode cases in `TestTrimmedValuesRefusedAtPlan` failing, then a `strings.TrimSpace`-exact validator, and the Unicode digest step (D1, AC-01, AC-02, AC-03)
+      Evidence: the Unicode cases made `TestTrimmedValuesRefusedAtPlan` fail with 32 accepted values under the regex validator, and it passes after `0bb64bf`; `TestAccStackweaverRunImage_basic` passed on slot 4 with the Unicode digest step.
+- [x] T24 `internal/provider/resource_tfe_agent_pool.go`, `internal/provider/resource_stackweaver_agent_pool_native_test.go` - R-9 F-03 and F-06: failing `TestAgentPoolLimitsRefuseTrimmedValues`, then `validateAgentPoolLimit`; the whitespace limit steps in `TestAccStackweaverAgentPool_nativeSettings`; `TestAgentPoolCreateReadBackFailureKeepsPool` refreshing the saved state and checking the real plan (D2, AC-04)
+      Evidence: `TestAgentPoolLimitsRefuseTrimmedValues` failed (no ValidateFunc on either limit), then passed after `e9ac819`; the rewritten `TestAgentPoolCreateReadBackFailureKeepsPool` passes; `TestAccStackweaverAgentPool_nativeSettings` passed on slot 4 with the whitespace limit and convergence steps.
+- [x] T25 `internal/provider/resource_stackweaver_pull_secret.go`, `internal/provider/resource_stackweaver_pull_secret_test.go` - R-9 F-08: failing `TestPullSecretCredentialRule`, then `ValidateConfig`, and the credential removal steps (D1, AC-02)
+      Evidence: `TestPullSecretCredentialRule` failed to build before the rule existed, then passed after `49468eb`; `TestAccStackweaverPullSecret_basic` passed on slot 4 with the refused removal and the removal with `reference = true`.
+- [x] T26 `internal/provider/ephemeral_resource_stackweaver_agent_pool_jit_token_test.go` - R-9 F-05: `TestAccStackweaverAgentPoolJITToken_refused` (D5, AC-09)
+      Evidence: `ed6c81b`; `TestAccStackweaverAgentPoolJITToken_refused` passed on slot 4 with the member token refused with "You do not have permission to manage agent pools".
+- [x] T27 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/run_image.html.markdown`, `website/docs/r/pull_secret.html.markdown`, `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/resources/stackweaver_run_image.md`, `spec/resources/stackweaver_pull_secret.md`, `spec/ephemeral-resources/stackweaver_agent_pool_jit_token.md` - R-9 F-02, F-05, F-07, F-08: the cross-pool restriction, the run image cascade and move order, the credential removal rule, and the JIT permission rule (AC-12)
+      Evidence: `688ce13` adds the cross-pool restriction, the run image cascade and move order, the credential removal rule and the JIT permission rule to the registry pages and spec files Scope names.
 
 ## Open Questions
 
-None.
+1. Moving a workspace to an identity binding on another pool cannot avoid the fallback with the
+   current API and provider (D1). Options: (a) document the restriction and the three-step order now,
+   and track an atomic pool-and-binding change as a Stackweaver follow-up (recommended); (b) hold this
+   feature for that API capability. Asked of the owner through the orchestrator on 2026-12-13.
 
 ## Deferred
 
