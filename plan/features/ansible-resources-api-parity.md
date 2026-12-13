@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Normative revision after spec reviews R-7 and R-8, with the schedule enabled argument (D10); criteria reset; a scoped spec re-review and owner re-acceptance remain."
+status_description: "Draft revision after spec reviews R-7 to R-9; five R-8 findings deferred by the owner on 2026-12-13 (D-01 to D-05); enablement (D10) implemented and tested before acceptance; criteria reset; a scoped spec re-review and owner re-acceptance remain."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
@@ -61,7 +61,7 @@ typed `extra_vars`, `limit`, `tags` and `skip_tags`, which the API merges over t
 launch, plus `last_work_item_id`, `last_run_error`, the `inventory_sync` type with `inventory_id`, and an
 optional `enabled` that pauses or resumes a schedule through Stackweaver's enable and disable
 actions. Stackweaver creates schedules enabled, so a schedule configured disabled is enabled for the
-moment before the provider disables it.
+moment before the provider disables it, and deleted again if that disable fails.
 
 Host and group writes retry, within six attempts, a write the API refused only because a sync held
 the inventory, and an update sends only the attributes the plan changed. Removing a group's parent, or
@@ -76,15 +76,22 @@ schedule when the stored string is not a JSON object or holds another key. Provi
 earlier cannot read the upgraded state. This is accepted while the product is alpha.
 
 The API changes this needs shipped in Stackweaver 5.143.0 (API image 0.17.153), which the README
-names. An earlier revision passed every acceptance test on a slot built from Stackweaver main at
-`70610744d` on 2026-12-13. The R-7 and R-8 revisions add plan-time checks, a merge proof, a deleted
-target refresh, a concurrent group edit proof and new tests; their targeted runs passed on that slot,
-and the full acceptance run and an implementation review follow acceptance. The owner's recorded
-rules settled the enablement question in favour of the `enabled` argument (D10), so no owner question
-is open. Further R-8 findings about
-pre-existing limits (variable types, concurrent schedule writes, the pre-#1165 API, the 0.4.1 state
-upgrade's unknown keys and a release-package check) wait for the owner's direction on deferral. Acceptance authorizes implementing this revision on the feature branch. Merging
-follows the repository's contract-verified merge rules or the owner.
+names.
+
+On 2026-12-13 the owner deferred five R-8 findings about limits that predate this feature to
+follow-up issues (D-01 to D-05): concurrent schedule writes, the pre-#1165 API, variable types, the
+0.4.1 state upgrade's unknown keys and a release-package check. The owner's recorded rules settled
+schedule enablement in favour of the `enabled` argument (D10), so no owner question is open.
+Stackweaver cannot create a schedule disabled, so the moment between create and disable is a stated
+limit with a Stackweaver issue
+([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)).
+
+Evidence so far is pre-acceptance: the R-6 to R-9 fixes and the enablement work were implemented on
+the feature branch before this revision is accepted, and every Ansible acceptance test passed on a
+slot built from Stackweaver main `70610744d`, with the provider commit each run tested recorded under
+its task (T32, T36). Verification against the accepted baseline, the full acceptance run and an
+implementation review, follows acceptance. Acceptance authorizes implementing this revision on the
+feature branch; merging follows the repository's contract-verified merge rules or the owner.
 
 ### Background
 
@@ -197,6 +204,12 @@ Out of scope:
   so the provider refuses removing an existing `parent_id` at plan (D9). A Stackweaver follow-up
   should let a PATCH with a null `parent` relationship detach the group; the provider then drops the
   refusal and sends that null (R-7 F-01).
+- Not handled: creating a schedule disabled in one step. Stackweaver's schedule create takes no
+  status and inserts the schedule enabled, so one configured `enabled = false` is enabled from its
+  create until the disable that follows, and can fire if a run falls due in that moment; if the
+  disable fails, the provider deletes it again (D10). The Stackweaver change that removes the moment
+  is a create that accepts a disabled status,
+  [michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324) (R-9 F-01).
 
 ## Design
 
@@ -233,7 +246,10 @@ explicit `""` fails at plan, as in D1, because the API reads it as a clear
 ### D4. Credentials
 
 The `credential_type` description lists the accepted types and drops `scm`. A `registry` credential
-uses the existing `username` and write-only `password`. No type validator is added: the API's 400 "Invalid
+uses the existing `username` and `password`. `password` is an Optional, Sensitive attribute, not a
+write-only one: Terraform keeps the configured value in state, and Stackweaver stores its own copy
+encrypted and never returns it through the API (`credentials.go:245-266`,
+`core/models/ansible_credential.go:53-59` at `70610744d`), so a read never changes it (R-9 F-07). No type validator is added: the API's 400 "Invalid
 credential type" already reaches the diagnostic, and a provider list would drift from the API.
 
 ### D5. Schedule launch values
@@ -323,28 +339,33 @@ F-05).
 
 ### D10. Schedule enablement
 
-`enabled` is an Optional and Computed bool with `UseStateForUnknown`, and `status` stays Computed.
+`enabled` is an Optional and Computed bool, and `status` stays Computed.
 Stackweaver creates every schedule enabled and changes it only through
 `POST /ansible/schedules/:id/actions/enable` and `/actions/disable`, each answered with the schedule
 (`backend/internal/api/v2/routes/ansible_routes.go:529-530`,
 `backend/internal/api/v2/handlers/ansible/schedules.go`, `Enable` and `Disable`, at `70610744d`).
 The client gains `Enable` and `Disable`, each a POST without a body.
 
-- Create: when the configuration sets `enabled = false`, the provider calls disable right after the
-  create. A failed disable is a warning, not an error, for the same reason as a failed native PATCH
-  after an agent pool create: an error would taint a schedule Stackweaver created and replace it on
-  the next apply. State keeps the configured `false` (Terraform refuses a result that differs from a
-  known planned value), `status` reads the API's `enabled`, and the next refresh reads it enabled, so
-  the next plan disables it. Between the create and the disable the schedule is enabled, and fires
-  only if a run falls due in that moment.
-- Update: when the planned value differs from state, the provider calls the matching action after
-  the PATCH. A refusal is an error that keeps the API's sentence, such as "the inventory must sync
-  successfully once before it can be synced on a schedule" when enabling an `inventory_sync`
-  schedule whose inventory is no longer eligible; state keeps the PATCH's changes and the old
-  `enabled`.
-- Read: `enabled` is true for `status = "enabled"`, false for `"disabled"`. Left out of the
-  configuration, `enabled` keeps the read value and nothing is sent, so a change made elsewhere is
-  not undone. The version 0 upgrader sets it from the stored `status`.
+- Create: Stackweaver's create takes no status (`CreateScheduleRequest` at `70610744d`), so when the
+  configuration sets `enabled = false` the provider calls disable right after the create. When that
+  disable fails, the provider deletes the schedule it just created and fails the create with the
+  API's reason, saving no state, so nothing is left running; when the delete fails too, the error
+  names the schedule id so the operator can remove it. An error after a successful create would
+  otherwise taint a running schedule, and a warning would report success for a schedule Terraform
+  says is disabled (R-9 F-01). The moment between the create and the disable is the Scope limit
+  above.
+- Update: the PATCH is sent only when `name`, `description`, `cron_expression`, `timezone` or a
+  launch value changes, because it recalculates the next run (`scheduler.go:1088-1095`); a change of
+  `enabled` alone sends only the enable or disable action (R-9 F-05). When `enabled` changes, the
+  action follows the PATCH, if any. A refusal is an error that keeps the API's sentence, and state
+  holds what Stackweaver holds: the PATCH's changes and the status it still reports. A reachable
+  refusal is enabling an `inventory_sync` schedule whose inventory lost its repository or path: "only
+  a VCS inventory with a repository and path can be synced on a schedule" (`EnableSchedule`,
+  `scheduler.go:1101-1131`) (R-9 F-04).
+- Read: `enabled` is true for `status = "enabled"`, false for `"disabled"`. It has no
+  `UseStateForUnknown`: left out of the configuration, it is unknown in an update's plan, so the
+  provider records the live status, and an outside change made between plan and apply survives the
+  apply instead of failing it (R-9 F-02). The version 0 upgrader sets it from the stored `status`.
 
 This answers R-7 F-02 and R-8 F-03 (the owner's recorded rules settle the option: no capability cut).
 
@@ -369,8 +390,11 @@ schedules; the release notes say to keep the newer provider once applied.
 - [ ] AC-05: A job template schedule can set, change and remove each of `extra_vars`, `limit`,
       `tags` and `skip_tags`, and removing the last one leaves the API's config empty; setting one
       on a schedule of another type fails at plan.
-- [ ] AC-06: State written by provider 0.4.1 with a `config` string upgrades to the typed attributes
-      with the same values, and a refresh plans no change once the configuration uses them.
+- [ ] AC-06: State written by provider 0.4.1 whose `config` string holds only the four launch keys
+      (`extra_vars` as an object of strings, `limit`, `tags` and `skip_tags` as strings) upgrades to
+      the typed attributes with the same values, and a refresh plans no change once the
+      configuration uses them; a `config` with any other key or value type fails the upgrade naming
+      the schedule (its recovery is D-04, [#56](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/56)).
 - [ ] AC-07: An `inventory_sync` schedule on an eligible VCS inventory applies, reads back
       `inventory_id`, and after a run exposes `last_work_item_id` or `last_run_error`; changing
       `inventory_id` replaces the schedule; an ineligible inventory fails apply with the API's
@@ -386,9 +410,11 @@ schedules; the release notes say to keep the newer provider once applied.
 - [ ] AC-10: The registry docs and `spec/` files for the seven resources describe every attribute
       above, the host and group spec files and registry pages state the busy retry and the
       changed-only update, and the README names the minimum Stackweaver version.
-- [ ] AC-11: A schedule configured with `enabled = false` is disabled in Stackweaver after apply;
-      changing `enabled` enables or disables it in place, and a refusal reaches the diagnostic with
-      the API's sentence.
+- [ ] AC-11: After an apply that succeeds, a schedule configured with `enabled = false` is disabled
+      in Stackweaver, and an apply whose disable fails leaves no schedule behind; changing `enabled`
+      enables or disables it in place with only Stackweaver's action, and a refusal reaches the
+      diagnostic with the API's sentence; with `enabled` left out, a status changed outside
+      Terraform survives an apply of another change.
 
 ## Test Plan
 
@@ -406,15 +432,15 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 | --- | --- |
 | AC-01 | Unit tests in `internal/stackweaver/` on the request documents: create with both ids, update with a new value, update sending `""` on clear. Acceptance `TestAccStackweaverAnsibleJobTemplate_runSettings` and `TestAccStackweaverAnsibleInventorySource_runSettings` on a slot: a `PreConfig` step creates two Ansible run images, an agent pool and two identity bindings on that pool through the Stackweaver API, so the change step has a valid second value of each; the job template runs on that pool (`agent_pool_id`) so the pool offers the binding; apply with both ids, change, remove from configuration, check the API reads null, then an empty plan Unit test `TestLevelReferenceRefusesEmpty`: `run_image_id` and `identity_binding_id` with `""` on both resources fail with a message telling the user to remove the argument; an id passes. |
 | AC-02 | Unit test: the validator rejects -1 and 86401 and accepts 0 and 86400. Acceptance `TestAccStackweaverAnsibleInventorySource_syncTimeout`: set 600, change to 1200, remove and read 0, empty plan. |
-| AC-03 | Unit tests: a VCS update with null sends `"identity-binding-id": null`; a static create and update omit the key. Acceptance `TestAccStackweaverAnsibleInventory_identityBinding`: a VCS inventory without a connection sets, changes and clears the binding; a static inventory with it gives the plan error (`ExpectError`); a static inventory without it applies. `TestLevelReferenceRefusesEmpty` also covers the inventory `identity_binding_id`. `TestInventoryIdentityRuleSentence`: the refusal opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; ...") and then names `identity_binding_id`; the acceptance `ExpectError` matches the API's sentence. |
-| AC-04 | Acceptance `TestAccStackweaverAnsibleCredential_registry`: create, refresh, import with `ImportStateVerify` ignoring the password. Docs check: the type list in the schema description and registry doc equals the eight API types |
+| AC-03 | Unit tests: a VCS update with null sends `"identity-binding-id": null`; a static create and update omit the key. Acceptance `TestAccStackweaverAnsibleInventory_identityBinding`: a VCS inventory without a connection sets, changes and clears the binding; a static inventory with it gives the plan error (`ExpectError`); a static inventory without it applies. `TestLevelReferenceRefusesEmpty` also covers the inventory `identity_binding_id`. `TestInventoryIdentityRuleSentence`: the refusal opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; ...") and then names `identity_binding_id`; the acceptance step is `PlanOnly` and its `ExpectError` requires the complete API sentence followed by the remedy "Remove identity_binding_id, or set type = \"vcs\".", with any whitespace between words (`TestInventoryIdentityRefusalPattern`). Must pass: the provider's refusal text, and the same text wrapped over several lines as Terraform prints it. Must fail: the opening words alone; the sentence with `identity_binding_id` in place of `identity-binding-id`; the API sentence without the remedy. |
+| AC-04 | Acceptance `TestAccStackweaverAnsibleCredential_registry`: create, refresh, import with `ImportStateVerify` ignoring the password. Docs check: the type list in the schema description and registry doc equals the eight API types, and the registry page, the credential spec and D4 say that Terraform keeps the sensitive `password` in state and Stackweaver stores it encrypted without returning it |
 | AC-05 | Unit tests: an update that removes the last launch value sends `"config": {}`, an update whose launch values match state sends no `config`, and values build the expected object. Acceptance `TestAccStackweaverAnsibleSchedule_launchValues`: set all four, change each, remove all and read an empty config through the API; a playbook schedule with `limit` gives the plan error. Acceptance `TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues`: a number written into `extra_vars` by provider 0.4.1 is still a number in the API after an update that changes only `description`. Acceptance `TestAccStackweaverAnsibleSchedule_extraVarsMerge`: a template with `tf_acc_keep` and `tf_acc_over`, a schedule overriding only `tf_acc_over`; after a run-now the launched job's `extra-vars` (`GET /ansible/jobs/:id`) hold the schedule's `tf_acc_over` and the template's `tf_acc_keep`; with the schedule's `extra_vars` removed, the next launched job holds both template values. |
 | AC-06 | Unit test of the state upgrader: a 0.4.1 state with `config = "{\"limit\":\"web\",\"extra_vars\":{\"a\":\"1\"}}"` becomes `limit = "web"`, `extra_vars = {a = "1"}`; a string with an unknown key fails naming the schedule. Acceptance `TestAccStackweaverAnsibleSchedule_upgradeFromConfig`: step 1 applies with `ExternalProviders` `stackweaver = { source = "vhco-pro/stackweaver", version_constraint = "0.4.1" }`; step 2 uses the in-process factory under the same local name `stackweaver` with the typed configuration and expects an empty plan; the test sets `TF_ACC_PROVIDER_NAMESPACE=vhco-pro`, so both steps use the source address `registry.terraform.io/vhco-pro/stackweaver` |
 | AC-07 | Unit test: the create document carries `inventory-id` and no other target key; update carries neither type nor target; `TestScheduleInventorySyncTargetRule` refuses an `inventory_sync` configuration with any other target with the API's sentence "an inventory_sync schedule takes only inventory-id" (must pass: that sentence with the remedy appended; must fail: the same sentence with `inventory_id`). Acceptance `TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule`: a plan of an `inventory_sync` schedule with `playbook_id` fails with that sentence. Acceptance `TestAccStackweaverAnsibleSchedule_inventorySync` against a slot running the #1112 API with a launcher, a VCS connection and the fixture repository (`STACKWEAVER_ACC_VCS_CONNECTION_ID`, `STACKWEAVER_ACC_VCS_REPOSITORY`, skipped with a message when unset, run when recording evidence): a VCS inventory on `ansible-examples/inventory/test.ini` syncs once, the schedule applies and reads `inventory_id`, a run-now through the API sets `last_work_item_id`, a changed `inventory_id` plans a replacement, a static inventory fails with "only a VCS inventory with a repository and path can be synced on a schedule". Unit test `TestScheduleRefreshMapsLastRunError`: a provider refresh against an `httptest` API whose schedule answers `last-run-error` and a `last-work-item` relationship stores both in `last_run_error` and `last_work_item_id` (removing the state mapping fails it). Unit test `TestScheduleRefreshClearsDeletedInventory`: a refresh whose API document omits `inventory-id` stores a null `inventory_id`. In `TestAccStackweaverAnsibleSchedule_inventorySync`, the target inventory is deleted through the API, a refresh reads no `inventory_id`, and configuring the eligible inventory `a` plans and applies the schedule's replacement (keeping the prior id on refresh fails this step). |
 | AC-08 | Unit tests with `httptest` (`internal/stackweaver/client_test.go`): a server answering the busy 409 twice then 200 sees three identical requests and the call succeeds (success once a retry is accepted); a 409 with the duplicate-name detail is returned after one request; a server answering busy every time sees six requests with waits of 1, 2, 4, 8 and 16 seconds (clock injected) and the error carries the busy detail (exhaustion); a cancelled context stops retries (cancellation). No acceptance step: the API answers busy only after a 10-second lock wait during a sync's apply, which a test cannot make deterministic |
 | AC-09 | Unit tests with a request-capturing `httptest` server: a host update whose plan differs from state only in `description` sends an attributes object with only `description`, and the same for a group; a host update where the server's response carries a different `hostname` than the known planned value writes the planned `hostname` to state and returns no error; an unknown planned `variables` takes the response. Acceptance `TestAccStackweaverAnsibleHost_changedOnly`, with a configuration that leaves `hostname` out: a step that changes only the description has a custom check in `ConfigPlanChecks.PreApply`, which runs after the saved plan and before the apply, and changes the host's hostname through the API there; the apply succeeds, the API still reads the hostname the check set, and a `ConfigPlanChecks.PostApplyPostRefresh` check finds that hostname change in the plan's `resource_drift` while the plan stays empty Unit test `TestGroupParentRemovalRefused`: removing a set parent returns the refusal naming the alternatives; setting, keeping, changing or an unknown parent pass. Acceptance `TestAccStackweaverAnsibleGroup_parentRemovalRefused`: a child group under a parent; removing `parent_id` fails with "cannot detach a group from its parent in place", the next plan with the parent is empty, and the API still reads the parent (a removal that applied as a no-op fails this test on the non-empty refresh plan); `parent_id = ""` fails the same way. Unit test `TestGroupParentEmptyRefused`: the `parent_id` validator refuses `""` with the alternatives and accepts a group id. Unit test `TestGroupStateAfterUpdateKeepsPlan`: the state after an update keeps the planned description when the response carries another writer's, and takes the response for an unknown planned `variables`. Acceptance `TestAccStackweaverAnsibleGroup_changedOnly`: another writer changes the group's description between plan and apply; the name-only apply is accepted and the API keeps the other writer's description (storing the full response fails it with Terraform's inconsistent-result error). |
 | AC-10 | Written check: each attribute named in D1 to D7 and D10 (`enabled`) appears in its `website/docs/r/` page and its `spec/resources/` file (`grep` per attribute); `spec/resources/stackweaver_ansible_host.md`, `stackweaver_ansible_group.md`, `website/docs/r/ansible_host.html.markdown` and `ansible_group.html.markdown` contain the busy sentence and state that updates send only changed attributes; the README compatibility section names the Stackweaver version that carries #1112 and #1165; the schedule's schema description, `website/docs/r/ansible_schedule.html.markdown` and `spec/resources/stackweaver_ansible_schedule.md` name `inventory_sync`, `inventory_source` and `playbook_sync` as the types whose runs fill `last_work_item_id`, and the spec no longer describes `status` as configurable |
-| AC-11 | Client test `TestAnsibleScheduleEnableDisable`: each action is a POST without a body to `/ansible/schedules/:id/actions/{enable,disable}`, the response decodes, and a refused enable keeps the API's sentence. Unit tests against a fake API: `TestScheduleCreateDisabled` (a create with `false` sends the create then disable, state reads disabled; without `enabled` only the create is sent and state reads true), `TestScheduleCreateDisableRefusedWarns` (a failed disable is one warning with the API's reason, no error, the schedule kept with `enabled` false and `status` enabled), `TestScheduleUpdateEnabled` (a changed value sends the PATCH then the action, an unchanged one only the PATCH, a refused enable is an error with "the inventory must sync successfully once before it can be synced on a schedule"), `TestScheduleRefreshReadsEnabled` (a refresh of a disabled schedule reads false). Acceptance `TestAccStackweaverAnsibleSchedule_enabled`: create with `enabled = false`, then `true`, then `false`, each step reading the API's `status` (`disabled`, `enabled`, `disabled`) and planning an in-place update for the two changes. |
+| AC-11 | Client test `TestAnsibleScheduleEnableDisable`: each action is a POST without a body to `/ansible/schedules/:id/actions/{enable,disable}`, the response decodes, and a refused enable keeps the API's sentence. Unit tests against a fake API: `TestScheduleCreateDisabled` (a create with `false` sends the create then disable and state reads disabled; without `enabled` only the create is sent and state reads true); `TestScheduleCreateDisableRefusedDeletes` (a refused disable sends the delete, returns an error with the API's reason and saves no state; a failed delete too names `sch-1` and both reasons); `TestScheduleUpdateToggleOnly` (a toggle sends only the action, no PATCH; a refused enable keeps the stored state and the sentence); `TestScheduleUpdateFieldAndToggle` (a description and enabled change send the PATCH then the action; a refused action after the PATCH keeps the PATCH's description and the status Stackweaver reports); `TestScheduleUpdateKeepsExternalStatus` and `TestScheduleEnabledPlanModifiers` (no plan modifier on `enabled`; an update with `enabled` unknown sends only the PATCH and records the live false); `TestScheduleRefreshReadsEnabled`. Acceptance: `TestAccStackweaverAnsibleSchedule_enabled` (create with `false`, then `true`, then `false`, the API's `status` reading `disabled`, `enabled`, `disabled`); `TestAccStackweaverAnsibleSchedule_externalDisableKept` (with `enabled` left out, the schedule is disabled through the API between the plan and the apply of a description edit; the edit applies, state and the API read disabled; with `UseStateForUnknown` it fails with Terraform's inconsistent-result error); `TestAccStackweaverAnsibleSchedule_enableRefused` (an `inventory_sync` schedule created disabled; its inventory's path removed through the API; enabling it with a description edit fails with "only a VCS inventory with a repository and path can be synced on a schedule", and a configuration of the edited description with `enabled = false` then plans no change). |
 
 ## Tasks
 
@@ -482,7 +508,15 @@ unset skips with a message naming it; every test runs when evidence is recorded.
 - [x] T31 `website/docs/r/ansible_schedule.html.markdown`, `spec/resources/stackweaver_ansible_schedule.md`, this document - D10 in the registry page, the spec file, Scope, Design, AC-11 and its Test Plan row, the owner summary, and Open Questions back to none (AC-10, AC-11)
       Evidence: the docs commit after `18b901c` and this document; `grep -n 'enabled'` finds the argument in the registry page and the spec; `vh-adlc lint` passes and `vh-adlc gate planned` no longer reports an open question.
 - [x] T32 completion acceptance for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-11)
-      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1` on slot 4 (Stackweaver `70610744d`), 2026-12-13: 16 passed, 0 failed, 0 skipped. Criteria stay unticked until the revised baseline is accepted.
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `18b901c`: 16 passed, 0 failed, 0 skipped. Criteria stay unticked until the revised baseline is accepted.
+- [x] T33 `internal/provider/resource_stackweaver_ansible_schedule.go`, `internal/provider/resource_stackweaver_ansible_schedule_enabled_test.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go` - R-9 F-01, F-02, F-04, F-05: failing unit tests for the delete after a refused disable, toggle-only updates, a refused action after a PATCH and no plan modifier on `enabled`; then the create rollback, the PATCH only for PATCH fields and `enabled` without `UseStateForUnknown`; acceptance `_externalDisableKept` and `_enableRefused` (D10, AC-11)
+      Evidence (pre-acceptance): `TestScheduleCreateDisableRefusedDeletes`, `TestScheduleUpdateToggleOnly`, `TestScheduleUpdateFieldAndToggle` and `TestScheduleEnabledPlanModifiers` failed before `1c2f1b5` and pass after it (tests in `16c82d3`). On slot 4 (Stackweaver `70610744d`), `TestAccStackweaverAnsibleSchedule_externalDisableKept` failed with "Provider produced inconsistent result after apply" with `UseStateForUnknown` restored and passes without it; `TestAccStackweaverAnsibleSchedule_enableRefused` passes with the sentence "only a VCS inventory with a repository and path can be synced on a schedule" and an empty plan for the kept state.
+- [x] T34 `internal/provider/resource_stackweaver_ansible_inventory_test.go` - R-9 F-06: the identity binding refusal step `PlanOnly` with the full sentence and remedy, and `TestInventoryIdentityRefusalPattern` with must-pass and must-fail examples (AC-03)
+      Evidence (pre-acceptance): `514be1d`; `TestInventoryIdentityRefusalPattern` and `TestAccStackweaverAnsibleInventory_identityBinding` pass on slot 4.
+- [x] T35 `website/docs/r/ansible_credential.html.markdown`, `spec/resources/stackweaver_ansible_credential.md`, `website/docs/r/ansible_schedule.html.markdown`, `spec/resources/stackweaver_ansible_schedule.md`, this document - R-9 F-01, F-03, F-07, F-08: the credential secret's two copies, the schedule create rollback and #1324, the Scope limit, AC-06 and AC-11 wording, the Test Plan rows, the status and the owner summary (AC-04, AC-06, AC-10, AC-11)
+      Evidence: `58ebd5f`, `2ca4284` and this document; `vh-adlc lint` passes.
+- [x] T36 pre-acceptance run - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-11)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `2ca4284`: 18 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
