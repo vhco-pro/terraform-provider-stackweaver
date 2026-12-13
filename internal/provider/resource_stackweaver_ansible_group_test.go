@@ -76,7 +76,7 @@ resource "stackweaver_ansible_group" "child" {
 		}
 		out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+child.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
 		if err != nil || status != http.StatusOK {
-			return fmt.Errorf("reading the child group: status %d: %v", status, err)
+			return fmt.Errorf("reading the child group: status %d: %w", status, err)
 		}
 		if got := testAccRelationshipID(out, "parent"); got != parent.Primary.ID {
 			return fmt.Errorf("child parent = %q, want %q", got, parent.Primary.ID)

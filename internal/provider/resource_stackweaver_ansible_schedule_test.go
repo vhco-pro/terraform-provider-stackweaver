@@ -448,11 +448,11 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 				return fmt.Errorf("%s not in state", addr)
 			}
 			if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+rs.Primary.ID+"/actions/run-now", nil, os.Getenv("TFE_TOKEN")); err != nil || status != http.StatusOK {
-				return fmt.Errorf("run-now: status %d: %v", status, err)
+				return fmt.Errorf("run-now: status %d: %w", status, err)
 			}
 			sched, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
 			if err != nil || status != http.StatusOK {
-				return fmt.Errorf("reading the schedule: status %d: %v", status, err)
+				return fmt.Errorf("reading the schedule: status %d: %w", status, err)
 			}
 			job := testAccRelationshipID(sched, "last-job")
 			if job == "" {
@@ -460,7 +460,7 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 			}
 			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/jobs/"+job, nil, os.Getenv("TFE_TOKEN"))
 			if err != nil || status != http.StatusOK {
-				return fmt.Errorf("reading job %s: status %d: %v", job, status, err)
+				return fmt.Errorf("reading job %s: status %d: %w", job, status, err)
 			}
 			vars, _ := testAccAttribute(out, "extra-vars").(map[string]any)
 			for k, v := range want {

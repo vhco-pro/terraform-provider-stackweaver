@@ -43,41 +43,38 @@ inventory writes that meet a running sync.
 
 ### Owner summary
 
-Stackweaver's API has moved ahead of the provider on the Ansible surface. A customer who manages
-Ansible through Terraform cannot choose the run image or identity binding a job template or
-inventory source uses, cannot bind a VCS inventory to a workload identity, cannot create an
-inventory sync schedule, and has to write schedule launch values as a raw JSON string. The client
-Ansible pilot needs all of these, and the owner asked for the provider to ship with the API, not
-after it.
+Stackweaver's API moved ahead of the provider on the Ansible surface. A customer who manages Ansible
+through Terraform cannot choose the run image or identity binding of a job template or inventory
+source, cannot bind a VCS inventory to a workload identity, cannot create an inventory sync
+schedule, and writes schedule launch values as a raw JSON string. The client Ansible pilot needs all
+of these, and the owner asked for the provider to ship with the API.
 
-This feature adds the missing attributes to seven existing resources and adds no new resource. Job
-templates and inventory sources get `run_image_id` and `identity_binding_id`, inventory sources get
-`sync_timeout`, and VCS inventories get `identity_binding_id`. Credentials document the `registry`
-type. A credential's vault label is not exposed: the credential API neither returns nor accepts it,
-which is a Stackweaver gap tracked in
-[michielvha/stackweaver#1284](https://github.com/michielvha/stackweaver/issues/1284). Schedules get typed `extra_vars`, `limit`, `tags` and
-`skip_tags` in place of the raw `config` string, the read-only `last_work_item_id`, and the
-`inventory_sync` type with `inventory_id` and `last_run_error`.
+The feature adds attributes to seven existing resources and no new resource. Job templates and
+inventory sources get `run_image_id` and `identity_binding_id`, inventory sources `sync_timeout`,
+VCS inventories `identity_binding_id`, and credentials document the `registry` type. An unset
+setting inherits from the next level, removing it returns to inheriting, and an explicit `""` fails
+at plan. A credential's vault label stays out: the API neither returns nor accepts it
+([michielvha/stackweaver#1284](https://github.com/michielvha/stackweaver/issues/1284)). Schedules get
+typed `extra_vars`, `limit`, `tags` and `skip_tags`, which the API merges over the template's at
+launch, plus `last_work_item_id`, `last_run_error` and the `inventory_sync` type with `inventory_id`.
 
-Host and group writes change behaviour in two ways. The client retries a write that the API refused
-only because a sync held the inventory, since that refusal guarantees nothing was saved. An update
-sends only the attributes the plan changed and keeps the planned values for the rest, so editing a
-description no longer overwrites a hostname a sync wrote; the next refresh shows the sync's value.
+Host and group writes retry, within six attempts, a write the API refused only because a sync held
+the inventory, and an update sends only the attributes the plan changed. Removing a group's parent
+fails at plan, because the API cannot detach a group in place; a Stackweaver follow-up would lift
+that.
 
-Defaults follow the API: an unset setting inherits from the project, organization or deployment,
-and removing it from configuration returns it to inheriting. Removing `config` from the schedule
-resource is a breaking change, accepted while the product is alpha. A state upgrader moves existing
-values into the typed attributes, so existing configurations need only the rename.
+Existing schedule configurations must be rewritten: `config = jsonencode({...})` becomes up to four
+typed arguments. A state upgrader moves stored values on the first plan, and fails naming the
+schedule when the stored string is not a JSON object or holds another key. Provider 0.5.x and
+earlier cannot read the upgraded state. This is accepted while the product is alpha.
 
-The inventory sync schedule and the busy-inventory retry depend on two Stackweaver API features
-still on branches (michielvha/stackweaver#1112 and #1165). The provider PR merges after both API
-changes merge and publish, and the release notes name the Stackweaver version it needs.
-
-Planned proof: unit tests on the exact request bytes for every new attribute and the retry,
-which run in CI, and acceptance tests that apply, refresh, change and destroy each attribute against
-a Stackweaver worktree slot running the target API. Nothing is executed yet. No owner decision is
-open. Acceptance authorizes implementing this document on a feature branch; merging and releasing
-still need the owner.
+The API changes this needs shipped in Stackweaver 5.143.0 (API image 0.17.153), which the README
+names. An earlier revision passed every acceptance test on a slot built from Stackweaver main at
+`70610744d` on 2026-12-13. This revision adds plan-time checks, a merge proof and new tests; their
+targeted runs passed, and the full acceptance run and an implementation review follow acceptance.
+One owner decision is open: whether schedules gain an `enabled` argument in this feature (Open
+Questions). Acceptance authorizes implementing this revision on the feature branch. Merging
+follows the repository's contract-verified merge rules or the owner.
 
 ### Background
 
@@ -404,10 +401,29 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (completion, 2026-12-13): `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `b2e0e7d` (provider main merged) against worktree slot 4 built from Stackweaver main `70610744d`, which contains `bbe361db5` (#1112, release 5.143.0, API image 0.17.153) and #1165, behind a TLS terminator with the slot's launchers and the VCS fixture: 30 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, a released platform test from main that needs mirror variables). Every `TestAccStackweaverAnsible*` test passed, including `_inventorySync` and `_inventorySyncTargetRule`.
 - [x] T19 `internal/provider/resource_stackweaver_ansible_schedule_launch_test.go`, `internal/provider/resource_stackweaver_ansible_schedule.go` - R-6 F-01: failing `TestScheduleUpdateConfig` (unchanged launch values send no config, a changed value sends the full object, removing the last sends `{}`), and `TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues`, then `scheduleUpdateConfig` in `Update` that passes them (D5, AC-05)
       Evidence: `TestScheduleUpdateConfig` failed to build before the helper existed, then passed after `c0f2d97`. `TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues` on slot 4 (Stackweaver `70610744d`) failed with the old update (`config = {"extra_vars":{"retries":"3"}}`, want the number 3), then passed with the fix, as did `_launchValues` and `_upgradeFromConfig`. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass.
+- [x] T20 `internal/provider/resource_stackweaver_ansible_schedule.go`, its two test files, `spec/resources/stackweaver_ansible_schedule.md` - R-7 F-04: the inventory_sync refusal opens with the API's exact sentence "an inventory_sync schedule takes only inventory-id" and names the Terraform arguments after it (D7, AC-07)
+      Evidence: `TestScheduleInventorySyncTargetRule` failed once its expected sentence named `inventory-id`, then passed after `8b90d3f`; `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -v` on slot 4 (Stackweaver main `70610744d`) on 2026-12-13 passed all 14 tests, including `_inventorySyncTargetRule` with the regex on `inventory-id`.
+- [x] T21 `internal/provider/stackweaver_level_reference.go`, `internal/provider/stackweaver_level_reference_test.go`, the job template, inventory source and inventory resources, their spec files and registry pages - R-7 F-05: an explicit `""` run image or identity binding fails at plan, saying to remove the argument to inherit (D1, D3, AC-01, AC-03)
+      Evidence: `TestLevelReferenceRefusesEmpty` failed on all five attributes before the validator, then passed after `d4be06f`; `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -v` on slot 4 (Stackweaver main `70610744d`) on 2026-12-13 passed all 14 tests, including the three run settings tests.
+- [x] T22 `internal/provider/resource_stackweaver_ansible_group.go`, `internal/provider/resource_stackweaver_ansible_group_test.go`, `spec/resources/stackweaver_ansible_group.md`, `website/docs/r/ansible_group.html.markdown` - R-7 F-01: removing an existing `parent_id` fails at plan with the alternatives (D9, Scope, AC-09)
+      Evidence: `TestGroupParentRemovalRefused` failed to build before `groupParentRemovalError` existed, then passed after `386d6e2`. `TestAccStackweaverAnsibleGroup_parentRemovalRefused` failed with the plan check disabled ("After applying this test step, the refresh plan was not empty": the removal applied as a no-op and the parent came back), then passed with it; `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -v` on slot 4 (Stackweaver main `70610744d`) on 2026-12-13 passed all 14 tests.
+- [x] T23 `internal/provider/resource_stackweaver_ansible_schedule_read_test.go` - R-7 F-07: a provider refresh stores the API's `last-run-error` and last work item (D6, AC-07)
+      Evidence: `TestScheduleRefreshMapsLastRunError` passes at `3de4bcd`; with the state mapping of `last_run_error` replaced by null it fails (`last_run_error = ""`), so it guards the mapping.
+- [x] T24 `internal/provider/resource_stackweaver_ansible_schedule.go`, `internal/provider/resource_stackweaver_ansible_schedule_test.go`, `spec/resources/stackweaver_ansible_schedule.md`, `website/docs/r/ansible_schedule.html.markdown` - R-7 F-03: the per-key merge of schedule `extra_vars` over the template's, in the schema, spec and registry page, proven on a launched job (D5, AC-05)
+      Evidence: `f445c89`. `TestAccStackweaverAnsibleSchedule_extraVarsMerge` passed on slot 4: the launched job's `extra-vars` held the schedule's `tf_acc_over` and the template's `tf_acc_keep`, then both template values once the schedule dropped `extra_vars`. With the first step expecting the template's `tf_acc_over` it fails ("extra var tf_acc_over = schedule"), so it reads real values. It documents API behaviour, so it could not fail before a provider change; the descriptions it backs changed in the same commit.
+- [x] T25 this document - R-7 F-08 and F-09: AC-08 and the goal state the retry budget, success once a retry is accepted, the busy detail on exhaustion, the stop on cancellation and the immediate return of other conflicts; the owner summary names Stackweaver 5.143.0, separates earlier runs from this revision's checks and explains the configuration rewrite and state upgrade; OQ-1 records R-7 F-02 for the owner (AC-08)
+      Evidence: `6cb5f1a`, `d695617` and this commit; `vh-adlc lint` passes. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues, after wrapping three test errors with `%w`) pass.
 
 ## Open Questions
 
-None.
+- OQ-1 (R-7 F-02): The goal promises every user-configurable schedule setting, but `status` is
+  read-only here, while Stackweaver creates schedules enabled and offers
+  `POST /ansible/schedules/:id/actions/enable` and `/actions/disable`
+  (`backend/internal/api/v2/routes/ansible_routes.go:529-530` at `70610744d`). So pausing a schedule,
+  an inventory sync one included, happens outside Terraform today. Options: (a) add an optional
+  `enabled` argument, default true, that create and update reconcile through those two actions and
+  that a read takes from `status` (recommended: small, and the API already supports it); (b) narrow
+  the goal to exclude enabling and disabling and file a provider follow-up. Waiting for the owner.
 
 ## Review Log
 
