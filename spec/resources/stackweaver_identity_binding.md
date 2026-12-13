@@ -60,10 +60,11 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   pool change that leaves the resolved binding (its own, or one inherited from its project or
   organization) on the old pool (`checkIdentityBindingOffered` in
   `backend/internal/api/v2/handlers/terraform/workspaces.go`). The API accepts a pool and binding
-  change together, but the provider sends a workspace's pool in the go-tfe update and its binding in
-  a later native PATCH, so a cross-pool move passes through the fallback: reset the workspace's
-  selection with `identity_binding_id = ""`, clear an inherited project or organization binding on
-  the old pool, change the pool, then select the new binding, each as its own apply.
+  change together, and the provider sends them in one native PATCH when an update changes both
+  (`workspacePoolBindingMove`, `spec/resources/tfe_workspace.md`), so a workspace moves to a binding
+  on another pool in one apply without the fallback. A workspace that inherits a project or
+  organization binding on the old pool cannot change its pool alone; selecting the new pool's
+  binding in the same apply, or changing that level first, moves it.
 - **Trimmed values:** the API trims `name` and `service-account`; a configured value that is empty or
   starts or ends with whitespace fails at plan, so the read-back always equals the configuration.
 - **JSON:API type:** `identity-bindings`. The API's 409 and 422 sentences reach the diagnostic

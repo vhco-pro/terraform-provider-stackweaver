@@ -130,6 +130,19 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   be set to 'agent' to assign agent_pool_id" (`validateAgentExecution`). A workspace moved from
   `agent` to `remote` without a pool reaches the API and reads back no pool. The resource's requests
   are unchanged; `internal/provider/resource_tfe_workspace_pool_test.go` guards both cases.
+- **Pool and identity binding together:** the API checks the binding a workspace resolves (its own,
+  then its project's, then its organization's) against its pool on every save that changes either,
+  and accepts both in one request (`checkIdentityBindingOffered` in
+  `backend/internal/api/v2/handlers/terraform/workspaces.go`). When an update of an agent workspace
+  changes `agent_pool_id` and `identity_binding_id` together, the provider first sends one native
+  `PATCH /workspaces/:id` with
+  `{"data":{"attributes":{"agent-pool-id":"<pool>","execution-mode":"agent","identity-binding-id":"<binding>"},"type":"workspaces"}}`
+  (`workspacePoolBindingMove`), then the go-tfe update, which repeats the same pool with the bytes it
+  always sent (`testdata/workspace_gotfe_pool_move.golden`), and no second native PATCH repeats the
+  binding. The move applies in one step, without passing through the fallback. A workspace that
+  selects no binding of its own and inherits one on the old pool cannot change its pool alone: the
+  API refuses it until the workspace selects a binding of the new pool, in the same apply, or that
+  level changes.
 
 ## Acceptance criteria (these ARE the test)
 

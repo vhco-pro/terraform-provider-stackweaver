@@ -85,21 +85,16 @@ To move consumers to a new binding without that fallback:
 2. Point each consumer's `identity_binding_id` at the new binding, and apply.
 3. Remove the old binding's block, and apply.
 
-This works when the new binding is on the same pool as the consumers. A consumer selects only a
-binding of the pool it runs on, and the provider changes a workspace's pool and its binding in
-separate requests, so moving a workspace to a binding on another pool passes through the fallback.
-Make each step its own apply:
+A consumer selects only a binding of the pool it runs on. To move a workspace to a binding on
+another pool, change its `agent_pool_id` and its `identity_binding_id` in the same apply: the
+provider sends both to Stackweaver in one request, so the workspace moves without falling back.
 
-1. Set the workspace's `identity_binding_id = ""`. Removing the argument keeps the stored selection;
-   `""` resets it, and the workspace runs with the binding its project or organization selects, or
-   with none.
-2. Read what the workspace now resolves with the `stackweaver_effective_settings` data source
-   (`object = "workspace"`): `settings.identity_binding_id.value` and its `level`. If it is a project
-   or organization binding on the old pool, Stackweaver refuses the pool change. Set that level's
-   `identity_binding_id = ""`, or a binding the new pool offers, first. That changes it for every
-   workspace that inherits it.
-3. Change the workspace's `agent_pool_id`.
-4. Set the workspace's `identity_binding_id` to the new pool's binding.
+A workspace that selects no binding of its own runs with the binding its project or organization
+selects. Read it with the `stackweaver_effective_settings` data source (`object = "workspace"`):
+`settings.identity_binding_id.value` and its `level`. If that binding is on the old pool, Stackweaver
+refuses a change of the pool alone. Select a binding of the new pool on the workspace in the same
+apply, or change that level first; a change at the project or organization level applies to every
+workspace that inherits it.
 
 ## Import
 
