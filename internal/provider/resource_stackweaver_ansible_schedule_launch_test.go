@@ -4,7 +4,9 @@ package provider
 
 import (
 	"context"
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -186,5 +188,33 @@ func TestScheduleConfigUpgradeV0ValueTypes(t *testing.T) {
 		if _, err := upgradeScheduleConfigV0(ctx, "sch-1", raw); err == nil || !strings.Contains(err.Error(), "sch-1") {
 			t.Errorf("config %s: err = %v, want a rejection naming the schedule", raw, err)
 		}
+	}
+}
+
+// TestScheduleExampleUsesSchema pins R-10 F-09: every argument of the schedule example's resource
+// block is an attribute of the current schema, so the example cannot drift back to config.
+func TestScheduleExampleUsesSchema(t *testing.T) {
+	b, err := os.ReadFile("../../examples/resources/stackweaver_ansible_schedule/resource.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	block := src[strings.Index(src, `resource "stackweaver_ansible_schedule"`):]
+	sch := scheduleSchema(1)
+	arg := regexp.MustCompile(`^\s+([a-z_]+)\s+=`)
+	n := 0
+	for _, line := range strings.Split(block, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "environment") {
+			continue // a key of the extra_vars map
+		}
+		if m := arg.FindStringSubmatch(line); m != nil {
+			n++
+			if _, ok := sch.Attributes[m[1]]; !ok {
+				t.Errorf("the example sets %q, which the schedule schema does not have", m[1])
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("found no arguments in the example")
 	}
 }
