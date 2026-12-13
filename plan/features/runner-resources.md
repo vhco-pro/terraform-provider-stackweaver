@@ -659,6 +659,8 @@ recorded.
       Evidence: `45211e8`.
 - [x] T50 `internal/provider/data_source_agent_pool_native_test.go`, `/home/m/code/provider-acc/seed.py` (outside the repository) - R-14 F-05: `TestAccStackweaverAgentPoolDataSource_scopedReadKey` (D2, AC-05)
       Evidence: a probe on slot 4 first showed an owner key scoped to `org:<id>:read` reading `GET /organizations/provider-acc/agent-pools` and `GET /agent-pools/:id` (200) and refused `GET /agent-pools/:id/queue-depth` (403 "API key does not have the launcher registration scope (runner:register) for this organization"). The key was inserted into `sw_wt_4` and `fixtures.env` as `STACKWEAVER_ACC_OWNER_READ_TOKEN`, and `seed.py` now writes it. `04e5967`; the test passed on slot 4.
+- [x] T51 full acceptance run after the R-14 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `8c12485` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 42 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables); the scoped read key and pool-only update tests are the two new ones. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
