@@ -862,6 +862,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-18 | spec | `6d8934a` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-19 | spec | `7f73165` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 6 blocking; revising |
 | 2026-12-13 | R-20 | spec | `670880a` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 5 blocking; F-01 needs a Stackweaver change, the rest revising |
+| 2026-12-13 | R-21 | spec | `e5deae1` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 3 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1770,3 +1771,40 @@ SEVERITY: blocking
 WHERE: Design D5, AC-06, Test Plan AC-06, README and schedule registry upgrade guidance, schedule resource spec Schema
 EVIDENCE: AC-06 says a schedule of another type is updated in place with an empty config without requiring it to hold obsolete launch values. The same criterion requires an already-empty config to upgrade to unset arguments, and D5 sends no `config` when the planned and stored launch values match. The proof starts with `{"limit":"web"}`, so it can pass while the criterion still requires a write for an already-empty schedule (`internal/provider/resource_stackweaver_ansible_schedule_update_test.go:145-178`). The resource spec correctly limits the corrective PATCH to a schedule whose stored config holds launch values (`spec/resources/stackweaver_ansible_schedule.md:58-65`).
 PROPOSAL: Apply the in-place corrective update only to non-job-template schedules with obsolete launch values. State that an already-empty config needs no PATCH, and put the string conversion rule with the state-upgrade requirement.
+
+### R-21
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: AC-09 promises that moving a group with `parent_id` omitted creates a top-level group in the destination. Stackweaver refuses manual group creation in VCS and constructed inventories, and it refuses a parent from another inventory (`70610744d:core/services/ansible/inventory.go:302-318,508-551`). The provider's plan checks the detach rule but skips it on replacement and checks neither destination eligibility nor parent membership (`internal/provider/resource_stackweaver_ansible_group.go:343-370`). A move to a VCS inventory, or a move that retains a known parent from the original inventory, can therefore delete the old group and its memberships before create fails. The acceptance proof uses two static inventories and omits the parent on the move (`internal/provider/resource_stackweaver_ansible_group_test.go:457-512`).
+PROPOSAL: Limit the successful move criterion to destinations that accept manual groups. Cover the refused replacement with a known destination or parent, and tell operators which destination and parent checks they need before the default-order apply.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-05, Test Plan AC-05 and AC-07, schedule registry page Replacing a schedule
+EVIDENCE: The replacement guide lists three ways a plan can pass and create can fail. A known typo in `type`, such as `inventory-sync`, also passes the provider's checks when one valid target UUID is supplied and no launch values are set. The provider has no enum validator and the required-target helper accepts an unrecognized type (`internal/provider/resource_stackweaver_ansible_schedule.go:295-312,460-464,575-612`). Stackweaver rejects it on create (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:86-105`). A known invalid cron, timezone or date window can reach the same destructive path (`70610744d:core/services/ansible/scheduler.go:778-793,975-980`). Making the values known before plan does not protect the old schedule in these cases.
+PROPOSAL: Reject a known unsupported schedule type at plan and test that the original schedule remains. Account for the timing validations in the replacement guidance and add a case that proves the stated behavior with a known invalid value.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, Test Plan AC-07, schedule registry page Replacing a schedule
+EVIDENCE: D7 says an empty non-matching target counts as omitted everywhere and a move between null and `""` is in place. Every target's replacement modifier calls `scheduleTargetChangeReplaces`, which treats a previously null target and a planned unknown as a change (`internal/provider/resource_stackweaver_ansible_schedule.go:315-322,433-441`). An `inventory_sync` schedule with the same `inventory_id` can therefore be replaced when a shared module supplies a `job_template_id` expression that is unknown at plan and resolves to `""` at apply. The test only compares already-known null and empty values (`internal/provider/stackweaver_apply_refusals_test.go:332-348`).
+PROPOSAL: For a known schedule type, make only its matching target drive target replacement while retaining validation of the other arguments when they resolve. Add a Terraform plan and apply case with a late empty non-matching target and assert that the schedule keeps its ID.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: AC-06, Test Plan AC-06, T91
+EVIDENCE: AC-06 requires a no-change plan after upgrading a non-job-template schedule whose stored config is already empty. `TestScheduleEmptyConfigNeedsNoUpdate` upgrades a synthetic state, copies it into a hand-built plan, changes the cron expression and calls `Update` directly (`internal/provider/resource_stackweaver_ansible_schedule_update_test.go:181-210`). It proves omission of `config` from that PATCH. It can pass even if a Terraform refresh and plan after the upgrade propose a change. The existing live empty-plan upgrade uses a job-template schedule (`internal/provider/resource_stackweaver_ansible_schedule_test.go:237-276`).
+PROPOSAL: Keep the PATCH assertion and add a Terraform upgrade step for a `playbook_sync` schedule with `{}` in 0.4.1 state. Refresh it with the current provider and assert an empty plan and the same schedule ID.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5, AC-05, Test Plan AC-05
+EVIDENCE: The acceptance test changes all four launch fields together, removes `limit` on its own and then removes the three remaining fields together (`internal/provider/resource_stackweaver_ansible_schedule_test.go:173-185,209-231`). A provider that retains `extra_vars`, `tags` or `skip_tags` when that field alone is removed can pass the sequence if it sends `{}` when all fields are absent. A stale `tags` or `skip_tags` override changes which tasks the next scheduled job runs.
+PROPOSAL: Add table-driven cases that remove `extra_vars`, `tags` and `skip_tags` individually and assert that the PATCH omits the removed key and preserves every other launch value.
