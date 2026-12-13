@@ -955,6 +955,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-21 | spec | `e5deae1` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-22 | spec | `9d4e60a` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 3 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-23 | spec | `42166b4` | gpt-6.2-sol | procedural | scoped re-review of the R-22 revision: 3 blocking, 1 should-fix; revising |
+| 2026-12-13 | R-24 | spec | `148723f` | gpt-6.2-sol | procedural | scoped re-review of the R-23 revision: 5 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1967,3 +1968,54 @@ SEVERITY: should-fix
 WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
 EVIDENCE: The move guidance describes the loss of host memberships and child links for refused moves and same-inventory recreation. A successful move also deletes the source group. Its delete cascades memberships and clears child parent IDs (`70610744d:core/models/fk_delete_rules.go:119,203`), and the destination create carries no memberships or child links (`internal/stackweaver/ansible_group.go:53-62`). The R-22 success test checks the destination group and its new parent but creates no source host membership or child link (`internal/provider/resource_stackweaver_ansible_group_test.go:722-747,807-831`).
 PROPOSAL: State that a successful move also removes the source links, and tell operators how to record and, where needed, recreate them. Add a successful move fixture with a source host membership and child group, and assert what happens to both.
+
+### R-24
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, T107, group schema, group resource spec and registry page
+EVIDENCE: AC-09 promises a successful move with a non-empty, unused name in an eligible destination. The R-23 validator accepts a group name of 300 copies of `é`, and `TestNameLengthCountsCodePoints` requires that result (`internal/provider/stackweaver_apply_refusals_test.go:488-501`). Stackweaver inserts the name unchanged into `varchar(255)` (`70610744d:core/services/ansible/inventory.go:511-534`, `core/models/ansible_inventory.go:154-159`). The insert fails after Terraform's default replacement order has deleted the source group and its links. [PostgreSQL character types](https://www.postgresql.org/docs/18/datatype-character.html)
+PROPOSAL: Add the storage limit to the group contract and reject a known overlength name at plan. Test the 255-character boundary and verify that an overlength move leaves the source group, its host memberships and its child links intact.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: The group treats `inventory_id` as a raw string with `RequiresReplace` and compares its spelling when deciding whether to skip the parent-removal refusal (`internal/provider/resource_stackweaver_ansible_group.go:112-116,325-329,372-379`). Stackweaver parses the inventory and parent IDs as UUIDs and returns their canonical spelling (`70610744d:backend/internal/api/v2/handlers/ansible/groups.go:140-165,283-291`). Changing only the spelling of an inventory UUID can therefore delete the group and its links even though the destination is the same inventory. On a real move, an uppercase UUID for a valid destination parent also passes the API but returns a lowercase ID to Terraform, since Create stores the API response directly (`resource_stackweaver_ansible_group.go:59-74,197-217`). The successful-move proof uses the API's canonical IDs. [Terraform plan modification](https://developer.hashicorp.com/terraform/plugin/framework/resources/plan-modification)
+PROPOSAL: Compare group references by UUID and preserve the configured spelling when the API returns the same ID. Prove that a case-only inventory ID edit preserves the group and its links, and that a real move under an uppercase destination parent applies and refreshes cleanly.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-05, Test Plan AC-05, T103, schedule resource spec and registry page
+EVIDENCE: D7 and the replacement guide say an invalid timezone in an in-place edit is refused and leaves the stored timing intact. Create requires a non-empty `timezone`, but PATCH assigns `""` and validates it with `time.LoadLocation("")`, which returns UTC without error (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:93-105,119-124`, `core/services/ansible/scheduler.go:781-795,1070-1095`, Go 1.27.4 `src/time/zoneinfo.go:664-666`). The provider can therefore save `timezone = ""` in place, then lose the schedule when a later replacement sends the same value to Create. The timing proof exercises only an invalid cron expression (`internal/provider/resource_stackweaver_ansible_schedule_test.go:1370-1385`).
+PROPOSAL: Specify how explicit `""` is handled on both paths and preserve UTC as the default when `timezone` is omitted. Add a Terraform test that exercises the empty value in an in-place edit and in a replacement.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `covers`, Design D7 and D9, T107
+EVIDENCE: R-23 moved the name checks for both resources into `internal/provider/stackweaver_name_length.go` (T107). No `covers` entry matches that file. A later change to the validator alone can alter the behavior of AC-05 and AC-09 without triggering the pinned convention's full re-review condition for changes to covered files.
+PROPOSAL: Add `internal/provider/stackweaver_name_length.go` to `covers`.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design introduction and D7, Test Plan AC-05, T102, T107 and T108
+EVIDENCE: The R-23 revision prescribes a shared name check at plan and apply, but the AC-05 proof still requires `string length must be between 1 and 255` for the plan refusal and `name must be 1 to 255 characters` for the apply refusal. `scheduleNameLength` emits the latter in both paths, and the named acceptance test already expects it in both paths (`internal/provider/stackweaver_name_length.go:22-23,50-55`, `internal/provider/resource_stackweaver_ansible_schedule_test.go:1322-1326,1352-1361`). Following the written proof would reject the shared diagnostic.
+PROPOSAL: Use the same current diagnostic in both parts of the AC-05 proof and keep the code-point boundary checks.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, Design introduction and D9, AC-09, Test Plan AC-09, group schema, group resource spec and registry page
+EVIDENCE: The design requires `parent_id = ""` to fail on every update before a request. Update only calls `groupParentRemovalError`, which returns success when the prior parent is null (`internal/provider/resource_stackweaver_ansible_group.go:268-276,317-322`). A late empty parent on a top-level group therefore reaches PATCH, which omits the parent relationship and can save other changes (`internal/stackweaver/ansible_group.go:173-200`). The apply refusal test uses an attached group for both update cases (`internal/provider/stackweaver_apply_refusals_test.go:163-172`).
+PROPOSAL: Check for a resolved empty `parent_id` on every update and keep the null-detach check for attached groups. Add a top-level update case with a late empty parent and another changed attribute, and assert that it sends no request.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D9, AC-09 and AC-10, Test Plan AC-09 and AC-10, group registry page
+EVIDENCE: The registry page says a plan to create a VCS group fails with the API's 409 (`website/docs/r/ansible_group.html.markdown:47-53`). The same page's move guidance and D9 say the plan cannot check the destination type and that the API refuses the create after the default replacement order has deleted the source (`website/docs/r/ansible_group.html.markdown:62-73`, Design D9). An operator can read the first statement as a guarantee that planning protects the source group.
+PROPOSAL: Correct the VCS paragraph to say the API refuses the write during apply. Have the AC-10 docs check verify that both passages describe the same refusal stage.
