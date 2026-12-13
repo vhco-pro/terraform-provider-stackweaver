@@ -928,3 +928,118 @@ data "stackweaver_effective_settings" "inv" {
 		},
 	})
 }
+
+// TestAccStackweaverIdentityBinding_parentMoveVCSInventory proves R-17 F-02 on two pools: a VCS
+// inventory that inherits its project's binding has its file syncs placed on that binding's pool,
+// so pointing the project at a pool B binding moves them to pool B. While pool B does not let the
+// inventory's project use it, a sync is refused with the API's reason; once it does, the sync is
+// accepted and its work item is placed on pool B.
+func TestAccStackweaverIdentityBinding_parentMoveVCSInventory(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	poolA := testAccAgentPoolFixture(t)
+	poolB := testAccCreate(t, "/organizations/"+org+"/agent-pools", "agent-pools",
+		map[string]any{"name": testAccName("pool-b"), "organization-scoped": false}, nil, "/agent-pools/%s")
+	oldName, newName, projName, invName := testAccName("vmove-old"), testAccName("vmove-new"), testAccName("vmove"), testAccName("vmove-inv")
+	config := func(selected, extra string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_identity_binding" "old" {
+  agent_pool_id   = %[2]q
+  name            = %[4]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-vmove"
+  reference       = true
+}
+
+resource "stackweaver_identity_binding" "new" {
+  agent_pool_id   = %[3]q
+  name            = %[5]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-vmove"
+  reference       = true
+}
+
+resource "stackweaver_project" "p" {
+  organization        = %[1]q
+  name                = %[6]q
+  identity_binding_id = stackweaver_identity_binding.%[10]s.id
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization      = %[1]q
+  project_id        = stackweaver_project.p.id
+  name              = %[7]q
+  type              = "vcs"
+  vcs_connection_id = %[8]q
+  vcs_repository    = %[9]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+}
+%[11]s
+`, org, poolA, poolB, oldName, newName, projName, invName, vcs[0], vcs[1], selected, extra)
+	}
+	allowB := fmt.Sprintf(`
+resource "stackweaver_agent_pool_allowed_projects" "b" {
+  agent_pool_id       = %q
+  allowed_project_ids = [stackweaver_project.p.id]
+}
+`, poolB)
+	sync := func(s *terraform.State) (map[string]any, int, error) {
+		inv, err := testAccStateID(s, "stackweaver_ansible_inventory.inv")
+		if err != nil {
+			return nil, 0, err
+		}
+		return testAccAPIRaw(http.MethodPost, "/ansible/inventories/"+inv+"/actions/sync", nil, os.Getenv("TFE_TOKEN"))
+	}
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config("old", ""),
+			},
+			{
+				// The project now selects pool B's binding; pool B does not let the project use it.
+				Config: config("new", ""),
+				Check: func(s *terraform.State) error {
+					out, status, err := sync(s)
+					if err != nil {
+						return err
+					}
+					if status != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out), "which does not let the inventory's project use it") {
+						return fmt.Errorf("a sync on a pool that does not allow the project answered %d %v, want 422 with the API's reason", status, out)
+					}
+					return nil
+				},
+			},
+			{
+				// Pool B allows the project: the sync is accepted and placed on pool B.
+				Config: config("new", allowB),
+				Check: func(s *terraform.State) error {
+					_, status, err := sync(s)
+					if err != nil {
+						return err
+					}
+					if status != http.StatusAccepted {
+						return fmt.Errorf("a sync on an allowing pool answered %d, want 202", status)
+					}
+					inv, _ := testAccStateID(s, "stackweaver_ansible_inventory.inv")
+					list := testAccAPI(t, http.MethodGet, "/organizations/"+org+"/work-items?page[size]=100", nil)
+					items, _ := list["data"].([]any)
+					for _, it := range items {
+						doc := map[string]any{"data": it}
+						if testAccRelationshipID(doc, "inventory") == inv && testAccRelationshipID(doc, "agent-pool") == poolB {
+							return nil
+						}
+					}
+					return fmt.Errorf("no work item of inventory %s is placed on pool B %s", inv, poolB)
+				},
+			},
+		},
+	})
+}
