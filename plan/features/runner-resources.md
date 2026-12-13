@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Accepted by the owner at 1cc6b9c on 2026-12-13 with R-22 F-01 to F-03 deferred (#64 to #66); implemented on feat/runner-resources; all 13 criteria met with evidence at b99aba6 (T77); an implementation review is next."
+status: complete
+status_description: "Complete on feat/runner-resources: 12 of 13 criteria met in implementation review R-23, AC-02 residual #65 (owner-deferred); deferred follow-ups #57, #58, #59, #64, #65, #66; awaiting merge."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
