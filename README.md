@@ -70,6 +70,15 @@ The platform administration and discovery surfaces work with Stackweaver 5.137.1
 of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
 need a user token minted with the platform administrator checkbox.
 
+The runner surfaces work with Stackweaver 5.142.1 and later, whose API image is 0.17.150:
+`stackweaver_identity_binding`, `stackweaver_pull_secret` and `stackweaver_run_image` with their
+data sources, `stackweaver_hosted_capacity`, `stackweaver_effective_settings`, the
+`stackweaver_agent_pool_jit_token` ephemeral resource, and the native settings and queue depth of
+`stackweaver_agent_pool`. From that release the server applies the same agent pool rules to
+`stackweaver_agent_pool_allowed_workspaces`, `stackweaver_agent_pool_allowed_projects`,
+`stackweaver_agent_pool_excluded_workspaces` and the pool assignment of `stackweaver_workspace`,
+which the provider relies on.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and
