@@ -13,6 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -148,6 +150,16 @@ func TestRefusalsAtApplyBeforeAnyWrite(t *testing.T) {
 			assertRefusedBeforeWrite(t, "update", c.r, api, plan, &state, "remove the argument instead of setting")
 		}
 	})
+	t.Run("inventory source sync timeout out of range", func(t *testing.T) {
+		r := NewAnsibleInventorySourceResource()
+		api := configuredRefusalResource(t, r)
+		const sentence = "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)"
+		for _, v := range []int64{86401, -1} {
+			plan, state := objectWith(t, r, map[string]attr.Value{"id": s("src-1"), "inventory_id": s("inv-1"), "name": s("n"), "sync_timeout": types.Int64Value(v)})
+			assertRefusedBeforeWrite(t, "create", r, api, plan, nil, sentence)
+			assertRefusedBeforeWrite(t, "update", r, api, plan, &state, sentence)
+		}
+	})
 	t.Run("group parent", func(t *testing.T) {
 		r := NewAnsibleGroupResource()
 		api := configuredRefusalResource(t, r)
@@ -159,4 +171,34 @@ func TestRefusalsAtApplyBeforeAnyWrite(t *testing.T) {
 			assertRefusedBeforeWrite(t, "update removing the parent", r, api, plan, &state, "cannot detach a group from its parent in place")
 		}
 	})
+}
+
+// TestSyncTimeoutRefusedAtPlan pins R-13 F-01's plan path: a known sync_timeout outside 0 to 86400
+// fails at plan with the API's sentence; 0 and 86400 pass.
+func TestSyncTimeoutRefusedAtPlan(t *testing.T) {
+	ctx := context.Background()
+	var sresp resource.SchemaResponse
+	NewAnsibleInventorySourceResource().Schema(ctx, resource.SchemaRequest{}, &sresp)
+	a := sresp.Schema.Attributes["sync_timeout"].(rschema.Int64Attribute)
+	check := func(v int64) string {
+		var msgs []string
+		for _, val := range a.Validators {
+			var out validator.Int64Response
+			val.ValidateInt64(ctx, validator.Int64Request{Path: path.Root("sync_timeout"), ConfigValue: types.Int64Value(v)}, &out)
+			for _, d := range out.Diagnostics.Errors() {
+				msgs = append(msgs, d.Detail())
+			}
+		}
+		return strings.Join(msgs, " ")
+	}
+	for _, v := range []int64{-1, 86401} {
+		if msg := check(v); !strings.Contains(msg, "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)") {
+			t.Errorf("sync_timeout = %d: %q, want the API's sentence", v, msg)
+		}
+	}
+	for _, v := range []int64{0, 86400} {
+		if msg := check(v); msg != "" {
+			t.Errorf("sync_timeout = %d: %q, want no error", v, msg)
+		}
+	}
 }

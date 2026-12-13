@@ -5,7 +5,11 @@ package provider
 import (
 	"context"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"net/http"
 	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -128,7 +132,7 @@ func TestAccStackweaverAnsibleInventorySource_syncTimeout(t *testing.T) {
 	testAccStackweaverPreCheck(t)
 	org := testAccOrganization()
 	addr := "stackweaver_ansible_inventory_source.src"
-	v600, v1200 := 600, 1200
+	v600, v1200, v86401 := 600, 1200, 86401
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
@@ -157,6 +161,48 @@ func TestAccStackweaverAnsibleInventorySource_syncTimeout(t *testing.T) {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
+			{
+				// A known value out of range fails at plan with the API's sentence (R-13 F-01).
+				Config:      testAccInventorySourceRunSettingsConfig(org, "", "", &v86401),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(syncTimeoutRefusalPattern),
+			},
+			{
+				// A value only known at apply, from terraform_data, fails there before the update.
+				Config: strings.Replace(testAccInventorySourceRunSettingsConfig(org, "", "", &v86401),
+					"sync_timeout        = 86401", "sync_timeout        = terraform_data.timeout.output", 1) + `
+resource "terraform_data" "timeout" {
+  input = 86401
+}
+`,
+				ExpectError: regexp.MustCompile(syncTimeoutRefusalPattern),
+			},
+			{
+				// The update never reached Stackweaver: the source still reads 0 and plans no change
+				// (only the terraform_data the failed step created is destroyed).
+				Config: testAccInventorySourceRunSettingsConfig(org, "", "", nil),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)},
+				},
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources[addr].Primary.ID
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+id, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil {
+						return fmt.Errorf("reading the source: %w", err)
+					}
+					if status != http.StatusOK {
+						return fmt.Errorf("reading the source: status %d", status)
+					}
+					if got := testAccAttribute(out, "sync-timeout"); got != float64(0) {
+						return fmt.Errorf("API sync-timeout = %v, want 0", got)
+					}
+					return nil
+				},
+			},
 		},
 	})
 }
+
+// syncTimeoutRefusalPattern matches the sync_timeout refusal as Terraform prints it.
+var syncTimeoutRefusalPattern = strings.Join(strings.Fields(
+	`sync-timeout must be zero \(inherit\) or a number of seconds up to 86400 \(24 hours\)\. Set sync_timeout between 0 and 86400\.`), `\s+`)
