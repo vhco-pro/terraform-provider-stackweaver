@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -225,4 +226,31 @@ func TestAnsibleScheduleInventorySync(t *testing.T) {
 	}
 	assertRequest(t, &(*got)[1], http.MethodPatch, "/api/v2/ansible/schedules/"+testScheduleID,
 		`{"data":{"type":"schedules","attributes":{"cron-expression":"30 * * * *","config":{}}}}`)
+}
+
+// TestAnsibleScheduleEnableDisable pins the enabled argument's wire contract: each action is a POST
+// without a body to /ansible/schedules/:id/actions/{enable,disable}, answered with the schedule; a
+// refusal keeps the API's sentence.
+func TestAnsibleScheduleEnableDisable(t *testing.T) {
+	c, got := newRecordingClient(t, http.StatusOK, scheduleReadResponse)
+	s, err := NewAnsibleSchedulesService(c).Disable(t.Context(), testScheduleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRequest(t, got, http.MethodPost, "/api/v2/ansible/schedules/"+testScheduleID+"/actions/disable", "")
+	if s.Status != "disabled" {
+		t.Errorf("status = %q, want the response's disabled", s.Status)
+	}
+
+	c, got = newRecordingClient(t, http.StatusOK, scheduleReadResponse)
+	if _, err := NewAnsibleSchedulesService(c).Enable(t.Context(), testScheduleID); err != nil {
+		t.Fatal(err)
+	}
+	assertRequest(t, got, http.MethodPost, "/api/v2/ansible/schedules/"+testScheduleID+"/actions/enable", "")
+
+	const sentence = "the inventory must sync successfully once before it can be synced on a schedule"
+	c, _ = newRecordingClient(t, http.StatusBadRequest, `{"errors":[{"status":"400","title":"Bad Request","detail":"`+sentence+`"}]}`)
+	if _, err := NewAnsibleSchedulesService(c).Enable(t.Context(), testScheduleID); err == nil || !strings.Contains(err.Error(), sentence) {
+		t.Errorf("refused enable: %v, want the API's sentence", err)
+	}
 }

@@ -511,3 +511,61 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 		},
 	})
 }
+
+// testAccCheckScheduleStatus reads the schedule's status from the API.
+func testAccCheckScheduleStatus(addr, want string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+		if err != nil || status != http.StatusOK {
+			return fmt.Errorf("reading schedule: status %d: %w", status, err)
+		}
+		if got := testAccAttribute(out, "status"); got != want {
+			return fmt.Errorf("API status = %v, want %s", got, want)
+		}
+		return nil
+	}
+}
+
+// TestAccStackweaverAnsibleSchedule_enabled proves the enabled argument against a live API: a
+// schedule created with enabled = false is disabled, enabling and disabling it in place change the
+// API's status, and each step plans no change afterwards.
+func TestAccStackweaverAnsibleSchedule_enabled(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-enabled")
+	addr := "stackweaver_ansible_schedule.s"
+	step := func(enabled, want string) resource.TestStep {
+		return resource.TestStep{
+			Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "  enabled = "+enabled+"\n"),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(addr, "enabled", enabled),
+				resource.TestCheckResourceAttr(addr, "status", want),
+				testAccCheckScheduleStatus(addr, want),
+			),
+		}
+	}
+	update := func(enabled, want string) resource.TestStep {
+		s := step(enabled, want)
+		s.ConfigPlanChecks = resource.ConfigPlanChecks{
+			PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+		}
+		return s
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			step("false", "disabled"),
+			update("true", "enabled"),
+			update("false", "disabled"),
+		},
+	})
+}

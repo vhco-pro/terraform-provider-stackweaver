@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -63,6 +64,7 @@ type modelStackweaverAnsibleSchedule struct {
 	Limit             types.String `tfsdk:"limit"`
 	Tags              types.String `tfsdk:"tags"`
 	SkipTags          types.String `tfsdk:"skip_tags"`
+	Enabled           types.Bool   `tfsdk:"enabled"`
 	Status            types.String `tfsdk:"status"`
 	NextRunAt         types.String `tfsdk:"next_run_at"`
 	LastRunAt         types.String `tfsdk:"last_run_at"`
@@ -345,7 +347,7 @@ func scheduleSchema(version int64) schema.Schema {
 				PlanModifiers: forceNewString,
 			},
 			"status": schema.StringAttribute{
-				Description: "Whether the schedule is enabled or disabled. Managed server-side (via the enable/disable actions); read-only here.",
+				Description: "Whether the schedule is enabled or disabled, as Stackweaver reports it. Set enabled to change it.",
 				Computed:    true,
 			},
 			"next_run_at": schema.StringAttribute{
@@ -402,6 +404,13 @@ func scheduleSchema(version int64) schema.Schema {
 	sch.Attributes["skip_tags"] = schema.StringAttribute{
 		Description: "Tags the launched job skips, in place of the template's. \"\" skips none. job_template schedules only.",
 		Optional:    true,
+	}
+	sch.Attributes["enabled"] = schema.BoolAttribute{
+		Description: "Whether the schedule runs. Stackweaver creates a schedule enabled; set false to create it disabled or to pause it, true to resume it. " +
+			"The provider calls the schedule's enable or disable action for a change. Left out, the provider does not manage it and reads the schedule's status.",
+		Optional:      true,
+		Computed:      true,
+		PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 	}
 	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
 		Description: "The work item recorded for the last run, when one exists: inventory_sync, inventory_source and playbook_sync runs request a work item; job_template runs record a job (last_job_id) and workflow runs neither, so it is empty for them.",
@@ -468,7 +477,8 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 					CronExpression: old.CronExpression, Timezone: old.Timezone,
 					StartDateTime: old.StartDateTime, EndDateTime: old.EndDateTime,
 					ExtraVars: lv.ExtraVars, Limit: lv.Limit, Tags: lv.Tags, SkipTags: lv.SkipTags,
-					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
+					Enabled: enabledFromStatus(old.Status.ValueString()),
+					Status:  old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
 					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
 					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
 					RunCount: old.RunCount,
@@ -551,6 +561,23 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
+	// Stackweaver creates a schedule enabled. A configuration that says false disables it at once.
+	// A failed disable is a warning, not an error: an error would taint a schedule Stackweaver has
+	// created and replace it on the next apply. State keeps the configured enabled, status reads the
+	// API's enabled, and the next refresh and plan disable it.
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
+		disabled, err := svc.Disable(ctx, schedule.ID)
+		if err != nil {
+			resp.Diagnostics.AddWarning("Schedule created but not disabled",
+				fmt.Sprintf("Stackweaver created schedule %s enabled, and disabling it failed: %s. The next refresh reads it enabled, and the next plan disables it.", schedule.ID, err))
+			m := r.stateFromSchedule(schedule, plan, true)
+			m.Enabled = plan.Enabled
+			resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+			return
+		}
+		schedule = disabled
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
 }
 
@@ -629,6 +656,25 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
+	// A changed enabled calls the enable or disable action after the PATCH. A refusal, such as
+	// enabling an inventory_sync schedule whose inventory is no longer eligible, keeps the API's
+	// sentence; the PATCH's changes are saved with enabled as it was.
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(state.Enabled) {
+		action, verb := svc.Disable, "disabling"
+		if plan.Enabled.ValueBool() {
+			action, verb = svc.Enable, "enabling"
+		}
+		switched, err := action(ctx, id)
+		if err != nil {
+			m := r.stateFromSchedule(schedule, plan, true)
+			m.Enabled, m.Status = state.Enabled, stringOrNull(schedule.Status)
+			resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+			resp.Diagnostics.AddError("Error "+verb+" ansible schedule", err.Error())
+			return
+		}
+		schedule = switched
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
 }
 
@@ -673,6 +719,7 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		CronExpression: types.StringValue(s.CronExpression),
 		Timezone:       types.StringValue(s.Timezone),
 		Status:         stringOrNull(s.Status),
+		Enabled:        enabledFromStatus(s.Status),
 		NextRunAt:      stringOrNull(s.NextRunAt),
 		LastRunAt:      stringOrNull(s.LastRunAt),
 		LastRunStatus:  stringOrNull(s.LastRunStatus),
@@ -716,6 +763,18 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		}
 	}
 	return m
+}
+
+// enabledFromStatus maps the API's schedule status to enabled: "enabled" is true, "disabled" false,
+// anything else null.
+func enabledFromStatus(status string) types.Bool {
+	switch status {
+	case "enabled":
+		return types.BoolValue(true)
+	case "disabled":
+		return types.BoolValue(false)
+	}
+	return types.BoolNull()
 }
 
 // stringOrNull returns a null string for "" (computed fields the server omits),
