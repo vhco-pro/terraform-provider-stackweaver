@@ -747,7 +747,6 @@ func resourceTFEWorkspaceRead(d *schema.ResourceData, meta interface{}) error {
 
 func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error {
 	config := meta.(ConfiguredClient)
-	id := d.Id()
 
 	// Stackweaver delta: move the pool and the identity binding together first, so the workspace
 	// never holds a binding its pool does not offer.
@@ -758,6 +757,20 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 		}
 		return err
 	}
+	if err := resourceTFEWorkspaceUpdateRest(d, meta, moved); err != nil {
+		if moved {
+			return workspaceFailedAfterMove(d, meta, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// resourceTFEWorkspaceUpdateRest is the update after workspacePoolBindingMove: the go-tfe writes,
+// the native settings the move did not send, and the read-back.
+func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, moved bool) error {
+	config := meta.(ConfiguredClient)
+	id := d.Id()
 
 	if d.HasChange("name") || d.HasChange("auto_apply") || d.HasChange("auto_apply_run_trigger") || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
@@ -950,21 +963,6 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 		_, err := config.Client.Workspaces.UpdateByID(ctx, id, options)
 		if err != nil {
 			d.Partial(true)
-			if moved {
-				// Stackweaver delta: the pool and binding moved before this update failed, so
-				// the saved state takes what Stackweaver now holds, and a refresh and retry
-				// apply the rest in place. Partial mode would keep the whole prior state, which
-				// no longer matches the server (SDKv2 ResourceData.State), so it is turned off
-				// and every attribute the read sets is saved as read.
-				d.Partial(false)
-				pool, binding := workspaceMoveTarget(d)
-				err = fmt.Errorf("Error updating workspace %s: %w. Stackweaver had already moved it to agent pool %s with identity binding %q; "+
-					"the state holds what Stackweaver has, and a retry applies the remaining changes", id, err, pool, binding)
-				if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
-					return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
-				}
-				return err
-			}
 			return fmt.Errorf(
 				"Error updating workspace %s: %w", id, err)
 		}
@@ -1473,6 +1471,25 @@ func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, confi
 		return false, fmt.Errorf("moving workspace %s to agent pool %s with identity binding %q: %w", d.Id(), pool, binding, err)
 	}
 	return true, nil
+}
+
+// workspaceFailedAfterMove reports err, a failure after workspacePoolBindingMove committed, with the
+// move named, and makes the saved state honest. Partial mode, which the update's go-tfe error paths
+// set, keeps the whole prior state (SDKv2 ResourceData.State), which no longer matches Stackweaver,
+// so it is turned off and the workspace read back: then the state holds what Stackweaver has, and a
+// retry applies the remaining changes in place. When the read-back fails too, partial mode is
+// restored, so the state keeps no planned value that was not applied, and the error asks for a
+// refresh before a retry instead of claiming the state matches.
+func workspaceFailedAfterMove(d *schema.ResourceData, meta interface{}, err error) error {
+	pool, binding := workspaceMoveTarget(d)
+	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to agent pool %s with identity binding %q", d.Id(), pool, binding)
+	d.Partial(false)
+	if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+		d.Partial(true)
+		return fmt.Errorf("%w. %s, and reading the workspace back failed (%w), so the state may not match Stackweaver: "+
+			"refresh it (terraform apply -refresh-only) before retrying", err, moved, readErr)
+	}
+	return fmt.Errorf("%w. %s; the state holds what Stackweaver has, and a retry applies the remaining changes", err, moved)
 }
 
 // workspaceMoveTarget returns the configured pool and binding workspacePoolBindingMove sent.

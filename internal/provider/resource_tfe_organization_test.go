@@ -1420,6 +1420,11 @@ type levelAPI struct {
 	// failWorkspaceUpdate, when set, refuses go-tfe's workspace update (a PATCH carrying
 	// attributes) with this detail, as the API does when a pool policy changed meanwhile.
 	failWorkspaceUpdate string
+	// failVCSDetach, when set, refuses go-tfe's removal of the workspace's VCS connection with
+	// this detail.
+	failVCSDetach string
+	// failWorkspaceRead makes every read of the workspace answer 503.
+	failWorkspaceRead bool
 }
 
 // levelNewOrgNative returns the native settings of a new organization.
@@ -1608,6 +1613,12 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.workspaceNative = levelNewWorkspaceNative()
 		write(http.StatusCreated, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/workspaces/ws-1":
+		if a.failWorkspaceRead {
+			write(http.StatusServiceUnavailable, map[string]any{"errors": []any{map[string]any{
+				"status": "503", "title": "Service Unavailable", "detail": "the API is restarting",
+			}}})
+			return
+		}
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/workspaces/ws-1/relationships/remote-state-consumers":
 		write(http.StatusOK, map[string]any{
@@ -1615,6 +1626,12 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 0}},
 		})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/workspaces/ws-1" && goTFE:
+		if v, ok := in.Data.Attributes["vcs-repo"]; ok && v == nil && a.failVCSDetach != "" {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "title": "Unprocessable Entity", "detail": a.failVCSDetach,
+			}}})
+			return
+		}
 		if a.failWorkspaceUpdate != "" && len(in.Data.Attributes) > 0 {
 			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
 				"status": "422", "title": "Unprocessable Entity", "detail": a.failWorkspaceUpdate,

@@ -4712,7 +4712,7 @@ func TestWorkspaceMoveThenUpdateFailure(t *testing.T) {
 	}
 	api.take()
 
-	const refusal = "agent pool apool-b does not allow this workspace"
+	const refusal = "Workspace is not allowed to use this agent pool"
 	moved := workspaceNativeTestConfig(map[string]any{
 		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
 	})
@@ -4766,4 +4766,119 @@ func TestWorkspaceMoveThenUpdateFailure(t *testing.T) {
 	if native := levelWrites(api.take(), false); len(native) != 0 {
 		t.Errorf("the retry sent native writes %+v, want none: the move already applied", native)
 	}
+}
+
+// TestWorkspaceMoveThenVCSDetachFailure pins R-12 F-03: a refused VCS detach after the committed
+// move names the move, and the saved state holds what Stackweaver has once it is read back.
+func TestWorkspaceMoveThenVCSDetachFailure(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	// The workspace has a VCS connection, which the configuration below removes. The test
+	// harness cannot configure nested blocks, so the connection is put on the server and in state.
+	api.mu.Lock()
+	api.workspaceTFE["vcs-repo"] = map[string]any{"identifier": "acme/network", "oauth-token-id": "ot-1", "branch": "", "ingress-submodules": false, "tags-regex": ""}
+	api.mu.Unlock()
+	state, diags = r.RefreshWithoutUpgrade(context.Background(), state, meta)
+	if diags.HasError() || state.Attributes["vcs_repo.#"] != "1" {
+		t.Fatalf("the workspace has no VCS connection in state: %v %v", diags, state.Attributes)
+	}
+	api.take()
+	const refusal = "the VCS connection cannot be removed while a run is queued"
+	api.mu.Lock()
+	api.failVCSDetach = refusal
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if !diags.HasError() {
+		t.Fatal("the refused VCS detach returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{refusal, "already moved", "apool-b", "ib-b", "the state holds what Stackweaver has"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if failed == nil || failed.Attributes["agent_pool_id"] != "apool-b" || failed.Attributes["identity_binding_id"] != "ib-b" || failed.Attributes["vcs_repo.#"] != "1" {
+		t.Fatalf("saved state = %+v, want apool-b, ib-b and the VCS connection Stackweaver still has", failed)
+	}
+}
+
+// TestWorkspaceMoveThenReadBackFailure pins R-12 F-03: when the update after the committed move
+// fails and the read-back fails too, the error does not claim the state matches Stackweaver; it
+// names the move and asks for a refresh before a retry, and the saved state keeps no planned value
+// that was not applied.
+func TestWorkspaceMoveThenReadBackFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.failWorkspaceUpdate, api.failWorkspaceRead = "Workspace is excluded from this agent pool", true
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the failed update returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{"Workspace is excluded from this agent pool", "already moved", "apool-b", "ib-b", "the API is restarting", "refresh"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "the state holds what Stackweaver has") {
+		t.Errorf("error %q claims a state it could not read", msg)
+	}
+	if failed == nil || failed.Attributes["description"] == "moved" {
+		t.Fatalf("saved state = %+v, want no unapplied planned value", failed)
+	}
+
+	// A refresh with the API back reads the moved pool and binding, and the retry converges.
+	api.mu.Lock()
+	api.failWorkspaceUpdate, api.failWorkspaceRead = "", false
+	api.mu.Unlock()
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want apool-b and ib-b", refreshed.Attributes)
+	}
+	api.take()
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none", native)
+	}
+}
+
+// workspaceDiagText joins the summaries and details of diags.
+func workspaceDiagText(diags sdkdiag.Diagnostics) string {
+	var msgs []string
+	for _, d := range diags {
+		msgs = append(msgs, d.Summary+" "+d.Detail)
+	}
+	return strings.Join(msgs, "\n")
 }
