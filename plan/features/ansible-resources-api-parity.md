@@ -641,6 +641,7 @@ orchestrating session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-12 | spec | `3a6ef15` | gpt-6.2-sol | procedural | scoped re-review after `enabled` moved to a follow-up: 4 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-13 | spec | `5c53295` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-14 | spec | `6b3cadf` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 3 blocking, 3 should-fix; revising |
+| 2026-12-13 | R-15 | spec | `d99e961` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1334,3 +1335,33 @@ SEVERITY: should-fix
 WHERE: Test Plan AC-08 and Task T53
 EVIDENCE: `TestClientCancelDuringBusyBackoff` starts the 100 ms deadline before sending the request (`internal/stackweaver/client_test.go:178-199`). If the server receives the request but the deadline expires before the client consumes the 409, `Client.do` can return a wrapped deadline error with one recorded request without entering backoff (`internal/stackweaver/client.go:150-159,184-192`). That satisfies the test. The separate `sleepContext` test calls a one-hour wait synchronously and checks elapsed time only after it returns (`internal/stackweaver/client_test.go:159-169`).
 PROPOSAL: Trigger cancellation after the client enters its real backoff and give the test an independent short deadline. Require the context error and exactly one request.
+
+### R-15
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5 and D7, AC-07, Test Plan AC-07 and AC-10, schedule resource spec Schema and Create, registry page Argument Reference and Replacing a schedule
+EVIDENCE: The registry page promises that the target matches `type` and that a known violation stops a replacement at plan. Changing an existing `inventory_sync` schedule to `job_template` while leaving `inventory_id` as its sole target passes the provider's target checks. The exactly-one validator counts one target, and the type-specific check returns immediately for types other than `inventory_sync` (`internal/provider/resource_stackweaver_ansible_schedule.go:219-228,334-337,518-527`). Terraform can then delete the old schedule before Stackweaver refuses the new one with `job-template-id is required for job_template schedules` (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:183-188`). AC-07 tests the reverse mismatch only.
+PROPOSAL: Require the selected type's target before a replacement plan can proceed, using the API's missing-target sentence where applicable. Test changing an existing inventory sync schedule to a job template schedule while retaining only `inventory_id`, and verify that the original ID remains readable after the plan fails.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context API background on inventory hand writes, Scope host and group item, Design D8 and Compatibility and rollback, AC-08, Test Plan AC-08 and AC-10, Tasks T3 and T56
+EVIDENCE: R-14 changed D8 and AC-08 to require the `inventory-busy` code, while Scope still requires a retry based on the detail and Compatibility still describes the detail as the trigger. Stackweaver reserves the code for this retryable 409 (`bbe361db5:backend/internal/api/v2/handlers/ansible/hosts.go:355-372`). The revised `TestClientRetriesOnBusyCode` explicitly requires the old detail without the code to fail after one request (`internal/stackweaver/client_test.go:254-286`). Following Scope would fail that proof and miss a coded response with revised wording.
+PROPOSAL: Use HTTP 409 with JSON:API code `inventory-busy` throughout the current specification. Keep the detail as diagnostic text and identify T3's detail match as superseded by T56.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design introduction, D5 and D7, AC-05, Test Plan AC-05 and AC-07, Task T58, schedule resource spec and registry page Replacing a schedule
+EVIDENCE: The R-14 revision explains that a late launch-value refusal can follow deletion of the old schedule, but D7 and its published reference still promise the late target refusal before any request without stating that the promise applies to the new schedule. Both checks run in the same Create guard, and the old schedule's DELETE runs independently (`internal/provider/resource_stackweaver_ansible_schedule.go:231-245,538-549,689-706`). AC-07's late-value proof calls the guard without a replacement. AC-05's replacement test exercises the late refusal only with `create_before_destroy` and restores valid configuration before checking that the next apply deletes the deposed original (`internal/provider/resource_stackweaver_ansible_schedule_test.go:741-762`).
+PROPOSAL: State the replacement boundary for both refusals and tie deposed-object cleanup to a subsequent successful apply. Add a default-order late-invalid replacement case that checks the refusal and whether the original ID survives.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D8, AC-08, Test Plan AC-08, Tasks T53 and T56
+EVIDENCE: The AC-08 proof still calls for `context.DeadlineExceeded` before 900 ms and then requires `context.Canceled` within 500 ms for the same test. The R-14 revision added the second expectation without removing the first. The revised test waits for the server to flush the response, sleeps 100 ms and cancels. The signal comes from the server, so it leaves open whether the client has finished reading the error and entered backoff. A cancellation during the response read can also return `context.Canceled` with one recorded request (`internal/stackweaver/client_test.go:192-250`, `internal/stackweaver/client.go:155-165,189-197`).
+PROPOSAL: Replace the superseded procedure with one expectation. Signal from the client when it enters the production wait, then cancel and require a prompt `context.Canceled` result and exactly one request.
