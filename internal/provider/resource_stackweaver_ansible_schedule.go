@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -30,12 +29,11 @@ import (
 // schedule that periodically triggers an Ansible target. Registered only under
 // "stackweaver_ansible_schedule" (no tfe_ alias).
 var (
-	_ resource.Resource                     = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithConfigure        = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithConfigValidators = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithImportState      = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithValidateConfig   = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithUpgradeState     = &resourceStackweaverAnsibleSchedule{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleSchedule{}
 )
 
 // NewAnsibleScheduleResource is the factory registered in frameworkResources.
@@ -253,10 +251,28 @@ func scheduleTargetRequiredError(typ types.String, t scheduleTargets) string {
 		"job_template_id": t.JobTemplateID, "inventory_source_id": t.InventorySourceID,
 		"playbook_id": t.PlaybookID, "workflow_id": t.WorkflowID, "inventory_id": t.InventoryID,
 	}[rule.argument]
-	if !target.IsNull() {
+	if !target.IsNull() && (target.IsUnknown() || target.ValueString() != "") {
 		return ""
 	}
 	return rule.sentence + ". Set " + rule.argument + " for a " + typ.ValueString() + " schedule."
+}
+
+// scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
+// set (R-16 F-01); with an unknown target the count waits for apply.
+func scheduleExactlyOneTargetError(t scheduleTargets) string {
+	set := 0
+	for _, v := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID, t.InventoryID} {
+		if v.IsUnknown() {
+			return ""
+		}
+		if !v.IsNull() && v.ValueString() != "" {
+			set++
+		}
+	}
+	if set == 1 {
+		return ""
+	}
+	return "Exactly one of job_template_id, inventory_source_id, playbook_id, workflow_id or inventory_id must be set to a non-empty id, the one the schedule's type names."
 }
 
 // scheduleRefusalsAtApply repeats the plan-time refusals on the values known at apply: the launch
@@ -275,6 +291,9 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	}
 	if msg := scheduleTargetRequiredError(plan.Type, targets); msg != "" {
 		diags.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
+	}
+	if msg := scheduleExactlyOneTargetError(targets); msg != "" {
+		diags.AddError("Invalid schedule targets", msg)
 	}
 	return diags
 }
@@ -511,6 +530,9 @@ func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context,
 	if msg := scheduleTargetRequiredError(typ, targets); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
 	}
+	if msg := scheduleExactlyOneTargetError(targets); msg != "" {
+		resp.Diagnostics.AddError("Invalid schedule targets", msg)
+	}
 }
 
 // UpgradeState moves schema version 0 state, with its config string, to the typed launch values.
@@ -550,19 +572,6 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 // launchValues returns the model's launch values.
 func (m modelStackweaverAnsibleSchedule) launchValues() scheduleLaunchValues {
 	return scheduleLaunchValues{ExtraVars: m.ExtraVars, Limit: m.Limit, Tags: m.Tags, SkipTags: m.SkipTags}
-}
-
-// ConfigValidators enforces that exactly one target id is set.
-func (r *resourceStackweaverAnsibleSchedule) ConfigValidators(_ context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("job_template_id"),
-			path.MatchRoot("inventory_source_id"),
-			path.MatchRoot("playbook_id"),
-			path.MatchRoot("workflow_id"),
-			path.MatchRoot("inventory_id"),
-		),
-	}
 }
 
 func (r *resourceStackweaverAnsibleSchedule) client() (*stackweaver.Client, error) {
