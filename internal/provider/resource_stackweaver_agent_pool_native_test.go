@@ -50,6 +50,7 @@ type agentPoolAPI struct {
 	refuseNative     string
 	failNativeRead   bool
 	queueDepthDetail string
+	queueDepthDrop   bool
 	queueDepthStatus int
 }
 
@@ -146,6 +147,14 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent-pools/apool-1/queue-depth":
+		if a.queueDepthDrop {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
 		if a.queueDepthStatus != 0 {
 			write(a.queueDepthStatus, map[string]any{"errors": []any{map[string]any{
 				"status": fmt.Sprint(a.queueDepthStatus), "title": "Forbidden",

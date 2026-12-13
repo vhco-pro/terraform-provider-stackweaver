@@ -109,11 +109,40 @@ func TestAgentPoolDataSourceQueueDepthForbidden(t *testing.T) {
 	}
 }
 
-func TestAgentPoolDataSourceQueueDepthOtherErrorFails(t *testing.T) {
-	api := &agentPoolAPI{name: "pool-a", queueDepthStatus: http.StatusInternalServerError}
-	meta := startAgentPoolAPI(t, api)
-	if _, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"}); !diags.HasError() {
-		t.Fatal("a queue-depth read answered 500 returned no error")
+// TestAgentPoolDataSourceQueueDepthUnavailableWarns pins R-15 F-03: a queue-depth read that fails
+// for any reason, a 5xx or a lost response included, keeps the pool and its settings, leaves the
+// queue depth null and warns with the reason, so a configuration that uses only the pool's id still
+// plans. A failure of the pool lookup or the native settings read still fails it.
+func TestAgentPoolDataSourceQueueDepthUnavailableWarns(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		api    *agentPoolAPI
+		reason string
+	}{
+		{"500", &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), queueDepthStatus: http.StatusInternalServerError, queueDepthDetail: "the queue depth could not be computed"}, "the queue depth could not be computed"},
+		{"lost response", &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(), queueDepthDrop: true}, "EOF"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			meta := startAgentPoolAPI(t, c.api)
+			state, diags := agentPoolDataSourceRead(t, meta, map[string]any{"name": "pool-a", "organization": "acme"})
+			if diags.HasError() {
+				t.Fatalf("an unavailable queue depth failed the lookup: %v", diags)
+			}
+			if len(diags) != 1 || diags[0].Severity != diag.Warning {
+				t.Fatalf("diagnostics = %v, want one warning", diags)
+			}
+			if msg := diags[0].Summary + " " + diags[0].Detail; !strings.Contains(msg, c.reason) {
+				t.Errorf("warning %q does not carry %q", msg, c.reason)
+			}
+			if state.Attributes["id"] != "apool-1" || state.Attributes["local_readthrough"] != "true" {
+				t.Errorf("the pool and its settings were not kept: %v", state.Attributes)
+			}
+			for _, k := range []string{"capacity", "in_flight", "headroom", "pending_by_engine.tofu"} {
+				if v, ok := state.Attributes[k]; ok {
+					t.Errorf("queue-depth attribute %s = %q, want null", k, v)
+				}
+			}
+		})
 	}
 }
 

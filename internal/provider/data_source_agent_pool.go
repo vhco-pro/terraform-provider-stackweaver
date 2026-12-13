@@ -180,7 +180,15 @@ func dataSourceTFEAgentPoolReadContext(ctx context.Context, d *schema.ResourceDa
 					"pending_by_engine, capacity, in_flight and headroom are left null.", d.Id(), err),
 			}}
 		}
-		return diag.Errorf("reading the queue depth of agent pool %s: %s", d.Id(), err)
+		// Any other failure, a 5xx or a lost response included, leaves the queue depth
+		// unknown but the pool and its settings read: the lookup keeps them, so a
+		// configuration that uses only the pool still plans (R-15 F-03).
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Agent pool queue depth not read",
+			Detail: fmt.Sprintf("Stackweaver could not return the queue depth of agent pool %s: %s. "+
+				"pending_by_engine, capacity, in_flight and headroom are left null; the next read tries again.", d.Id(), err),
+		}}
 	}
 	return diag.FromErr(setAgentPoolQueueDepth(d, depth))
 }
