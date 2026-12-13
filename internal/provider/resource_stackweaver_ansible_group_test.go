@@ -673,3 +673,96 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleGroup_refusedMove proves the boundary R-21 F-01 states: the plan cannot see
+// whether a destination inventory accepts manual groups or whether a kept parent belongs to it, so a
+// move into a VCS inventory, or one keeping a parent of the original inventory, passes the plan and is
+// refused at create, and in Terraform's default order the old group was destroyed first.
+func TestAccStackweaverAnsibleGroup_refusedMove(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_group.g"
+	token := os.Getenv("TFE_TOKEN")
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+
+resource "stackweaver_ansible_inventory" "vcs" {
+  organization   = %[1]q
+  name           = %[4]q
+  type           = "vcs"
+  vcs_repository = %[5]q
+  vcs_branch     = "main"
+  inventory_path = "ansible-examples/inventory/test.ini"
+}
+
+resource "stackweaver_ansible_group" "parent" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "parent"
+}
+`, org, testAccName("grp-mv-a"), testAccName("grp-mv-b"), testAccName("grp-mv-vcs"), vcs[1])
+	group := func(inventory, parent string) string {
+		line := ""
+		if parent != "" {
+			line = "\n  parent_id    = " + parent
+		}
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = %s
+  name         = "web"%s
+}
+`, inventory, line)
+	}
+	var oldID string
+	gone := func(when string) func() {
+		return func() {
+			if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, token); err != nil || status != http.StatusNotFound {
+				t.Fatalf("%s: the old group answers %d, %v; want 404 (destroyed before the refused create)", when, status, err)
+			}
+		}
+	}
+	keep := func(s *terraform.State) error {
+		oldID = s.RootModule().Resources[addr].Primary.ID
+		return nil
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: group("stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"), Check: keep},
+			{
+				// A VCS destination refuses manual groups.
+				Config:      group("stackweaver_ansible_inventory.vcs.id", ""),
+				ExpectError: regexp.MustCompile(`VCS\s+inventories\s+take\s+their\s+hosts\s+and\s+groups`),
+			},
+			{
+				PreConfig: gone("after the move into a VCS inventory"),
+				Config:    group("stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
+				Check:     keep,
+			},
+			{
+				// A parent of the original inventory does not belong to the destination.
+				Config:      group("stackweaver_ansible_inventory.b.id", "stackweaver_ansible_group.parent.id"),
+				ExpectError: regexp.MustCompile(`parent\s+group\s+not\s+found`),
+			},
+			{
+				PreConfig: gone("after the move keeping the original parent"),
+				Config:    base,
+			},
+		},
+	})
+}
