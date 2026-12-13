@@ -121,7 +121,8 @@ Terraform could not compare it and would replace the schedule, losing its status
 disabled) and run history, even when it resolves to the same target. Take the id from a value known at
 plan (apply its source first, for example with `-target`). A new schedule may take its target from a
 resource created in the same run, and so may a schedule whose target was deleted, which has to be
-replaced anyway.
+replaced anyway: the plan shows that replacement from the start, for example when the deleted target is
+recreated in the same run.
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
 matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
@@ -216,3 +217,10 @@ terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e
 Match the existing target and date window in configuration and review the plan.
 Current schedule responses expose job template, inventory source, playbook and
 inventory targets. A workflow target omitted by the API cannot be recovered on import.
+
+A schedule an older Stackweaver stored with other `config` keys than these four (for example from an
+import) keeps them on the server, and Stackweaver refuses to launch it until they are removed. Terraform
+cannot show those keys, so each refresh and import warns, naming them. An apply that changes
+`extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the provider refuses it
+before any write rather than drop the keys; other edits apply. Remove the keys in Stackweaver, keeping
+any launch values you need in your configuration, then apply again.
