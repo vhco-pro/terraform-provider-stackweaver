@@ -134,7 +134,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				Computed:    true,
 			},
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Changing it moves the group in place; removing it from an existing group, or setting it to \"\", fails at plan, because Stackweaver cannot detach a group from its parent in place; an in-place update so refused keeps the group under its parent. When the same change also sets a new inventory_id, which replaces the group, and parent_id resolves to \"\" only at apply, Terraform destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan or use create_before_destroy.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place. On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id replaces the group, so leaving parent_id out then creates a top-level group in the new inventory. \"\" names no group and fails on every create and update. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
 				Validators:  []validator.String{groupParentNotEmpty{}},
 				Optional:    true,
 			},
