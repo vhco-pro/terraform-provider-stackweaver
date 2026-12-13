@@ -1261,3 +1261,113 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_nameAndTimingEdits proves R-22 F-02 and F-03. A configured empty
+// name fails at plan. A name another writer emptied through the API plans an in-place update back to
+// the configured name. An invalid cron expression in an in-place edit is refused by Stackweaver's
+// update, and the schedule keeps its id and its stored cron expression.
+func TestAccStackweaverAnsibleSchedule_nameAndTimingEdits(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-edit"), testAccName("sched-edit")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	schedule := func(name, cron string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = %[4]q
+}
+`, org, inv, name, cron)
+	}
+	var id string
+	read := func(key string) (any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading the schedule: %v", err)
+		}
+		return testAccAttribute(doc, key), status
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: schedule(name, "0 4 * * *"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config:      schedule("", "0 4 * * *"),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`string\s+length\s+must\s+be\s+between\s+1\s+and\s+255`),
+			},
+			{
+				// Another writer empties the name through the API; the configured name is restored
+				// in place.
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/schedules/"+id, map[string]any{
+						"data": map[string]any{"type": "schedules", "attributes": map[string]any{"name": ""}},
+					}, token)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("emptying the name through the API: status %d, %v", status, err)
+					}
+					if got, _ := read("name"); got != "" {
+						t.Fatalf("the API reads name %v after the PATCH, want empty", got)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(s *terraform.State) error {
+					if got, _ := read("name"); got != name {
+						return fmt.Errorf("the API reads name %v, want %s", got, name)
+					}
+					return nil
+				},
+			},
+			{
+				// An invalid cron expression in place: Stackweaver's update refuses it.
+				Config:      schedule(name, "61 * * * *"),
+				ExpectError: regexp.MustCompile(`invalid\s+cron\s+expression`),
+			},
+			{
+				PreConfig: func() {
+					cron, status := read("cron-expression")
+					if status != http.StatusOK || cron != "0 4 * * *" {
+						t.Fatalf("after the refused edit the schedule answers %d with cron %v; want 200 and 0 4 * * *", status, cron)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

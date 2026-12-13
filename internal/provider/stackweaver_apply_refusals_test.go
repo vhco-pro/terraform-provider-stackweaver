@@ -439,3 +439,28 @@ func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleNameNotEmpty pins R-22 F-02: a known empty name fails at plan, so neither a create nor
+// an in-place update can store one, and no later replacement meets the API's create-time refusal.
+func TestScheduleNameNotEmpty(t *testing.T) {
+	nameAttr, ok := scheduleSchema(1).Attributes["name"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("name is missing")
+	}
+	refused := func(v string) bool {
+		for _, val := range nameAttr.Validators {
+			resp := &validator.StringResponse{}
+			val.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("name"), ConfigValue: types.StringValue(v)}, resp)
+			if resp.Diagnostics.HasError() {
+				return true
+			}
+		}
+		return false
+	}
+	if !refused("") {
+		t.Error(`name "" accepted, want a plan-time refusal`)
+	}
+	if refused("nightly") {
+		t.Error("name nightly refused")
+	}
+}
