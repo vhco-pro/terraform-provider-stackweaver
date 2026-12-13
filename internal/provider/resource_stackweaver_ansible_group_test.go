@@ -513,3 +513,163 @@ resource "stackweaver_ansible_group" "g" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleGroup_replacementCreateBeforeDestroy proves R-20 F-04: with
+// create_before_destroy, a replacement refused at apply leaves the old group in Stackweaver, deposed,
+// with its host membership and its child's parent link; the next plan deletes the deposed group, and
+// once that applies the membership and the link are gone.
+func TestAccStackweaverAnsibleGroup_replacementCreateBeforeDestroy(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_group.g"
+	token := os.Getenv("TFE_TOKEN")
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization = %[1]q
+  name         = %[3]q
+}
+
+resource "stackweaver_ansible_group" "parent" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "parent"
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web1"
+}
+`, org, testAccName("grp-cbd-a"), testAccName("grp-cbd-b"))
+	var oldID, hostID, childID string
+	rel := func(kind, id, name string) (any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/"+kind+"/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading %s %s: %v", kind, id, err)
+		}
+		data, _ := doc["data"].(map[string]any)
+		rels, _ := data["relationships"].(map[string]any)
+		r, _ := rels[name].(map[string]any)
+		if r == nil {
+			return nil, status
+		}
+		return r["data"], status
+	}
+	hostGroups := func() []any {
+		g, status := rel("hosts", hostID, "groups")
+		if status != http.StatusOK {
+			t.Fatalf("the host answers %d; want 200", status)
+		}
+		out, _ := g.([]any)
+		return out
+	}
+	childParent := func() any {
+		p, status := rel("groups", childID, "parent")
+		if status != http.StatusOK {
+			t.Fatalf("the child group answers %d; want 200", status)
+		}
+		return p
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: base + `
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web"
+  parent_id    = stackweaver_ansible_group.parent.id
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`,
+				Check: func(s *terraform.State) error {
+					res := s.RootModule().Resources
+					oldID, hostID = res[addr].Primary.ID, res["stackweaver_ansible_host.h"].Primary.ID
+					invA := res["stackweaver_ansible_inventory.a"].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+oldID, nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("adding the host to the group: status %d, %w", status, err)
+					}
+					doc, status, err := testAccAPIRaw(http.MethodPost, "/ansible/inventories/"+invA+"/groups", map[string]any{"data": map[string]any{
+						"type": "ansible-groups", "attributes": map[string]any{"name": "child"},
+						"relationships": map[string]any{"parent": map[string]any{"data": map[string]any{"type": "ansible-groups", "id": oldID}}},
+					}}, token)
+					if err != nil || status >= 300 {
+						return fmt.Errorf("creating the child group: status %d, %w", status, err)
+					}
+					data, _ := doc["data"].(map[string]any)
+					childID, _ = data["id"].(string)
+					return nil
+				},
+			},
+			{
+				Config: base + `
+resource "terraform_data" "parent" {
+  input = ""
+}
+
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "web"
+  parent_id    = terraform_data.parent.output
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`,
+				ExpectError: regexp.MustCompile(`parent_id\s+must\s+name\s+a\s+group`),
+			},
+			{
+				// After the refused apply the old group is still there, deposed, with its membership
+				// and its child's link; the next plan deletes it, and its apply removes both.
+				PreConfig: func() {
+					if len(hostGroups()) != 1 {
+						t.Fatalf("after the refused apply the host's groups = %v; want the old group", hostGroups())
+					}
+					if p, _ := childParent().(map[string]any); p == nil || p["id"] != oldID {
+						t.Fatalf("after the refused apply the child's parent = %v; want the old group", childParent())
+					}
+				},
+				Config: base + `
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.b.id
+  name         = "web"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccExpectDeposedDelete{addr}},
+				},
+				Check: func(*terraform.State) error {
+					if _, status, _ := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, token); status != http.StatusNotFound {
+						return fmt.Errorf("the deposed group answers %d after the cleanup; want 404", status)
+					}
+					if g := hostGroups(); len(g) != 0 {
+						return fmt.Errorf("after the cleanup the host's groups = %v; want none", g)
+					}
+					if p := childParent(); p != nil {
+						return fmt.Errorf("after the cleanup the child's parent = %v; want none", p)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
