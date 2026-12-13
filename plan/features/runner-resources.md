@@ -818,6 +818,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-19 | spec | `bd16a28` | gpt-6.2-sol | procedural | scoped re-review of the R-18 revision: 2 blocking, 2 should-fix; revising |
 | 2026-12-13 | R-20 | spec | `3a2deb3` | gpt-6.2-sol | procedural | scoped re-review of the R-19 revision: 3 blocking, 1 should-fix; identity readiness guidance narrowed to Stackweaver's guide |
 | 2026-12-13 | R-21 | spec | `2d892db` | gpt-6.2-sol | procedural | scoped re-review of the R-20 revision: 2 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-22 | spec | `d8bd9ae` | gpt-6.2-sol | procedural | scoped re-review of the R-21 revision: 0 blocking, 3 should-fix, 1 nit; acceptance requested |
 
 ### R-1
 
@@ -1820,3 +1821,33 @@ SEVERITY: should-fix
 WHERE: Design D2, create read-back. Test Plan AC-04. `spec/resources/tfe_agent_pool.md:85-95`. `website/docs/r/agent_pool.html.markdown:81-89`.
 EVIDENCE: A stock agent pool can be created with none of the five native settings configured. The native helper skips the PATCH when the settings map is empty (`internal/provider/native_seam.go:43-46`). If read-back fails, `agentPoolCreateDiagnostics` treats the skipped PATCH as success and says it “applied” an empty settings list and saved configured values (`internal/provider/resource_tfe_agent_pool.go:397-402,410-436`). The specified failure checks use a configured `cpu_limit`, so they miss the inaccurate warning on stock configurations.
 PROPOSAL: Specify the warning for a successful stock create followed by a failed read-back. Add a check that it keeps the pool ID, asks for a refresh and describes only the writes that ran.
+
+### R-22
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, binding and run image replacement. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:89-110`, `website/docs/r/run_image.html.markdown:56-85`, `spec/resources/stackweaver_identity_binding.md:58-66`, `spec/resources/stackweaver_run_image.md:61-70`.
+EVIDENCE: Both procedures verify only the consumers recorded at the start. If another workspace or template selects the old binding or image during cutover, every recorded check can pass and deletion still silently clears the new selection. At Stackweaver `70610744d`, both delete paths clear every selection that matches at deletion time (`core/repository/identity_binding.go:101-119`, `backend/internal/api/v2/handlers/run_images.go:297-323`).
+PROPOSAL: Coordinate selection changes during cutover and check that no consumers still select the old object before deleting it. Make AC-12 check for both steps in the replacement procedures.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-02. Test Plan AC-02 and AC-12. Task T75.
+EVIDENCE: The R-21 revision documents that the slot uses the container driver, but AC-02 still requires a launcher-created Kubernetes Secret to survive destroy. `TestAccStackweaverPullSecret_basic` checks only that the API records are gone (`internal/provider/resource_stackweaver_pull_secret_test.go:119-149`). The cited repository method shows that the API deletes only its row (`core/repository/pull_secret.go:55-58` at Stackweaver `70610744d`). That inspection and the AC-12 documentation check would both pass if the launcher later removed the Secret during reconciliation.
+PROPOSAL: Add a Kubernetes-backed check that observes the launcher-created Secret before destroy and confirms the same Secret remains after the API record is gone and the launcher has reconciled.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary. Design D2, omitted settings. Acceptance Criteria AC-04. Test Plan AC-04. `spec/resources/tfe_agent_pool.md:74-84`, `website/docs/r/agent_pool.html.markdown:61-84`.
+EVIDENCE: D2 promises that omitting a setting preserves its server value. The AC-04 proof for `tfe_agent_pool` creates a fresh pool with no native settings, checks the default `local_readthrough`, and expects an empty plan (`internal/provider/resource_stackweaver_agent_pool_native_test.go:840-858`). That scenario would pass if a later stock update reset existing nondefault limits or retention settings whenever the configuration omitted them.
+PROPOSAL: Add an AC-04 case that omits settings on a pool with nondefault values, updates only a stock field such as the name, and verifies that the API still holds the same native values and the update sent no native PATCH.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: Context, Owner summary. Design D2, request sequencing and create read-back. `website/docs/r/agent_pool.html.markdown:81-92`.
+EVIDENCE: The revised registry page still describes the native request as following every create or stock-field update and introduces the create warning as a settings request failure. The resource spec explicitly skips the native PATCH when there are no settings to send (`spec/resources/tfe_agent_pool.md:74-79`). The stock-create check also expects a warning when only read-back fails (`internal/provider/resource_stackweaver_agent_pool_native_test.go:1098-1126`).
+PROPOSAL: State that the native PATCH runs only when it has settings to send. Include the read-back warning for a create with no native settings configured.
