@@ -335,17 +335,14 @@ func scheduleTargetChangeReplaces(state, plan types.String) bool {
 // that may resolve to "", never does, and the exactly-one and inventory_sync rules judge it once
 // known. An unknown type keeps the per-target rule (R-21 F-03).
 func scheduleTargetReplaces(typ types.String, argument string, state, plan types.String) bool {
-	if !typ.IsNull() && !typ.IsUnknown() {
-		if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok {
-			if rule.argument != argument {
-				return false
-			}
-			// An existing schedule's own target unknown at plan is refused by ModifyPlan, so it never
-			// replaces the schedule (R-27 F-01).
-			if plan.IsUnknown() {
-				return false
-			}
-		}
+	if typ.IsNull() || typ.IsUnknown() {
+		return scheduleTargetChangeReplaces(state, plan)
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	// Another target never replaces, and an existing schedule's own target unknown at plan is
+	// refused by ModifyPlan instead, so neither replaces the schedule (R-21 F-03, R-27 F-01).
+	if ok && (rule.argument != argument || plan.IsUnknown()) {
+		return false
 	}
 	return scheduleTargetChangeReplaces(state, plan)
 }
