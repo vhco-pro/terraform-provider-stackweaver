@@ -38,6 +38,7 @@ var (
 	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleSchedule{}
 	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleSchedule{}
 	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverAnsibleSchedule{}
 )
 
 // NewAnsibleScheduleResource is the factory registered in frameworkResources.
@@ -335,11 +336,55 @@ func scheduleTargetChangeReplaces(state, plan types.String) bool {
 // known. An unknown type keeps the per-target rule (R-21 F-03).
 func scheduleTargetReplaces(typ types.String, argument string, state, plan types.String) bool {
 	if !typ.IsNull() && !typ.IsUnknown() {
-		if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok && rule.argument != argument {
-			return false
+		if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok {
+			if rule.argument != argument {
+				return false
+			}
+			// An existing schedule's own target unknown at plan is refused by ModifyPlan, so it never
+			// replaces the schedule (R-27 F-01).
+			if plan.IsUnknown() {
+				return false
+			}
 		}
 	}
 	return scheduleTargetChangeReplaces(state, plan)
+}
+
+// scheduleUnknownTargetError refuses an existing schedule whose known type's own target is unknown at
+// plan. Terraform cannot compare it with state, so it would replace the schedule, which loses its
+// status and run history, even when the value resolves to the same target; a first create, which has
+// no state, may use an unknown target (R-27 F-01).
+func scheduleUnknownTargetError(typ types.String, t scheduleTargets) string {
+	if typ.IsNull() || typ.IsUnknown() {
+		return ""
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok || !t.field(rule.argument).IsUnknown() {
+		return ""
+	}
+	return rule.argument + " must be known at plan for an existing schedule: an unknown value would replace the schedule, " +
+		"losing its status and run history, even if it resolves to the same target. Take the id from a value known at plan " +
+		"(apply its source first, for example with -target); to change the target, give the new id as a known value."
+}
+
+// ModifyPlan refuses an existing schedule whose own target is unknown at plan (scheduleUnknownTargetError).
+func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var typ types.String
+	var targets scheduleTargets
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+	for _, k := range scheduleTargetKeys {
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(k.argument), targets.field(k.argument))...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleUnknownTargetError(typ, targets); msg != "" {
+		rule := scheduleTargetSentences[typ.ValueString()]
+		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
+	}
 }
 
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not

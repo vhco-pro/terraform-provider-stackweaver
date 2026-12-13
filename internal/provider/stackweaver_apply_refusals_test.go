@@ -414,7 +414,8 @@ func TestScheduleTypeOneOf(t *testing.T) {
 
 // TestScheduleOnlyMatchingTargetReplaces pins R-21 F-03: for a known type, only its own target drives a
 // replacement; a non-matching target unknown at plan (which may resolve to "") never does, and is
-// judged at apply. An unknown type keeps the per-target rule.
+// judged at apply; its own target unknown at plan does not replace either, because ModifyPlan refuses
+// it (R-27 F-01). An unknown type keeps the per-target rule.
 func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
 	s := types.StringValue
 	null, unknown := types.StringNull(), types.StringUnknown()
@@ -425,7 +426,8 @@ func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
 		want                bool
 	}{
 		{"own target changes", "inventory_source", "inventory_source_id", false, s("a"), s("b"), true},
-		{"own target unknown", "inventory_source", "inventory_source_id", false, s("a"), unknown, true},
+		// An existing schedule's own target unknown at plan is refused at plan instead (R-27 F-01).
+		{"own target unknown", "inventory_source", "inventory_source_id", false, s("a"), unknown, false},
 		{"foreign target late", "inventory_source", "job_template_id", false, null, unknown, false},
 		{"foreign target set", "inventory_sync", "job_template_id", false, null, s("jt-1"), false},
 		{"unknown type, target late", "", "job_template_id", true, null, unknown, true},
@@ -675,4 +677,23 @@ func TestScheduleTypeRefusedAtApply(t *testing.T) {
 	plan, _ := objectWith(t, r, map[string]attr.Value{"name": s("n"), "type": s("inventory-sync"),
 		"inventory_id": s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), "cron_expression": s("0 4 * * *")})
 	assertRefusedBeforeWrite(t, "create with a late type typo", r, api, plan, nil, "value must be one of")
+}
+
+// TestScheduleUnknownTargetRefused pins R-27 F-01: an existing schedule whose own target is unknown at
+// plan is refused at plan, so it is never replaced on a value Terraform cannot compare; a known target,
+// a foreign unknown target and an unknown type pass.
+func TestScheduleUnknownTargetRefused(t *testing.T) {
+	s := types.StringValue
+	null, unknown := types.StringNull(), types.StringUnknown()
+	own := scheduleTargets{JobTemplateID: null, InventorySourceID: unknown, PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if msg := scheduleUnknownTargetError(s("inventory_source"), own); !strings.Contains(msg, "known at plan") {
+		t.Errorf("own target unknown: %q, want the refusal", msg)
+	}
+	foreign := scheduleTargets{JobTemplateID: unknown, InventorySourceID: s("5c1e0a3e-7d42-4b8f-9a10-000000000001"), PlaybookID: null, WorkflowID: null, InventoryID: null}
+	if msg := scheduleUnknownTargetError(s("inventory_source"), foreign); msg != "" {
+		t.Errorf("foreign target unknown: %q, want no refusal", msg)
+	}
+	if msg := scheduleUnknownTargetError(unknown, own); msg != "" {
+		t.Errorf("unknown type: %q, want no refusal", msg)
+	}
 }
