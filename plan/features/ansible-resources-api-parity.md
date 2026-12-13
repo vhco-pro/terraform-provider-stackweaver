@@ -1061,6 +1061,7 @@ orchestrating session). Each has its own issue, marked as next up.
 - D-09: Job template and inventory updates resend every Optional and Computed attribute from the plan (description, limit, tags, verbosity, forks and others), as provider 0.4.1 did, so a value another writer sets between plan and apply is overwritten by an unrelated edit; pre-existing behaviour outside the attributes this feature adds; tracked in [vhco-pro/terraform-provider-stackweaver#63](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/63). From: R-19 F-01, deferred at acceptance. Verdict: pending.
 - D-10: An existing `stackweaver_ansible_host` whose `inventory_id` is unknown at plan, or changes only in spelling, is replaced (losing its group memberships) even when the id resolves to the same inventory; pre-existing behaviour outside the attributes this feature adds, the same rule R-25 to R-27 applied to groups and schedules; tracked in [vhco-pro/terraform-provider-stackweaver#69](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/69). From: R-27 F-01, deferred at acceptance. Verdict: pending.
 - D-11: An existing schedule whose `type` is unknown at plan is replaced (Stackweaver creates the replacement enabled) even when it resolves to its current type; a late-value edge case on the existing schedule resource; tracked in [vhco-pro/terraform-provider-stackweaver#70](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/70). From: R-28 F-03, deferred at acceptance. Verdict: pending.
+- D-12: The host and group docs describe `source_id` as the dynamic source that owns the object, but the pinned API omits source ownership from both responses and the provider always reads it as null, imported source-owned objects included; pre-existing documentation. From: R-29 F-04, deferred at acceptance. Verdict: pending.
 
 The owner bounded this feature's spec reviews on 2026-12-13, in their words: "bound G1 as suggested"
 (relayed by the orchestrating session). After the R-27 fixes, one more scoped spec review runs. Its
@@ -1101,6 +1102,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-13 | R-26 | spec | `507367a` | gpt-6.2-sol | procedural | scoped re-review of the R-25 revision: 3 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-27 | spec | `5a78af9` | gpt-6.2-sol | procedural | scoped re-review of the R-26 revision: 3 blocking; revising |
 | 2026-12-13 | R-28 | spec | `0febc3f` | gpt-6.2-sol | procedural | bounded final scoped review: 3 blocking; F-01 and F-02 are regressions this feature introduces and are fixed, F-03 is a late-value edge case on the existing schedule resource, deferred under the owner's bound |
+| 2026-12-13 | R-29 | spec | `59b8de3` | gpt-6.2-sol | procedural | confirming review after the bounded round: 4 blocking, 2 should-fix; F-01 to F-03, F-05, F-06 fixed as regressions or data-loss paths of this feature, F-04 deferred under the bound |
 
 ### R-1
 
@@ -2277,3 +2279,47 @@ SEVERITY: blocking
 WHERE: Owner summary, Design D5 and D7, AC-05 and AC-07 and their Test Plan rows, schedule spec `type` row, schedule registry page Replacing a schedule
 EVIDENCE: The same-target protection added after R-27 only applies when `type` is known. The `type` attribute uses unconditional `RequiresReplace`, and `scheduleUnknownTargetError` returns without a diagnostic when the type is unknown (`internal/provider/resource_stackweaver_ansible_schedule.go:354-363,517,549-555`). Changing only where the type is derived can replace a disabled schedule even when the expression resolves to its original type and the target UUID stays the same. Stackweaver creates the replacement enabled (`70610744d:core/services/ansible/scheduler.go:1004-1014`). The existing disabled-schedule test holds `type` constant (`internal/provider/resource_stackweaver_ansible_schedule_test.go:1458-1462,1481-1497`).
 PROPOSAL: Require the schedule type to be known at plan for an existing schedule, while allowing it to resolve during a first create. Test a disabled schedule whose type resolves to its current value and verify that the original ID and disabled status are preserved.
+
+### R-29
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, Design D5 and D7, AC-07 and its Test Plan row, T138, schedule spec `type` row, schedule registry page Replacing a schedule
+EVIDENCE: R-28's `9bb23c5` makes a cleared target plus an unknown new target plan replacement for every schedule type (`internal/provider/resource_stackweaver_ansible_schedule.go:362-375`). With unchanged configuration after an out-of-band inventory deletion, Terraform can now delete the old `inventory_sync` schedule before Stackweaver refuses its replacement. The recreated inventory has never synced, and Stackweaver requires a successful sync before schedule creation (`70610744d:core/services/ansible/scheduler.go:887-902,986-995`). D7 acknowledges that prerequisite, but the registry page says a deleted target can be recreated in the same run without naming this exception. The proof recreates an inventory source, while the inventory-sync proof switches to an already eligible inventory (`internal/provider/resource_stackweaver_ansible_schedule_test.go:441-474,1503-1578`).
+PROPOSAL: Fail the plan when an existing `inventory_sync` schedule has a cleared target and its new `inventory_id` is unknown. Tell operators to recreate and sync the inventory first, and add an AC-07 test that verifies the failed plan preserves the schedule and that the replacement succeeds after the first sync.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D5, AC-05 and AC-06 and their Test Plan rows, T139, README schedule upgrade guidance, schedule spec Wire contract, schedule registry page Import
+EVIDENCE: R-28's legacy-config check detects unknown keys only. An older API could store `{"limit":42,"tags":"nightly"}` (`be102f244:core/services/ansible/scheduler.go:638-654,701-703`). The current API refuses to launch a job-template schedule with that config (`70610744d:core/services/ansible/schedule_config.go:64-67`, `core/services/ansible/scheduler.go:396-405`). Refresh emits no warning for either key, and the decode error makes it fall back to all prior launch values. A later launch edit passes the same key-only guard and can replace the whole config, dropping the hidden value. The new tests use a valid `limit` and unknown keys, so they miss this path (`internal/provider/resource_stackweaver_ansible_schedule.go:181-205,875-880,916-928,1020-1027`).
+PROPOSAL: Detect wrong types for recognized keys on refresh and import, retain independently valid values, and refuse a whole-config rewrite until the operator explicitly resolves the invalid fields. Add a fixture with one valid and one mistyped launch field.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, AC-07 Test Plan row, schedule spec Wire contract, schedule registry page Import
+EVIDENCE: The registry page tells users to import a schedule by ID and match its existing target in configuration. For a live workflow schedule, import seeds only the schedule ID and the API omits the workflow target (`70610744d:backend/internal/api/v2/handlers/ansible/schedules.go:357-375`). Refresh leaves `workflow_id` null, so configuring the schedule's actual workflow UUID plans a replacement. Applying it can discard the existing schedule's run history and replace a disabled schedule with an enabled one (`internal/provider/resource_stackweaver_ansible_schedule.go:350-375,984-985,1012-1016,1039-1048`; `70610744d:core/services/ansible/scheduler.go:1004-1014`). The named `TestAnsibleScheduleImportTarget` case starts with a workflow UUID already in state, which a fresh import lacks.
+PROPOSAL: Until the API returns the workflow target, refuse ID-only workflow schedule import with a diagnostic that explains the replacement risk. Test a fresh import of a disabled workflow schedule and verify that the original schedule remains intact.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: AC-10 Test Plan row, host and group specs `source_id` schema and acceptance rows, host and group registry pages Attributes Reference
+EVIDENCE: The resource docs describe `source_id` as the dynamic-source owner and say null denotes manual management. The API omits source ownership from both response envelopes (`70610744d:backend/internal/api/v2/handlers/ansible/hosts.go:390-407` and `groups.go:283-303`), and the Terraform mappers set `SourceID` to null unconditionally (`internal/provider/resource_stackweaver_ansible_host.go:57-74` and `resource_stackweaver_ansible_group.go:55-70`). An imported source-owned host or group therefore also reads null. The AC-10 envelope check can pass alongside the misleading schema text.
+PROPOSAL: Document that the pinned API leaves `source_id` null for all hosts and groups, including imported source-owned objects, and that Terraform cannot use it to identify ownership.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: AC-07 Test Plan row
+EVIDENCE: AC-07 requires a malformed `inventory_id` to fail at plan with `Invalid inventory-id` and preserve the existing schedule. `TestScheduleTargetSyntax` calls the syntax helper directly and checks the create-time refusal. The live malformed-target case uses `inventory_source_id`. Both can pass if the inventory-sync plan path stops invoking the syntax check for `inventory_id` (`internal/provider/stackweaver_apply_refusals_test.go:355-383`; `internal/provider/resource_stackweaver_ansible_schedule_test.go:865`).
+PROPOSAL: Add a plan-only edit to an existing `inventory_sync` schedule with a malformed `inventory_id`. Require `Invalid inventory-id` and verify the original schedule still answers under the same ID.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, AC-01 Test Plan row
+EVIDENCE: AC-01 requires equivalent UUID spellings to apply and converge for both job templates and inventory sources. The job-template test applies uppercase IDs, but the inventory-source test uses only canonical IDs. `TestKeepIDSpelling` can still pass if inventory-source state mapping stops calling the helper (`internal/provider/resource_stackweaver_ansible_job_template_test.go:158-164`; `resource_stackweaver_ansible_inventory_source_test.go:95-122`; `resource_stackweaver_ansible_inventory_source.go:107-109`).
+PROPOSAL: Apply uppercase run-image and binding UUIDs in the inventory-source acceptance test, assert both spellings in state, and require an empty plan after refresh.
