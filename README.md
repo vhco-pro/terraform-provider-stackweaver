@@ -114,10 +114,11 @@ schedule takes launch values, leave them out of the configuration, and the first
 place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. A 0.6.x or earlier provider cannot read the upgraded state, so keep
 the newer provider once you have applied with it.
 
-A schedule that an older Stackweaver stored with other `config` keys than the four launch values, for
-example one you import, keeps them on the server, and Stackweaver refuses to launch it until they are
-removed. Each refresh and import warns, naming the keys, and an apply that changes a launch value is
-refused before any write rather than drop them. Remove the keys in Stackweaver, then apply again.
+A schedule that an older Stackweaver stored with other `config` keys than the four launch values, or
+with one of them of the wrong type, for example one you import, keeps them on the server, and
+Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, naming the keys
+and fields, and an apply that changes a launch value is refused before any write rather than drop or
+overwrite them. Remove or correct them in Stackweaver, then apply again.
 
 ## Documentation
 

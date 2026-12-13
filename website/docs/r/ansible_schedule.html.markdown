@@ -122,7 +122,10 @@ disabled) and run history, even when it resolves to the same target. Take the id
 plan (apply its source first, for example with `-target`). A new schedule may take its target from a
 resource created in the same run, and so may a schedule whose target was deleted, which has to be
 replaced anyway: the plan shows that replacement from the start, for example when the deleted target is
-recreated in the same run.
+recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
+inventory that has synced at least once, and an inventory created in the same run has not, so a plan
+that would replace the schedule onto it fails. Create the inventory first (for example
+`terraform apply -target` on it), wait for its first sync, then apply again.
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
 matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
@@ -216,11 +219,16 @@ terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e
 
 Match the existing target and date window in configuration and review the plan.
 Current schedule responses expose job template, inventory source, playbook and
-inventory targets. A workflow target omitted by the API cannot be recovered on import.
+inventory targets, but not a workflow target, so importing a `workflow` schedule fails: after the
+import Terraform would see no `workflow_id` and plan to replace the schedule, losing its status and run
+history. Manage workflow schedules outside Terraform until Stackweaver returns the workflow
+([michielvha/stackweaver#1327](https://github.com/michielvha/stackweaver/issues/1327)).
 
-A schedule an older Stackweaver stored with other `config` keys than these four (for example from an
-import) keeps them on the server, and Stackweaver refuses to launch it until they are removed. Terraform
-cannot show those keys, so each refresh and import warns, naming them. An apply that changes
-`extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the provider refuses it
-before any write rather than drop the keys; other edits apply. Remove the keys in Stackweaver, keeping
-any launch values you need in your configuration, then apply again.
+A schedule an older Stackweaver stored with other `config` keys than these four, or with one of them
+of the wrong type (such as a number for `limit`), keeps them on the server, and Stackweaver refuses to
+launch it until they are fixed. Terraform cannot show such values: each refresh and import reads the
+valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
+that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
+provider refuses it before any write rather than drop or overwrite them; other edits apply. Remove or
+correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
+again.
