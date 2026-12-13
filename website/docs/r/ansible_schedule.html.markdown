@@ -90,6 +90,12 @@ The following arguments are supported:
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
+* `enabled` - (Optional) Whether the schedule runs. Stackweaver creates every schedule enabled; set
+  `false` to create it disabled or to pause it, and `true` to resume it. Left out, Terraform does not
+  manage it and reads the schedule's status. A schedule created with `enabled = false` is enabled for
+  the moment between its create and the disable that follows; if that disable fails, the apply warns,
+  and the next plan disables it. Enabling an `inventory_sync` schedule whose inventory is no longer
+  eligible fails with Stackweaver's reason.
 
 Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
 must be set, and it must match `type`. An `inventory_sync` schedule takes only `inventory_id`: naming
@@ -105,8 +111,7 @@ the job uses the template's value again.
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The schedule ID.
-* `status` - Whether the schedule is enabled or disabled. Managed server-side (via the enable/disable
-  actions); read-only here.
+* `status` - `enabled` or `disabled`, as Stackweaver reports it. Set `enabled` to change it.
 * `next_run_at` - Next calculated run time.
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.

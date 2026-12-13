@@ -51,7 +51,8 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
-| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, read only; Stackweaver creates a schedule enabled, and enabling or disabling it is not managed by this resource yet (feature document `plan/features/ansible-resources-api-parity.md`, Q1) |
+| `enabled` | bool | Optional+Computed | no | - (the API's: a new schedule is enabled) | no | not a wire attribute: reconciled through `POST /ansible/schedules/:id/actions/enable` and `/actions/disable`, each answered with the schedule. Create with `false` calls disable right after the create (a failed disable is a warning, the schedule is kept, state keeps `false` and `status` reads `enabled`, so the next refresh and plan disable it); update calls the action when the planned value differs from state, after the PATCH, and a refusal keeps the API's sentence; read takes it from `status`. Left out, `UseStateForUnknown` keeps the read value and nothing is sent |
+| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; set `enabled` to change it |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last run requested no work; empty when absent |
@@ -87,7 +88,7 @@ upgrade with an error naming the schedule, rather than dropping a value.
   `POST /ansible/schedules/:schedule_id/actions/enable`,
   `POST /ansible/schedules/:schedule_id/actions/disable`,
   `POST /ansible/schedules/:schedule_id/actions/run-now` (fires the target immediately, out of band).
-  `enable`/`disable` flip `status`, which the resource reads but does not set; `run-now`
+  `enable`/`disable` flip `status`, and the resource calls them for a change of `enabled`; `run-now`
   is a fire-once trigger with no Terraform analogue - document as an optional action, never a lifecycle
   step.
 - **Envelope:** JSON:API with hyphenated attribute keys. Native client owns marshalling.
@@ -105,6 +106,9 @@ upgrade with an error naming the schedule, rather than dropping a value.
 5. Exactly one target id may be set and it must correspond to `type`; a mismatch (e.g. `type =
    inventory_source` with `job_template_id`) is rejected by the API and surfaced as a plan/apply error.
 6. `destroy` removes it; a subsequent `GET /ansible/schedules/:schedule_id` returns 404.
+7. A schedule created with `enabled = false` reads `status = "disabled"` from the API; setting
+   `enabled = true` and then `false` again changes the API's status in place, each with an empty plan
+   afterwards.
 
 ## Runtime criterion
 
@@ -126,6 +130,5 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 ## Divergences from upstream / TFE
 
 Native resource - no TFE equivalent. `run-now` is a Stackweaver action with no Terraform analogue
-(surfaced as an optional action, not a lifecycle requirement). `status` is read only: the
-enable/disable actions change it outside this resource, and whether the resource manages it is an
-open owner question (Q1 of the feature document).
+(surfaced as an optional action, not a lifecycle requirement). `enabled` is the declarative form of
+the enable/disable actions; `status` reports the result.
