@@ -248,6 +248,15 @@ func resourceTFEAgentPoolUpdate(d *schema.ResourceData, meta interface{}) error 
 	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
 	// returned after the pool is read back so state holds what the server has.
 	if err := agentPoolNativeUpdate(ctx, d, config); err != nil {
+		// The native settings go back to their prior values before the read-back, which then
+		// overlays what Stackweaver confirms; when it fails, a refused value is never saved as
+		// the last known one (R-18 F-03).
+		for _, setting := range agentPoolNativeSettings {
+			old, _ := d.GetChange(setting.key)
+			if setErr := d.Set(setting.key, old); setErr != nil {
+				return fmt.Errorf("%w; restoring %s: %w", err, setting.key, setErr)
+			}
+		}
 		if readErr := resourceTFEAgentPoolRead(d, meta); readErr != nil {
 			return fmt.Errorf("%w; reading the agent pool back: %w", err, readErr)
 		}

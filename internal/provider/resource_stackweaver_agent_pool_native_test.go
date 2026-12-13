@@ -1027,3 +1027,30 @@ func TestAgentPoolCreateReadBack404KeepsID(t *testing.T) {
 		t.Errorf("an ordinary refresh that met a 404 kept the pool: %+v", refreshed)
 	}
 }
+
+// TestAgentPoolUpdateRefusedThenReadFailsKeepsPrior pins R-18 F-03: when an update's native PATCH is
+// refused and the read-back fails, the saved native settings are their prior values, and a refresh
+// that cannot read them either keeps those, so a refused value never becomes the last known one.
+func TestAgentPoolUpdateRefusedThenReadFailsKeepsPrior(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative(),
+		refuseNative: `cpu-limit "1m" is below the minimum of 10m`, failNativeRead: true}
+	api.native["cpu-limit"] = "500m"
+	meta := startAgentPoolAPI(t, api)
+	prior := agentPoolPrior(map[string]string{
+		"cpu_limit": "500m", "memory_limit": "", "keep_failed_jobs_for": "0", "limits_required": "false", "local_readthrough": "true",
+	})
+	state, diags := agentPoolApply(t, meta, prior, map[string]any{"name": "pool-a", "organization": "acme", "organization_scoped": true, "cpu_limit": "1m"})
+	if !diags.HasError() {
+		t.Fatal("a refused update returned no error")
+	}
+	if state == nil || state.Attributes["cpu_limit"] != "500m" {
+		t.Fatalf("saved cpu_limit = %q, want the prior 500m, never the refused 1m", state.Attributes["cpu_limit"])
+	}
+	refreshed, diags := resourceTFEAgentPool().RefreshWithoutUpgrade(context.Background(), state, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed == nil || refreshed.Attributes["cpu_limit"] != "500m" {
+		t.Fatalf("refreshed cpu_limit = %q, want the prior 500m", refreshed.Attributes["cpu_limit"])
+	}
+}
