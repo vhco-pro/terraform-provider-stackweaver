@@ -741,3 +741,94 @@ func TestAccStackweaverIdentityBinding_crossPoolInheritedBlocks(t *testing.T) {
 		},
 	})
 }
+
+// TestAccStackweaverIdentityBinding_inheritedAgentMove proves R-15 F-01 on two pools: a workspace
+// that runs on pool A through its project's default execution settings has a stored execution mode
+// of remote, so a pool and binding change alone is refused; the documented move sets
+// execution_mode = "agent" in the same apply and moves the workspace to pool B and its binding.
+func TestAccStackweaverIdentityBinding_inheritedAgentMove(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	oldName, newName := testAccName("inh-old"), testAccName("inh-new")
+	projName, wsName := testAccName("inh"), testAccName("inh-ws")
+	config := func(workspace string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_identity_binding" "old" {
+  agent_pool_id   = %[2]q
+  name            = %[4]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-inh"
+  reference       = true
+}
+
+resource "stackweaver_identity_binding" "new" {
+  agent_pool_id   = %[3]q
+  name            = %[5]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-inh"
+  reference       = true
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[6]q
+}
+
+resource "stackweaver_project_settings" "p" {
+  project_id             = stackweaver_project.p.id
+  default_execution_mode = "agent"
+  default_agent_pool_id  = %[2]q
+}
+
+resource "stackweaver_workspace" "w" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[7]q
+%[8]s
+  depends_on   = [stackweaver_project_settings.p]
+}
+
+data "stackweaver_effective_settings" "w" {
+  object = "workspace"
+  id     = stackweaver_workspace.w.id
+}
+`, org, poolA, poolB, oldName, newName, projName, wsName, workspace)
+	}
+	const eff = "data.stackweaver_effective_settings.w"
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				// Agent execution on pool A comes from the project; the workspace's own mode is remote.
+				Config: config(`  identity_binding_id = stackweaver_identity_binding.old.id`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "execution_mode", "remote"),
+					tfresource.TestCheckResourceAttr(eff, "settings.agent_pool_id.value", poolA),
+					tfresource.TestCheckResourceAttr(eff, "settings.agent_pool_id.level", "project"),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.old", "id"),
+				),
+			},
+			{
+				// Without the mode the pool write is refused for the stored remote mode.
+				Config:      config(fmt.Sprintf("  agent_pool_id       = %q\n  identity_binding_id = stackweaver_identity_binding.new.id", poolB)),
+				ExpectError: regexp.MustCompile(`agent-pool-id\s+needs\s+execution-mode\s+agent`),
+			},
+			{
+				// The documented move: execution_mode, pool and binding in one apply.
+				Config: config(fmt.Sprintf("  execution_mode      = \"agent\"\n  agent_pool_id       = %q\n  identity_binding_id = stackweaver_identity_binding.new.id", poolB)),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "execution_mode", "agent"),
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace"),
+				),
+			},
+		},
+	})
+}

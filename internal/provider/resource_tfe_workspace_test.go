@@ -5006,3 +5006,39 @@ func TestWorkspaceMoveRecoveryKeepsUnconfirmedValues(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkspaceMoveFromStoredRemote pins R-15 F-01: a workspace whose stored mode is remote (it may
+// run on a customer pool through inherited defaults) moves with execution_mode = "agent" set in the
+// same apply: the one native PATCH carries the mode, the pool and the binding before the go-tfe
+// update, whose bytes are kept in testdata/workspace_gotfe_mode_move.golden.
+func TestWorkspaceMoveFromStoredRemote(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{"execution_mode": "remote"}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	_, diags = levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var writes []levelRequest
+	for _, q := range reqs {
+		if q.method != http.MethodGet {
+			writes = append(writes, q)
+		}
+	}
+	const move = `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`
+	if len(writes) == 0 || writes[0].goTFE || writes[0].body != move {
+		t.Fatalf("first write = %+v\nwant the native move PATCH %s", writes, move)
+	}
+	if native := levelWrites(reqs, false); len(native) != 1 {
+		t.Errorf("native writes = %+v, want only the move PATCH", native)
+	}
+	levelCheckGolden(t, "workspace_gotfe_mode_move.golden", levelFormatWrites(levelWrites(reqs, true)))
+}
