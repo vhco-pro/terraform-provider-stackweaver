@@ -756,6 +756,32 @@ func TestAccStackweaverAgentPool_nativeSettings(t *testing.T) {
 				}),
 			},
 			{
+				// Limits required with both limits set ...
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 7200
+  cpu_limit            = "250m"
+  memory_limit         = "512Mi"
+  limits_required      = true
+  local_readthrough    = true
+`),
+				Check: testAccCheckAgentPoolNative(t, name, map[string]any{
+					"keep-failed-jobs-for": 7200, "cpu-limit": "250m", "memory-limit": "512Mi",
+					"limits-required": true, "local-readthrough": true,
+				}),
+			},
+			{
+				// ... refuse clearing the last limit while they stay required (R-12 F-05); the reset
+				// step below clears the limits and limits_required together.
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+  keep_failed_jobs_for = 7200
+  cpu_limit            = ""
+  memory_limit         = ""
+  limits_required      = true
+  local_readthrough    = true
+`),
+				ExpectError: regexp.MustCompile(`limits-required\s+needs\s+a\s+cpu-limit\s+or\s+a\s+memory-limit`),
+			},
+			{
 				ResourceName:      name,
 				ImportState:       true,
 				ImportStateVerify: true,
