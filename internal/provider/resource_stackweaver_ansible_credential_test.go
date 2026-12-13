@@ -129,3 +129,43 @@ func TestCredentialIndexRowDescribesState(t *testing.T) {
 		t.Errorf("the credential row calls the secrets write-only: %s", row)
 	}
 }
+
+// TestCredentialSpecDescribesPassword pins R-19 F-06: the credential spec's overview, secret
+// section and wire contract limit the no-readback statement to credential CRUD responses, say
+// Terraform keeps the sensitive value and that authorized launchers can receive a registry
+// password, and call no secret attribute list write-only (the other secrets' schema rows are D-08).
+func TestCredentialSpecDescribesPassword(t *testing.T) {
+	raw, err := os.ReadFile("../../spec/resources/stackweaver_ansible_credential.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	section := func(from, to string) string {
+		i := strings.Index(src, from)
+		j := strings.Index(src[i+1:], to)
+		if i < 0 || j < 0 {
+			t.Fatalf("the spec has no section from %q to %q", from, to)
+		}
+		return src[i : i+1+j]
+	}
+	overview := section("# stackweaver_ansible_credential", "## Client approach")
+	secrets := section("## Secret", "## Schema")
+	wire := section("## Wire contract", "## Acceptance criteria")
+	for name, text := range map[string]string{"overview": overview, "secret section": secrets, "wire contract": wire} {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "write-only") {
+			t.Errorf("the %s still says write-only", name)
+		}
+		if strings.Contains(lower, "never returned by the api") || strings.Contains(lower, "never echoed on read") {
+			t.Errorf("the %s states an unlimited no-readback", name)
+		}
+	}
+	for _, want := range []string{"credential CRUD responses", "Terraform keeps", "launcher"} {
+		if !strings.Contains(overview, want) {
+			t.Errorf("the overview does not say %q", want)
+		}
+	}
+	if !strings.Contains(wire, "credential CRUD responses") {
+		t.Error("the wire contract does not limit the no-readback statement to credential CRUD responses")
+	}
+}
