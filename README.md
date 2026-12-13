@@ -70,6 +70,14 @@ The platform administration and discovery surfaces work with Stackweaver 5.137.1
 of `stackweaver_ansible_job`. `stackweaver_platform_admin` and `stackweaver_platform_admins` also
 need a user token minted with the platform administrator checkbox.
 
+The Ansible run settings work with Stackweaver 5.143.0 and later, whose API image is 0.17.153:
+`run_image_id` and `identity_binding_id` on `stackweaver_ansible_job_template` and
+`stackweaver_ansible_inventory_source`, `sync_timeout` on `stackweaver_ansible_inventory_source`,
+`identity_binding_id` on `stackweaver_ansible_inventory`, `registry` credentials, the typed launch
+values and tracking attributes of `stackweaver_ansible_schedule` and its `inventory_sync` type, and
+the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
+inventory sync schedules and orders host and group edits against inventory syncs.
+
 ### Upgrading from 0.5.x and earlier: schedule launch values
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
