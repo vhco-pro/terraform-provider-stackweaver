@@ -117,6 +117,20 @@ through the failed apply but destroys it on the next one. To keep the schedule, 
 those values come from first (for example with `-target`), so the values are known when you plan the
 replacement.
 
+The plan checks only what the configuration says: that exactly one target is set, that it matches
+`type`, and the launch argument rules. Whether an `inventory_sync` target can be synced (a VCS inventory
+with a connection and an applied sync) is checked by Stackweaver only when it creates the new schedule.
+A replacement onto an inventory that fails this check therefore passes the plan, and in the default
+order Terraform has already destroyed the old schedule when the create is refused. Before you replace
+an `inventory_sync` schedule, read the new inventory (its type, its VCS connection and its last sync),
+or set `create_before_destroy` so the old schedule stays until the new one exists:
+
+```hcl
+lifecycle {
+  create_before_destroy = true
+}
+```
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
@@ -156,7 +170,7 @@ limit      = "webservers"
 The provider upgrades existing state on the first plan and moves the stored values into the new
 attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
 values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
-its JSON text. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`

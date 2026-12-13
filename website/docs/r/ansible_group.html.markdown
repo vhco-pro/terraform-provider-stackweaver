@@ -76,6 +76,20 @@ The following arguments are supported:
   2. Add the block back without `parent_id`, and apply. Stackweaver creates a
      top-level group of that name, without the old group's hosts or children.
 
+  Changing `inventory_id` replaces the group. When the same change sets
+  `parent_id` from a value that is only known during apply and resolves to `""`,
+  the provider refuses the new group before any request, but in the default order
+  Terraform has already destroyed the old group: its host memberships are removed
+  and its child groups become top-level groups. To keep the old group until the
+  new one exists, make `parent_id` known at plan (apply the resource it comes from
+  first, for example with `-target`), or set `create_before_destroy`:
+
+  ```hcl
+  lifecycle {
+    create_before_destroy = true
+  }
+  ```
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:

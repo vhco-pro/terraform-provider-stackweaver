@@ -205,7 +205,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_host` | ansible | static-inventory member; `source_id` computed |
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
-| `stackweaver_ansible_credential` | ansible | 8 types; write-only secrets (only 4 `has_*` echoes); home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
+| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |

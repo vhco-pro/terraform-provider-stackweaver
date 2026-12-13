@@ -92,7 +92,9 @@ A job template's `retention_days` left out of the configuration keeps the value 
 an upgrade with an unchanged configuration never changes it. `0` keeps jobs forever, and `-1` removes
 the override so the template inherits the organization's retention, which can delete old jobs. An
 earlier provider could store another negative value, which keeps jobs forever; the new provider
-refuses it, so set `0` to keep that history.
+refuses it, so set `0` to keep that history. A template an earlier provider created with `-1` also
+keeps jobs forever, and with `-1` still configured the plan shows no change. Set `0` to keep that
+history. To inherit, apply `0` first and then `-1`.
 
 ### Upgrading from 0.5.x and earlier: schedule launch values
 
@@ -102,7 +104,7 @@ refuses it, so set `0` to keep that history.
 first plan and moves the stored values into the new attributes, so the plan shows no change once your
 configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
 values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
-its JSON text. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`

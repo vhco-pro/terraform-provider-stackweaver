@@ -95,6 +95,8 @@ The following arguments are supported:
 * `retention_days` - (Optional) Per-template job retention override in days. `0` keeps jobs forever.
   `-1` removes the override so the template inherits the organization setting, which can delete old
   jobs. Left out, the provider keeps the value Stackweaver holds. Other negative values are refused.
+  A template an earlier provider created with `-1` keeps jobs forever while `-1` stays configured;
+  set `0` to keep that history, or apply `0` and then `-1` to inherit.
 * `job_slice_count` - (Optional) Number of job slices. Defaults to `1`; a value greater than `1` slices the launch.
 * `schedule_enabled` - (Optional) Whether the template's schedule is enabled. Defaults to `false`.
 * `schedule_cron` - (Optional) Cron expression for the template's schedule.
