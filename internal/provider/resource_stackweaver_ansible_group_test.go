@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,8 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
@@ -23,6 +30,9 @@ func TestGroupParentRemovalRefused(t *testing.T) {
 	if msg := groupParentRemovalError(set, null); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "-replace") {
 		t.Errorf("removing a parent: %q, want the refusal with its alternatives", msg)
 	}
+	if msg := groupParentRemovalError(set, types.StringValue("")); !strings.Contains(msg, "cannot detach") {
+		t.Errorf("setting an attached group's parent to \"\": %q, want the same refusal (R-8 F-05)", msg)
+	}
 	for _, c := range []struct {
 		name        string
 		state, plan types.String
@@ -33,6 +43,32 @@ func TestGroupParentRemovalRefused(t *testing.T) {
 		if msg := groupParentRemovalError(c.state, c.plan); msg != "" {
 			t.Errorf("%s: %q, want no error", c.name, msg)
 		}
+	}
+}
+
+// TestGroupParentEmptyRefused pins R-8 F-05: parent_id = "" never names a group, so it fails at plan
+// on every group, with what to do instead, rather than applying as a silent no-op.
+func TestGroupParentEmptyRefused(t *testing.T) {
+	ctx := context.Background()
+	var resp fwresource.SchemaResponse
+	NewAnsibleGroupResource().Schema(ctx, fwresource.SchemaRequest{}, &resp)
+	a := resp.Schema.Attributes["parent_id"].(fwschema.StringAttribute)
+	check := func(v string) string {
+		var msgs []string
+		for _, val := range a.Validators {
+			var out validator.StringResponse
+			val.ValidateString(ctx, validator.StringRequest{Path: path.Root("parent_id"), ConfigValue: types.StringValue(v)}, &out)
+			for _, d := range out.Diagnostics.Errors() {
+				msgs = append(msgs, d.Detail())
+			}
+		}
+		return strings.Join(msgs, " ")
+	}
+	if msg := check(""); !strings.Contains(msg, "cannot detach") || !strings.Contains(msg, "leave parent_id out") {
+		t.Errorf("parent_id = \"\": %q, want the refusal with its alternatives", msg)
+	}
+	if msg := check("grp-parent"); msg != "" {
+		t.Errorf("parent_id = grp-parent: %q, want no error", msg)
 	}
 }
 
@@ -89,8 +125,125 @@ resource "stackweaver_ansible_group" "child" {
 		Steps: []resource.TestStep{
 			{Config: withParent, Check: stillUnderParent},
 			{Config: config(""), ExpectError: regexp.MustCompile(`cannot\s+detach\s+a\s+group\s+from\s+its\s+parent\s+in\s+place`)},
+			// An explicit "" fails the same way and leaves the parent (R-8 F-05).
+			{Config: config(`parent_id = ""`), ExpectError: regexp.MustCompile(`cannot\s+detach\s+a\s+group\s+from\s+its\s+parent\s+in\s+place`)},
 			{Config: withParent, PlanOnly: true},
 			{Config: withParent, Check: stillUnderParent},
+		},
+	})
+}
+
+// TestGroupStateAfterUpdateKeepsPlan pins R-8 F-11: after a changed-only update, the state keeps
+// every known planned value even when the response carries another writer's change to an unsent
+// attribute, so Terraform accepts the apply; an unknown planned value takes the response's.
+func TestGroupStateAfterUpdateKeepsPlan(t *testing.T) {
+	plan := modelStackweaverAnsibleGroup{
+		ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
+		Description: types.StringValue("second"), Variables: types.MapUnknown(types.StringType),
+		ParentID: types.StringNull(), SourceID: types.StringNull(),
+		CreatedAt: types.StringValue("c"), UpdatedAt: types.StringUnknown(),
+	}
+	other, _ := types.MapValue(types.StringType, map[string]attr.Value{"zone": types.StringValue("b")})
+	response := plan
+	response.Description = types.StringValue("written by another writer")
+	response.Variables = other
+	response.UpdatedAt = types.StringValue("u2")
+
+	got := groupStateAfterUpdate(plan, response)
+	if got.Description.ValueString() != "second" {
+		t.Errorf("description = %v, want the planned value", got.Description)
+	}
+	if !got.Variables.Equal(other) {
+		t.Errorf("variables = %v, want the response's map for an unknown planned value", got.Variables)
+	}
+	if got.UpdatedAt.ValueString() != "u2" {
+		t.Errorf("updated_at = %v, want the response's u2", got.UpdatedAt)
+	}
+}
+
+// testAccGroupSetDescription is a PreApply plan check that changes the group's description through
+// the API after the plan is saved and before it is applied, as another writer would.
+type testAccGroupSetDescription struct{ addr, description string }
+
+func (c testAccGroupSetDescription) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.addr {
+			continue
+		}
+		before, _ := rc.Change.Before.(map[string]any)
+		id, _ := before["id"].(string)
+		_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/groups/"+id, map[string]any{
+			"data": map[string]any{"type": "ansible-groups", "attributes": map[string]any{"description": c.description}},
+		}, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			resp.Error = fmt.Errorf("changing the description: %w", err)
+		} else if status != http.StatusOK {
+			resp.Error = fmt.Errorf("changing the description: status %d", status)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s not in the plan", c.addr)
+}
+
+// TestAccStackweaverAnsibleGroup_changedOnly proves AC-09 for groups against a live API (R-8 F-11):
+// another writer changes the group's description between plan and apply, the name-only apply
+// succeeds (Terraform accepts the state although the response carries the other description), and
+// the API keeps the other writer's description; the next plan shows it as a difference to settle.
+func TestAccStackweaverAnsibleGroup_changedOnly(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv := testAccName("grp-changed")
+	addr := "stackweaver_ansible_group.g"
+	const other = "written by another writer"
+	config := func(name string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[3]q
+  description  = "kept"
+}
+`, org, inv, name)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: config("web")},
+			{
+				Config: config("web2"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccGroupSetDescription{addr, other}},
+				},
+				// The other writer's description differs from the configuration, so the plan after
+				// the apply is not empty.
+				ExpectNonEmptyPlan: true,
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources[addr].Primary.ID
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+id, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						return fmt.Errorf("reading the group: status %d: %w", status, err)
+					}
+					if got := testAccAttribute(out, "description"); got != other {
+						return fmt.Errorf("description = %v, want the other writer's %q", got, other)
+					}
+					if got := testAccAttribute(out, "name"); got != "web2" {
+						return fmt.Errorf("name = %v, want web2", got)
+					}
+					return nil
+				},
+			},
 		},
 	})
 }
