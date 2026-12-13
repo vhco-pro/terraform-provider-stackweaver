@@ -18,8 +18,9 @@ home for an eventual `stackweaver_ssh_key`-style face over the `ssh` credential 
 
 ## Write-only secret behavior
 
-All secret material is accepted on write and **never returned by the API**. Terraform state holds the
-value the practitioner wrote - that is the only place it exists after apply. The provider does not
+All secret material is accepted on write and **never returned by the API**. Terraform keeps the value
+you wrote in state, marked sensitive, so protect the state and its backups. Stackweaver stores its own
+copy encrypted and never returns it through the API. The provider does not
 reconcile secret attributes from the read response, so an omitted server value never produces a
 perpetual diff. Rotating a secret is a normal in-place update: send the new value.
 

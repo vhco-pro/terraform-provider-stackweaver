@@ -41,9 +41,11 @@ surfaces four presence booleans - `has-ssh-private-key`, `has-password`, `has-va
 
 Provider consequences:
 
-- Model each secret as an **`Optional`, `Sensitive`, write-only-style** attribute. Terraform state
-  stores the value the practitioner wrote (that is the only place it exists after apply); the Read
-  never overwrites it from the API, because the API cannot return it.
+- Model each secret as an **`Optional`, `Sensitive`** attribute. Terraform state stores the value the
+  practitioner wrote; Stackweaver stores its own copy encrypted (`AnsibleCredential` in
+  `core/models/ansible_credential.go`, written by the credential handlers in
+  `backend/internal/api/v2/handlers/ansible/credentials.go`) and never returns it, so the Read never
+  overwrites the state value from the API.
 - **Do not reconcile secret values from Read** - there is no wire value to compare against, so the
   provider must not mark the attribute changed just because the API omits it. Track presence via the
   `has_*` computed booleans only.
