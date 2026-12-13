@@ -759,6 +759,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-14 | spec | `c961f1e` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 4 blocking, 1 should-fix; revising |
 | 2026-12-13 | R-15 | spec | `08be726` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-16 | spec | `4dae9fa` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 1 blocking, 3 should-fix; revising |
+| 2026-12-13 | R-17 | spec | `d32ef11` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 3 blocking, 2 should-fix; revising |
 
 ### R-1
 
@@ -1604,3 +1605,40 @@ SEVERITY: should-fix
 WHERE: Design D4. Test Plan AC-12, Stackweaver provider plan table. Task T16.
 EVIDENCE: The Stackweaver table revision cited by T16 (`47c79e0a9`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:349`) documents `agent_pool_id` or `hosted = true` and says ambiguity always asks for either argument. D4, AC-07's proof and `spec/data-sources/stackweaver_identity_binding.md` also support `hosted = false`. When several customer pools still match, the diagnostic asks the user to replace `hosted` with `agent_pool_id`, since the arguments conflict. The AC-12 table check can pass once the route appears while leaving the filter and recovery instructions incomplete.
 PROPOSAL: Update the table and its AC-12 check to cover the omitted, true and false forms of `hosted` and the diagnostic when customer matches remain ambiguous.
+
+### R-17
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D2, native settings read and queue-depth failure paragraphs. Acceptance Criteria AC-05. Test Plan AC-05 and AC-12. `spec/data-sources/tfe_agent_pool.md`, Wire contract.
+EVIDENCE: The R-16 revision says a failed native settings read after go-tfe finds the pool preserves the pool ID, leaves the native settings and queue depth null, and warns (`plan/features/runner-resources.md:353-360`). The earlier R-15 text still says the same failure fails the lookup (`:403-405`). Both instructions also appear in `spec/data-sources/tfe_agent_pool.md:64-81`. The exported code returns a warning and preserves the ID (`internal/provider/data_source_agent_pool.go:155-171`), and the new AC-05 proof expects that behavior.
+PROPOSAL: Remove the stale fatal-error rule from D2 and the per-source spec. Make AC-05 explicitly require the warning, retained ID, and null settings and queue depth when the native settings read fails.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary. Design D1, cross-pool shared binding moves. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:118-142`. `spec/resources/stackweaver_identity_binding.md:58-94`.
+EVIDENCE: The cross-pool procedure tells operators to move every inheriting inventory before changing the shared binding. At Stackweaver `70610744d`, a VCS inventory's file sync is placed on the pool of its effective binding. A VCS inventory that keeps inheriting moves when the parent binding changes, and its sync can be refused if the destination pool disallows the inventory or the organization disallows its stored VCS credential on agent pools (`core/services/ansible/work_items.go:354-408`). The R-16 proof uses a static inventory and bindings on the same pool (`internal/provider/resource_stackweaver_identity_binding_test.go:837-926`), so it cannot establish that the cross-pool procedure preserves VCS syncs.
+PROPOSAL: Explain that changing the parent binding moves inheriting VCS file syncs and give operators the destination pool and credential checks to perform before changing it. Keep the workspace move sequence and add a cross-pool VCS scenario to the AC-12 proof.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Background on #1261. Scope, Stackweaver provider plan table. Design D3. Test Plan AC-12. Task T16.
+EVIDENCE: The Stackweaver provider table cited by T16 (`7a6eb4b29`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:375-388`) puts the three policy relationships on `stackweaver_agent_pool` and says the workspace resource sends `agent-pool-id` only with `execution-mode: agent`. The pool schema has no policy relationship arguments (`spec/resources/tfe_agent_pool.md:41-53`). The three relationship resources perform those writes (`internal/provider/resource_tfe_agent_pool_policy_test.go:223-237`). A workspace update can send the pool without the mode (`internal/provider/resource_tfe_workspace.go:825-841,861-864`), and the API checks the stored mode in that case (`70610744d`, `backend/internal/api/v2/handlers/terraform/workspaces.go:124-132`). AC-12 can pass while the table still directs readers to the wrong resource and misstates a supported update.
+PROPOSAL: Name the three relationship resources in the #1261 table and state that a pool-only workspace update uses the stored mode. Check both statements in AC-12.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary and proof status. Test Plan, acceptance fixture requirements. Tasks T17, T22, T35, T40, T45, T51, T57 and T61.
+EVIDENCE: The Test Plan explicitly allows required fixtures to be missing and says a test then skips (`plan/features/runner-resources.md:568-577`). The harness does so even in an enabled acceptance run (`internal/provider/acceptance_helpers_test.go:40-62`). The pinned `conventions/testing.md`, Read the evidence, requires a test to fail when a dependency it needs is missing. A run with no scoped read key or launcher can exit successfully without exercising AC-05 or AC-09.
+PROPOSAL: Require the runner acceptance run to fail if a fixture needed by a selected runner test is missing. Keep ordinary unit runs able to omit acceptance tests.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4. Acceptance Criteria AC-07. Test Plan AC-07. `spec/data-sources/stackweaver_identity_binding.md:52-67`.
+EVIDENCE: AC-07 says `agent_pool_id` or `hosted` resolves the ambiguity. D4 and the per-source spec explain that `hosted = false` can still match multiple customer pools. The AC-07 proof covers that collision, but omits the criterion's no-match case even though `TestIdentityBindingLookupNoMatch` exists at `internal/provider/data_source_stackweaver_identity_binding_test.go:257`.
+PROPOSAL: State that the filter succeeds when it leaves exactly one candidate, and name `TestIdentityBindingLookupNoMatch` in the proof.
