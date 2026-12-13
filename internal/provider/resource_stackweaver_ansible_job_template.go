@@ -13,7 +13,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -335,11 +334,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Computed:    true,
 			},
 			"retention_days": schema.Int64Attribute{
-				Description:   "Per-template job retention override in days. 0 keeps jobs forever; -1 removes the override so the template inherits the organization setting, which can delete old jobs. Left out, the provider keeps the value Stackweaver holds. Other negative values are refused.",
-				Optional:      true,
-				Computed:      true,
-				Validators:    []validator.Int64{retentionRange{}},
-				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				Description: "Per-template job retention override in days. 0 keeps jobs forever; -1 removes the override so the template inherits the organization setting, which can delete old jobs. Left out, the provider never sends it and reads the value Stackweaver holds. Other negative values are refused.",
+				Optional:    true,
+				Computed:    true,
+				Validators:  []validator.Int64{retentionRange{}},
 			},
 			"job_slice_count": schema.Int64Attribute{
 				Description: "Number of job slices. Defaults to 1; a value greater than 1 slices the launch.",
@@ -559,6 +557,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 
 	var state modelStackweaverAnsibleJobTemplate
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	var configRetention types.Int64
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("retention_days"), &configRetention)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -606,7 +606,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    &timeoutSeconds,
 		AllowSimultaneous: &allowSimultaneous,
-		RetentionDays:     retentionForUpdate(plan.RetentionDays),
+		RetentionDays:     retentionForUpdate(configRetention, plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
 		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
@@ -674,12 +674,13 @@ func retentionForCreate(plan types.Int64) *int {
 	return &v
 }
 
-// retentionForUpdate is what an update sends for retention_days: the planned value, -1 included,
-// which is the API's clear value (playbooks.go:1334-1339 at 70610744d). Left out of the
-// configuration, the plan carries the stored value (Optional and Computed, UseStateForUnknown), so an
-// update sends it back unchanged and never clears an override by omission (R-18 F-01).
-func retentionForUpdate(plan types.Int64) *int {
-	if plan.IsNull() || plan.IsUnknown() {
+// retentionForUpdate is what an update sends for retention_days. Left out of the configuration,
+// nothing: the decision reads the configuration, not the plan, so an override another writer sets
+// after the plan is never overwritten by an unrelated edit and never cleared by omission (R-18 F-01,
+// R-19 F-01). Configured, the planned value, -1 included, which is the API's clear value
+// (playbooks.go:1334-1339 at 70610744d).
+func retentionForUpdate(config, plan types.Int64) *int {
+	if config.IsNull() || plan.IsNull() || plan.IsUnknown() {
 		return nil
 	}
 	v := int(plan.ValueInt64())

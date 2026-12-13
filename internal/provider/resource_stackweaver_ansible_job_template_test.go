@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -335,6 +336,79 @@ func TestAccStackweaverAnsibleJobTemplate_upgradeKeepsAPIRetention(t *testing.T)
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: testAccCheckJobTemplateRetention(addr, float64(0)),
+			},
+		},
+	})
+}
+
+// testAccJobTemplatePatch is a PreApply plan check that writes attrs to the job template through the
+// API after the plan is saved and before it is applied, as another writer would.
+type testAccJobTemplatePatch struct {
+	addr  string
+	attrs map[string]any
+}
+
+func (c testAccJobTemplatePatch) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.addr {
+			continue
+		}
+		before, _ := rc.Change.Before.(map[string]any)
+		id, _ := before["id"].(string)
+		_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/job-templates/"+id, map[string]any{
+			"data": map[string]any{"type": "ansible-job-templates", "attributes": c.attrs},
+		}, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			resp.Error = fmt.Errorf("writing %v: %w", c.attrs, err)
+		} else if status != http.StatusOK {
+			resp.Error = fmt.Errorf("writing %v: status %d", c.attrs, status)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s not in the plan", c.addr)
+}
+
+// TestAccStackweaverAnsibleJobTemplate_omittedRetentionNotSent proves R-19 F-01: with retention_days
+// left out of the configuration, an update never sends retention-days, so an override another writer
+// sets between plan and apply (0, keeping jobs forever) survives an unrelated edit.
+func TestAccStackweaverAnsibleJobTemplate_omittedRetentionNotSent(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	_, pool, _ := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_job_template.jt"
+	base := testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", "")
+	head := `resource "stackweaver_ansible_job_template" "jt" {`
+	with := func(line string) string { return strings.Replace(base, head, head+"\n  "+line, 1) }
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: with("retention_days = 30"),
+				Check:  testAccCheckJobTemplateRetention(addr, float64(30)),
+			},
+			{
+				// retention_days leaves the configuration and the description changes; another
+				// writer sets 0 after the plan is saved.
+				Config: with(`description = "edited"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+						testAccJobTemplatePatch{addr, map[string]any{"retention-days": 0}},
+					},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckJobTemplateRetention(addr, float64(0)),
+					resource.TestCheckResourceAttr(addr, "retention_days", "0"),
+				),
+			},
+			{
+				Config:   with(`description = "edited"`),
+				PlanOnly: true,
 			},
 		},
 	})
