@@ -551,6 +551,8 @@ recorded.
       Evidence: with `workspacePoolBindingMove` switched off, both failed on slot 4 (Stackweaver `70610744d`) with the API's "identity binding ... belongs to another pool than the one the job runs on" on the go-tfe update; with it (`0e50e95`), both passed, as did `TestAccStackweaverIdentityBinding_moveConsumer`, `TestAccStackweaverWorkspace_remoteClearsPool` and `TestAccStackweaverWorkspace_nativeSettings`.
 - [x] T34 `website/docs/r/identity_binding.html.markdown`, `website/docs/r/workspace.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, `spec/resources/tfe_workspace.md` - the one-apply move, the request sequence and the inherited-binding caveat (AC-12, AC-13)
       Evidence: `4e00cf1`; the identity binding and workspace pages say to change `agent_pool_id` and `identity_binding_id` in the same apply, the workspace spec records the native PATCH document and the golden, and no page still gives the multi-apply procedure (`grep -rn 'own apply' website/docs spec` finds none).
+- [x] T35 completion acceptance rerun after the one-request move - every acceptance test on slot 4 (Stackweaver main with #1261); all pass (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `8e69bdb` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 39 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, a released platform test that needs mirror variables). The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
