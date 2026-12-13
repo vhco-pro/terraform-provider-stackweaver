@@ -324,6 +324,19 @@ func scheduleTargetChangeReplaces(state, plan types.String) bool {
 	return !keepIDSpelling(state, plan).Equal(state)
 }
 
+// scheduleTargetReplaces reports whether a planned change of the argument target replaces the
+// schedule. For a known type only its own target can: a non-matching target, even one unknown at plan
+// that may resolve to "", never does, and the exactly-one and inventory_sync rules judge it once
+// known. An unknown type keeps the per-target rule (R-21 F-03).
+func scheduleTargetReplaces(typ types.String, argument string, state, plan types.String) bool {
+	if !typ.IsNull() && !typ.IsUnknown() {
+		if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok && rule.argument != argument {
+			return false
+		}
+	}
+	return scheduleTargetChangeReplaces(state, plan)
+}
+
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
 // set (R-16 F-01). Two known targets fail whatever another target resolves to; otherwise an unknown
 // target leaves the count to apply (R-17 F-03).
@@ -435,11 +448,13 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 func scheduleSchema(version int64) schema.Schema {
 	forceNewString := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	targetForceNew := []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
-		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-			resp.RequiresReplace = scheduleTargetChangeReplaces(req.StateValue, req.PlanValue)
+		func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			var typ types.String
+			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+			resp.RequiresReplace = scheduleTargetReplaces(typ, req.Path.String(), req.StateValue, req.PlanValue)
 		},
-		"A change of target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target.",
-		"A change of target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target.",
+		"A change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target.",
+		"A change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target.",
 	)}
 	sch := schema.Schema{
 		Version:     version,

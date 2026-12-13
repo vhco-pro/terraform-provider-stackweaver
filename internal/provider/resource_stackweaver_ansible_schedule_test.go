@@ -1116,3 +1116,74 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_lateEmptyForeignTarget proves R-21 F-03 through Terraform: an
+// inventory_source schedule gains a job_template_id that is unknown at plan and resolves to "" at
+// apply; the type's own target is unchanged, so the schedule is updated in place and keeps its id.
+func TestAccStackweaverAnsibleSchedule_lateEmptyForeignTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-late"), testAccName("sched-late")
+	addr := "stackweaver_ansible_schedule.s"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+`, org, inv)
+	schedule := func(extra string) string {
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+%s}
+`, name, extra)
+	}
+	late := `
+resource "terraform_data" "shared" {
+  input = ""
+}
+` + schedule("  job_template_id     = terraform_data.shared.output\n")
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: schedule(""),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config: late,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+			{Config: late, PlanOnly: true},
+		},
+	})
+}

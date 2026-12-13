@@ -411,3 +411,31 @@ func TestScheduleTypeOneOf(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleOnlyMatchingTargetReplaces pins R-21 F-03: for a known type, only its own target drives a
+// replacement; a non-matching target unknown at plan (which may resolve to "") never does, and is
+// judged at apply. An unknown type keeps the per-target rule.
+func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
+	s := types.StringValue
+	null, unknown := types.StringNull(), types.StringUnknown()
+	for _, c := range []struct {
+		name, typ, argument string
+		typUnknown          bool
+		state, plan         types.String
+		want                bool
+	}{
+		{"own target changes", "inventory_source", "inventory_source_id", false, s("a"), s("b"), true},
+		{"own target unknown", "inventory_source", "inventory_source_id", false, s("a"), unknown, true},
+		{"foreign target late", "inventory_source", "job_template_id", false, null, unknown, false},
+		{"foreign target set", "inventory_sync", "job_template_id", false, null, s("jt-1"), false},
+		{"unknown type, target late", "", "job_template_id", true, null, unknown, true},
+	} {
+		typ := s(c.typ)
+		if c.typUnknown {
+			typ = unknown
+		}
+		if got := scheduleTargetReplaces(typ, c.argument, c.state, c.plan); got != c.want {
+			t.Errorf("%s: replace %v, want %v", c.name, got, c.want)
+		}
+	}
+}
