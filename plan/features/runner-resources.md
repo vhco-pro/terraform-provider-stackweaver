@@ -698,6 +698,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-12 | spec | `78592b3` | gpt-6.2-sol | procedural | scoped re-review of the R-11 revision: 5 blocking, 2 should-fix, 1 nit; revising |
 | 2026-12-13 | R-13 | spec | `12e58c6` | gpt-6.2-sol | procedural | scoped re-review of the R-12 revision: 2 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-14 | spec | `c961f1e` | gpt-6.2-sol | procedural | scoped re-review of the R-13 revision: 4 blocking, 1 should-fix; revising |
+| 2026-12-13 | R-15 | spec | `08be726` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 4 should-fix; revising |
 
 ### R-1
 
@@ -1469,3 +1470,47 @@ SEVERITY: should-fix
 WHERE: Context Owner summary, queue-depth proof. Design D2. Acceptance Criteria AC-05. Test Plan AC-05. Tasks T10, T11 and T29.
 EVIDENCE: AC-05 promises that a key permitted to read the pool but denied queue depth still gets the pool. The refusal fixture at `internal/provider/data_source_agent_pool_native_test.go:160-163` accepts both pool reads and simulates a refusal because the key owner may not manage agent pools. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/agent_pools.go:299-308,420-445` requires that same permission for both pool reads. The fixture therefore proves warning handling without establishing the credential path named by AC-05.
 PROPOSAL: Run the lookup on the isolated slot with a scoped read key owned by someone who may manage pools, without `runner:register`. Verify that the real pool reads succeed and that the queue-depth refusal yields null outputs and the API's reason.
+
+### R-15
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Owner summary, workspace moves. Design D1 and D3. Acceptance Criteria AC-13. Test Plan AC-06 and AC-13. `spec/resources/tfe_workspace.md:126-150`, `spec/resources/stackweaver_identity_binding.md:59-67` and `website/docs/r/identity_binding.html.markdown:106-115`.
+EVIDENCE: The documented move tells operators to change `agent_pool_id` and `identity_binding_id` together. An existing workspace can run on a customer pool through project or organization defaults while its stored execution mode is `remote`. Stackweaver `70610744d` separates the stored mode from the effective mode in `core/settings/agentpool.go:38-62` and `backend/internal/api/v2/handlers/terraform/workspaces.go:338-346,1072`. With `execution_mode` omitted, `internal/provider/resource_tfe_workspace.go:646,1450-1453` uses the stored mode and skips the combined PATCH. The subsequent pool-only write is refused with `agent-pool-id needs execution-mode agent`. The AC-13 tests cover inherited identity with workspace-level agent execution, leaving this API-parity case untested.
+PROPOSAL: State that the documented move requires the workspace's stored mode to be `agent` or the same apply to set `execution_mode = "agent"`. Add a slot case that starts with inherited agent execution and verifies the documented move.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, binding and run image replacement. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:91-104` and `website/docs/r/run_image.html.markdown:55-74`.
+EVIDENCE: The replacement procedures promise to move consumers without fallback, but the verification accepts every value other than the old ID. An empty value, a deployment default or an unrelated third ID therefore passes after an incorrect change to a consumer that previously selected the old object. D7 explicitly maps null to an empty string. AC-12 checks that the procedures name the lookup methods, so it can pass with this gap.
+PROPOSAL: Record which consumers and shared settings select the old object before the move. Require those selections to resolve to the intended replacement ID before deletion, and make AC-12 check that condition.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2. Acceptance Criteria AC-05. Test Plan AC-05. `spec/data-sources/tfe_agent_pool.md:64-74,105-108`.
+EVIDENCE: An existing agent pool lookup can now fail after the pool and its settings were read successfully. Stackweaver `70610744d` can return 500 from the separate queue-depth computation at `backend/internal/api/v2/handlers/agent_pools.go:684-691`. The provider turns that response into a hard error at `internal/provider/data_source_agent_pool.go:169-184`, and `TestAgentPoolDataSourceQueueDepthOtherErrorFails` requires it. A configuration that references only the pool ID can therefore fail its plan because the new queue-depth read failed.
+PROPOSAL: Define how existing lookups behave when the queue-depth service is temporarily unavailable. Preserve the pool and its settings with a warning and null queue-depth values on that path, and test a configuration that uses only the pool ID.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Owner summary, pool create recovery. Design D2. Test Plan AC-04. Task T19. `spec/resources/tfe_agent_pool.md:80-86` and `website/docs/r/agent_pool.html.markdown:81-86`.
+EVIDENCE: When the native PATCH and read-back both fail, the create emits two incompatible diagnostics. `internal/provider/resource_tfe_agent_pool.go:351-359` says the saved values are what Stackweaver holds, while `:150-158` says they are the configured values pending refresh. The same claim that settings did not apply is also made for transport failures, whose outcome can be unknown. AC-04 checks that the pool remains untainted and can recover, while allowing both claims in the same apply output.
+PROPOSAL: Report a confirmed refusal separately from a PATCH whose outcome is unknown. When read-back fails, keep the pool ID, identify the settings as unconfirmed, and have AC-04 check that the diagnostics agree with the saved state.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, identity binding lookup. Design D4. Acceptance Criteria AC-07. Test Plan AC-07. `spec/data-sources/stackweaver_identity_binding.md:30-33,52-63` and `website/docs/d/identity_binding.html.markdown:52-55`.
+EVIDENCE: Scope and D4 specify `hosted = true` as the hosted filter. The published contract also supports `hosted = false` to exclude hosted bindings, and the implementation applies either boolean at `internal/provider/data_source_stackweaver_identity_binding.go:77-91`. AC-07 can pass if `false` is ignored, even though a customer binding and a hosted binding of the same name would then remain ambiguous for a documented lookup.
+PROPOSAL: Specify the behavior for omitted, true and false values. Add the `hosted = false` collision case to AC-07 and require a pool ID when multiple customer bindings still match.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope, Stackweaver provider plan table. Design D4 and D7. Acceptance Criteria AC-12. Test Plan AC-12. Task T16.
+EVIDENCE: The provider plan table at Stackweaver `5b366d531`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:248-249`, lists the identity binding data source without its organization-wide lookup route and lists effective settings without the inventory route. D4, D7 and the pinned API routes include both. The AC-12 table check can pass while the table still sends a reader to the pool-scoped list for the organization-wide lookup and omits one of the four supported effective-settings object kinds.
+PROPOSAL: Update the table with the organization-wide identity binding route and the inventory effective-settings route. Include both routes in the AC-12 table check.
