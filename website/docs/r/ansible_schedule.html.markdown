@@ -132,7 +132,8 @@ recreate the target first.
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
-the original, so the plan fails with the same guidance.
+the original, so the plan fails with the same guidance. A replacement you force with `terraform apply -replace`, and a
+destroy, are not checked: save the stored config first (see Import).
 
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
@@ -149,9 +150,12 @@ provider creates the new schedule:
   Terraform's default order has removed the old one.
 * A target that does not exist or belongs to another organization, for every target type: Stackweaver
   checks this only on create, for example with `job template not found` for a well-formed id that
-  names no job template.
+  names no job template. The exception is a schedule whose own target was
+  deleted, which Stackweaver cleared: then the plan reads the configured target and fails while it
+  does not exist, or, for `inventory_sync`, until it has completed its first sync.
 * An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
-  VCS inventory with a connection, a repository and a path that has synced once.
+  VCS inventory with a connection, a repository and a path that has synced once, with the same
+  exception for a schedule whose inventory was deleted.
 * An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
@@ -242,3 +246,9 @@ the schedule, such as a change of `start_date_time`, fails for the same reason; 
 apply. Remove or
 correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
 again.
+
+Terraform cannot keep a value it cannot represent. Before you force a replacement with
+`terraform apply -replace` or destroy a schedule whose stored config may hold such values, save that
+config first (read the schedule through the API, `GET /api/v2/ansible/schedules/<id>`): the provider
+refuses replacements your configuration causes, but it cannot tell a forced replacement or a destroy
+from an intended one.

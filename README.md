@@ -119,7 +119,9 @@ with one of them of the wrong type, for example one you import, keeps them on th
 Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, naming the keys
 and fields, and an apply that changes a launch value is refused before any write rather than drop or
 overwrite them; a plan that would replace the schedule fails for the same reason. Remove or correct
-them in Stackweaver, then apply again.
+them in Stackweaver, then apply again. The provider cannot tell `terraform apply -replace` or
+`terraform destroy` from an intended destroy, so before you force either on such a schedule, save its
+stored config (`GET /api/v2/ansible/schedules/<id>`).
 
 ## Documentation
 
