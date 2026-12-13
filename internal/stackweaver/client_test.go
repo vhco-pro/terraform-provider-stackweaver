@@ -153,3 +153,48 @@ func TestClientStopsRetryingWhenContextEnds(t *testing.T) {
 		t.Errorf("requests = %d, want 1", n)
 	}
 }
+
+// TestSleepContextStopsOnCancel pins R-13 F-04 on the production wait: a cancelled context ends a
+// long wait at once with the context's error.
+func TestSleepContextStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	start := time.Now()
+	err := sleepContext(ctx, time.Hour)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("sleepContext took %v after the cancel, want it to return promptly", took)
+	}
+	if err := sleepContext(context.Background(), time.Millisecond); err != nil {
+		t.Errorf("a finished wait returned %v, want nil", err)
+	}
+}
+
+// TestClientCancelDuringBusyBackoff pins R-13 F-04 through the client with its production wait: a
+// busy 409 starts a one-second backoff, the context ends during it, and the client returns promptly
+// without another request.
+func TestClientCancelDuringBusyBackoff(t *testing.T) {
+	rs := &recordingServer{answers: []answer{{409, busyDetail}}}
+	srv := httptest.NewServer(rs)
+	defer srv.Close()
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = c.do(ctx, http.MethodPatch, "/ansible/hosts/h1", []byte(`{}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if took := time.Since(start); took > 900*time.Millisecond {
+		t.Errorf("the client took %v, want it to stop inside the first one-second backoff", took)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if n := len(rs.requests()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}
