@@ -758,6 +758,8 @@ cannot pass without exercising its criteria (`missingFixtureAction`, `TestRunner
       Evidence: `2f5a55b`; the T62 and T67 entries are history.
 - [x] T71 `website/docs/r/identity_binding.html.markdown`, `spec/resources/stackweaver_identity_binding.md`, this document - R-19 F-01, F-02 and F-04: the ServiceAccount rule for a launcher-managed replacement with the `object_present` check, no Ansible placement claim, and one AC-12 pass condition for direct selections (D1, AC-12)
       Evidence: `12f7714`. The slot's launchers use the container driver, which neither creates nor reports ServiceAccounts, so the proof of the ServiceAccount rule is the AC-12 written check.
+- [x] T72 full acceptance run after the R-19 revision - every acceptance test on slot 4 (Stackweaver main with #1261) (AC-01 to AC-11, AC-13)
+      Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` at `d28b48e` on slot 4 (Stackweaver main `70610744d`), 2026-12-13: 44 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, which needs mirror variables and is not a runner test); one fewer than T68 because the cross-pool VCS sync test was dropped. The criteria stay unticked until the owner accepts this draft.
 
 ## Open Questions
 
