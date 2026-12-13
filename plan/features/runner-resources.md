@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Revised for spec review R-8 (trimmed values, binding cascade docs, agent pool read-back, proof gaps); fixes implemented; a scoped spec re-review, owner re-acceptance, the T22 acceptance rerun and an implementation review remain."
+status: draft
+status_description: "Normative revision after spec reviews R-8 and R-9; criteria reset; revising, then scoped spec re-review and owner re-acceptance."
 branch: feat/runner-resources
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/26
 goal: "An organization's agent pools, identity bindings, pull Secrets, run images and launcher registration tokens can be managed, and its hosted capacity and effective settings read, with the provider, matching the Stackweaver API."
@@ -348,56 +348,42 @@ release or later, and their objects stay on the server whatever the provider doe
 
 ## Acceptance Criteria
 
-- [x] AC-01: An identity binding can be created on a pool, changed in place, imported and
+- [ ] AC-01: An identity binding can be created on a pool, changed in place, imported and
       destroyed; removing the annotations of a binding whose mechanism needs none clears them;
       changing `agent_pool_id` replaces it; an unknown mechanism fails at plan.
-      Evidence: At `d890f6f` on 2026-12-09, `TF_ACC=1 go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -json` on worktree slot 11 (Stackweaver `f55ab24b2`: main with the #1112, #1165 and #1261 branches merged, behind a TLS terminator, with slot launchers, `STACKWEAVER_ACC_LAUNCHER` and `STACKWEAVER_ACC_OTHER_ORG_TOKEN` set) passed all 16 tests, none skipped. `TestAccStackweaverIdentityBinding_basic` and `TestAccStackweaverIdentityBinding_clearAnnotations` passed.
-- [x] AC-02: A pull Secret can be created with a registry credential, changed, imported and
+- [ ] AC-02: A pull Secret can be created with a registry credential, changed, imported and
       destroyed, and a `reference` Secret applies without a credential.
-      Evidence: Same run: `TestAccStackweaverPullSecret_basic` passed.
-- [x] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
+- [ ] AC-03: A run image can be created, changed, imported by `<organization>/<id>` and destroyed, and
       a refresh never plans its replacement; removing its digest clears it; changing `kind` replaces
       it; an empty `digest` fails at plan.
-      Evidence: Same run: `TestAccStackweaverRunImage_basic` passed.
-- [x] AC-04: An agent pool can set, change and import every native setting, and setting every reset
+- [ ] AC-04: An agent pool can set, change and import every native setting, and setting every reset
       value leaves the pool reading like a new one; a configuration
       that names none of them, using `tfe_agent_pool`, plans no change after apply; a create whose
       native settings the API refuses leaves an untainted pool and a warning, and the next apply
       sends only the native PATCH.
-      Evidence: Same run: `TestAccStackweaverAgentPool_nativeSettings` and `TestAccStackweaverAgentPool_createNativeRefused` passed.
-- [x] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
+- [ ] AC-05: The agent pool data source returns the native settings and the queue depth, and with a
       key that may read the pool but not its queue depth it still returns the pool, with the queue
       depth null and a warning.
-      Evidence: Same run: `TestAccStackweaverAgentPoolDataSource_native` passed; the 403 queue-depth unit test passes in `make test`.
-- [x] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
+- [ ] AC-06: Setting, changing and clearing an agent pool's allowed workspaces, allowed projects and
       excluded workspaces applies against the #1261 API and clearing leaves the set empty; a workspace
       moved from `agent` to `remote` reads back no pool; a `remote` workspace with a pool fails at
       plan with the provider's sentence.
-      Evidence: Same run against the #1261 API: `TestAccStackweaverAgentPoolPolicy_relationships` and `TestAccStackweaverWorkspace_remoteClearsPool` passed.
-- [x] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
+- [ ] AC-07: The identity binding data source finds a binding by name; it errors on no match and on
       a match in two pools, including when the two matches are on different pages, and
       `agent_pool_id` or `hosted` resolves the ambiguity, including a customer binding named like the
       hosted one.
-      Evidence: Same run: `TestAccStackweaverIdentityBindingDataSource_lookup` passed; the two-pool, hosted-name and cross-page `httptest` cases pass in `make test`.
-- [x] AC-08: The pull Secret and run image data sources find an object by id and by name.
-      Evidence: Same run: `TestAccStackweaverPullSecretDataSource_basic` and `TestAccStackweaverRunImageDataSource_basic` passed.
-- [x] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
+- [ ] AC-08: The pull Secret and run image data sources find an object by id and by name.
+- [ ] AC-09: Opening the JIT token ephemeral resource returns a token that registers a launcher once,
       and neither a `stackweaver_agent_pool_jit_token` entry nor the token value appears in state.
-      Evidence: Same run: `TestAccStackweaverAgentPoolJITToken_basic` passed with the launcher built from the slot's Stackweaver commit (registered once, a second registration refused, no token entry or value in `terraform show -json`).
-- [x] AC-10: The hosted capacity data source reads the organization's capacity for a member and
+- [ ] AC-10: The hosted capacity data source reads the organization's capacity for a member and
       surfaces the 403 for a non-member.
-      Evidence: Same run: `TestAccStackweaverHostedCapacityDataSource_basic` passed. A token of another organization's owner is refused by the API's organization wall, whose sentence starts in lower case, before the handler; the test matches the sentence in any letter case and across Terraform's line wrapping (`c7dadcf`, `d890f6f`).
-- [x] AC-11: The effective settings data source returns each setting's value and level for each of
+- [ ] AC-11: The effective settings data source returns each setting's value and level for each of
       the four object kinds.
-      Evidence: Same run: `TestAccStackweaverEffectiveSettingsDataSource_kinds` passed, restoring the organization's run timeout and identity binding afterwards.
-- [x] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
+- [ ] AC-12: Every spec file Scope names exists or is updated with the surface and wire contract it
       describes, registry docs describe every new and changed attribute, including the agent pool
       resource and data source pages and a `website/docs/ephemeral-resources/` page for the token, `spec/README.md` lists the
       new surface, the README names the Stackweaver release carrying #1261, and the Stackweaver
       provider plan table matches D6.
-      Evidence: R-5 at `c32ad41`: not met. The README names no Stackweaver release carrying #1261 (T15) and the Stackweaver provider plan table does not match D6 yet (T16).
-      Evidence: R-6 at `44f3d41`: not met. The Stackweaver plan part now passes; the README still names no Stackweaver release carrying #1261 (T15).
-      Evidence: R-7 at `7c14af9`: met. The README compatibility section names Stackweaver 5.142.1 (API image 0.17.150), the first release carrying #1261, and the spec, registry and Stackweaver plan checks pass.
 
 ## Test Plan
 
@@ -497,6 +483,7 @@ None.
 | 2026-12-09 | R-6 | implementation | `44f3d41` | claude-opus-5-5 | procedural | re-check of AC-09 and AC-12: 11 of 12 criteria met, R-5 F-01 resolved; AC-12 waits for the README release line; 2 nits |
 | 2026-12-13 | R-7 | implementation | `7c14af9` | gpt-6.2-sol | procedural | all 12 criteria met after merging provider main and adding the README release line; 2 nits |
 | 2026-12-13 | R-8 | spec | `683742c` | gpt-6.2-sol | procedural | full pass after merging provider main: 3 blocking, 4 should-fix; revising |
+| 2026-12-13 | R-9 | spec | `6b9602c` | gpt-6.2-sol | procedural | re-review of the R-8 revision: 5 blocking, 5 should-fix; revising as draft |
 
 ### R-1
 
@@ -962,3 +949,75 @@ SEVERITY: should-fix
 WHERE: Context Owner summary, agent pool policy and validation paragraphs; frontmatter `status_description`; Tasks T15 and T17
 EVIDENCE: The unchanged summary says #1261 is still on a branch and that no validation has run. The later frontmatter and task entries describe completion-era validation, and the Stackweaver `5.142.1` tag resolves to the #1261 merge `e4bbfbd5981f3375ae0a07b7fb1d25581733a560`. The summary also gives blanket owner-only merge guidance, while the revised `AGENTS.md` assigns contract-verified merges to the agent when the configured conditions hold.
 PROPOSAL: Update the summary with the confirmed API release, the evidence recorded for earlier provider commits, and the review still needed at the current commit. State the current conditional merge authority and the separate release boundary.
+
+### R-9
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, trimmed-value rule and run image `digest` row. Test Plan AC-01, AC-02 and AC-03. Task T18. The identity binding, pull Secret and run image resource specs and registry pages.
+EVIDENCE: `internal/provider/stackweaver_trimmed_values.go:15-17` uses Go's ASCII-only `\S`. It accepts a nonbreaking space (`U+00A0`), which `strings.TrimSpace` removes. At Stackweaver `d3c04fd82`, `backend/internal/api/v2/handlers/run_images.go:141-142,171-173` accepts the resulting empty digest and clears the pin. The R-8 revision's unit and acceptance tests use ASCII whitespace, so both can pass while a Unicode whitespace-only value still clears the pin.
+PROPOSAL: Match the API's `strings.TrimSpace` behavior in the plan validator. Add Unicode boundary cases to the shared test and prove that a Unicode whitespace-only digest leaves an existing pin intact.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, binding replacement procedure. Acceptance Criteria AC-01. Test Plan AC-01. Tasks T20 and T21. `spec/resources/stackweaver_identity_binding.md:53-58` and `website/docs/r/identity_binding.html.markdown:78-86`.
+EVIDENCE: The new procedure tells consumers to switch their binding before the old binding is deleted. Stackweaver `70610744d` refuses a workspace binding from a different pool and a pool move that leaves the old binding in place, as shown in `backend/internal/api/v2/handlers/terraform/workspace_identity_binding_pool_test.go:71-80`. Even if both values change in one Terraform apply, the provider sends the pool in the go-tfe update and the binding in a later native PATCH (`internal/provider/resource_tfe_workspace.go:804-819,938-944,1049-1055,1422-1427`). The new acceptance test puts both bindings on the same pool (`internal/provider/resource_stackweaver_identity_binding_test.go:546-571`), so it can pass while the documented procedure fails for the pool change that triggers replacement.
+PROPOSAL: Document a cross-pool move the current API and provider can complete, and prove it with a workspace on two distinct pools. If a move without fallback requires a separate capability, state that restriction and bring it to the owner.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context Owner summary, agent pool settings. Design D2, reset values. Acceptance Criteria AC-04 and Test Plan AC-04. `spec/resources/tfe_agent_pool.md:49-59` and `website/docs/r/agent_pool.html.markdown:57-72`.
+EVIDENCE: Stackweaver `70610744d` trims `cpu-limit` and `memory-limit` before validation and storage (`backend/internal/api/v2/handlers/agent_pools.go:954-966`). The provider sends configured strings verbatim and compares them verbatim with refreshed state (`internal/provider/resource_tfe_agent_pool.go:289-330,373-388,399-415`). A whitespace-only value can therefore clear a stored limit where the API permits a reset, and a padded valid quantity can keep planning an update after the server stores the trimmed value. The proof uses canonical quantities and literal `""`, so it misses both cases.
+PROPOSAL: Define how the provider handles whitespace in both limits while preserving literal `""` as the reset value. Prove that a whitespace-only input cannot clear an existing limit and that a valid configured limit converges after refresh.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `status` and `status_description`. Acceptance Criteria AC-01 through AC-12. Review Log.
+EVIDENCE: The R-8 revision at `6b9602c` changes Design and Test Plan while retaining `status: in-progress` and all twelve criterion ticks and evidence lines. The pinned `conventions/feature-documents.md`, Sections and Acceptance criteria, requires a move to `draft` before a normative revision and a reset of every criterion tick, evidence line and residual. The retained ticks present earlier results against a changed baseline.
+PROPOSAL: Put the revised baseline in `draft` and reset the criteria. Keep historical evidence in the Review Log and return to `planned` after the owner accepts the revised baseline.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Context Owner summary, permissions. Design D5. Test Plan AC-09. `spec/ephemeral-resources/stackweaver_agent_pool_jit_token.md:43-45` and `website/docs/ephemeral-resources/agent_pool_jit_token.html.markdown`, minting permissions.
+EVIDENCE: The JIT docs list a scoped organization key or a pool agent token as sufficient. At Stackweaver `70610744d`, `backend/internal/api/v2/handlers/agent_pools.go:811-853` also requires a user behind the credential who currently has permission to manage the organization's agent pools. The plan tests minting with the slot owner's credential, so a launcher operator following the scoped-credential guidance can still receive a 403 after the proof passes.
+PROPOSAL: Document both the scope and current user-permission requirements. Include a scoped-credential refusal in the proof and verify that the provider preserves the API's explanation.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2, failed create read-back. Acceptance Criteria AC-04. Test Plan AC-04. Task T19.
+EVIDENCE: `TestAgentPoolCreateReadBackFailureKeepsPool` builds prior state by hand and applies a different CPU limit. Its helper plans and applies without a refresh and clears `RequiresNew` before apply (`internal/provider/resource_stackweaver_agent_pool_native_test.go:226-297,507-519`). This new check can pass even if a real refresh fails to reconcile the pool or the subsequent Terraform plan calls for replacement.
+PROPOSAL: Refresh the actual state returned by the failed-read-back create. Assert that the refreshed state has the server's value and the real Terraform plan updates the same pool in place, then verify the apply sends only the native PATCH.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, run image deletion and replacement. Acceptance Criteria AC-12. Test Plan AC-12. Task T21. `spec/resources/stackweaver_run_image.md:44-55` and `website/docs/r/run_image.html.markdown:36-38`.
+EVIDENCE: D1 records that deleting a run image clears its selections, and Stackweaver `70610744d` implements the cascade in `backend/internal/api/v2/handlers/run_images.go:297-323`. The registry page says changing `kind` or `organization` replaces the image and gives no warning that the old object's consumers fall back to another image. The resource spec also omits that consequence, and AC-12's attribute-name checks can pass with both omissions.
+PROPOSAL: Explain the cascade in both resource documents and describe how to move compatible selections before removing the old image. Make AC-12 check that guidance.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D1, Optional attribute removal and `registry_credential_id` row. Test Plan AC-02. `spec/resources/stackweaver_pull_secret.md:35-55` and `website/docs/r/pull_secret.html.markdown:51-56`.
+EVIDENCE: The general removal rule promises that removing an optional argument clears it. Stackweaver `d3c04fd82` interprets `registry-credential-id: ""` as a clear, then refuses the PATCH when `reference` is false (`backend/internal/api/v2/handlers/pull_secrets.go:148-157,199-212`). An externally declared Secret can also refuse the credential field outright (`:298-299`). Creating a reference Secret without a credential, as AC-02's proof does, does not exercise either update.
+PROPOSAL: State the conditions under which removing the credential succeeds. Cover credential removal on update and the API's refusal when the Secret still requires it.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D7. Acceptance Criteria AC-11. Test Plan AC-11. Tasks T13 and T14.
+EVIDENCE: AC-11 promises every returned value and level for four object kinds. Its Test Plan row names an acceptance test that checks one setting per kind (`internal/provider/data_source_stackweaver_effective_settings_test.go:251-274`). The same file's `TestEffectiveSettingsDataSourceKinds` at lines 83-129 checks the complete maps, but the row leaves it out. Running the named proof alone can pass while a workspace loses its run image or identity binding from the lookup.
+PROPOSAL: Add the full-map unit test to the AC-11 proof and keep the live test for the inheritance and routing checks.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context Owner summary, validation and release paragraph. Frontmatter `status_description`. Tasks T17 through T22.
+EVIDENCE: The revised summary reports passing acceptance without identifying the earlier provider commit. T17 records the full run at `dbe14eb`, T20 records a narrower rerun after later changes, and T22 is still open. The same summary says release stays with the owner, while `AGENTS.md:63-71` and `.github/workflows/ci.yml:65-76` describe tagging and publishing automatically after a successful main build.
+PROPOSAL: Distinguish the earlier full run, the targeted rerun and the pending completion run. Explain that an authorized merge can trigger the automated provider release.
