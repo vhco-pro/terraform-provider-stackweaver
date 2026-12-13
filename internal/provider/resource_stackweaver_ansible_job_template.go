@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -333,8 +334,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Computed:    true,
 			},
 			"retention_days": schema.Int64Attribute{
-				Description: "Per-template job retention override. Omit to inherit the organization setting; 0 keeps jobs forever.",
+				Description: "Per-template job retention override in days. Omit, or remove, to inherit the organization setting; 0 keeps jobs forever. Must not be negative.",
 				Optional:    true,
+				Validators:  []validator.Int64{retentionRange{}},
 			},
 			"job_slice_count": schema.Int64Attribute{
 				Description: "Number of job slices. Defaults to 1; a value greater than 1 slices the launch.",
@@ -415,6 +417,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	// here before any request (R-12 F-02).
 	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
 		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := retentionError(plan.RetentionDays); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
 		return
 	}
 
@@ -541,6 +547,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		resp.Diagnostics.Append(d...)
 		return
 	}
+	if msg := retentionError(plan.RetentionDays); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
+		return
+	}
 
 	var state modelStackweaverAnsibleJobTemplate
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -591,7 +601,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    &timeoutSeconds,
 		AllowSimultaneous: &allowSimultaneous,
-		RetentionDays:     int64PtrFromPlan(plan.RetentionDays),
+		RetentionDays:     retentionForUpdate(plan.RetentionDays, state.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
 		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
@@ -646,4 +656,41 @@ func (r *resourceStackweaverAnsibleJobTemplate) Delete(ctx context.Context, req 
 // ImportState implements resource.ResourceWithImportState (import by id).
 func (r *resourceStackweaverAnsibleJobTemplate) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importAnsibleOrganization(ctx, req, resp, r.config.Organization)
+}
+
+// retentionForUpdate is what an update sends for retention_days: the configured value, or -1, the
+// API's clear value (playbooks.go:1334-1339 at 70610744d), when the configuration removes a value the
+// state holds, so the template inherits the organization setting again (R-16 F-04).
+func retentionForUpdate(plan, state types.Int64) *int {
+	if !plan.IsNull() && !plan.IsUnknown() {
+		v := int(plan.ValueInt64())
+		return &v
+	}
+	if plan.IsNull() && !state.IsNull() && !state.IsUnknown() {
+		clear := -1
+		return &clear
+	}
+	return nil
+}
+
+// retentionError refuses a known negative retention_days: the API reads a negative value as clearing
+// the override, so it would read back null and fail the apply.
+func retentionError(v types.Int64) string {
+	if v.IsNull() || v.IsUnknown() || v.ValueInt64() >= 0 {
+		return ""
+	}
+	return "retention_days must not be negative; remove the argument to inherit the organization setting."
+}
+
+// retentionRange applies retentionError at plan; a value only known at apply is refused there.
+type retentionRange struct{}
+
+func (retentionRange) Description(context.Context) string { return "must not be negative" }
+
+func (v retentionRange) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (retentionRange) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if msg := retentionError(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid retention_days", msg)
+	}
 }
