@@ -1026,11 +1026,11 @@ func TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber(t *testing.T
 	})
 }
 
-// TestAccStackweaverAnsibleSchedule_replacementMissingTarget proves the boundary R-20 F-03 states: a
-// well-formed UUID that names no job template passes the plan, which checks target syntax only;
-// Stackweaver checks existence and organization only on create, so the replacement's create is
-// refused with "job template not found", and in Terraform's default order the original schedule was
-// destroyed first.
+// TestAccStackweaverAnsibleSchedule_replacementMissingTarget proves the boundaries R-20 F-03 and R-21
+// F-02 state. A known type typo fails at plan and keeps the schedule. A well-formed UUID that names no
+// job template passes the plan, which checks target syntax only, and so does an invalid cron
+// expression, which only Stackweaver checks; both are refused on create, and in Terraform's default
+// order the original schedule was destroyed first.
 func TestAccStackweaverAnsibleSchedule_replacementMissingTarget(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -1054,44 +1054,64 @@ resource "stackweaver_ansible_inventory_source" "src" {
   name         = %[2]q
   source_type  = "aws"
 }
+
+resource "stackweaver_ansible_inventory_source" "src2" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "%[2]s-2"
+  source_type  = "aws"
+}
 `, org, inv)
+	schedule := func(typ, target, cron string) string {
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %q
+  %s
+  cron_expression = %q
+}
+`, name, typ, target, cron)
+	}
+	original := schedule("inventory_source", "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "0 4 * * *")
 	var originalID string
+	keep := func(s *terraform.State) error {
+		originalID = s.RootModule().Resources[addr].Primary.ID
+		return nil
+	}
+	answers := func(want int, when string) func() {
+		return func() {
+			_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != want {
+				t.Fatalf("%s: the original schedule answers %d, %v; want %d", when, status, err, want)
+			}
+		}
+	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
+			{Config: original, Check: keep},
 			{
-				Config: base + fmt.Sprintf(`
-resource "stackweaver_ansible_schedule" "s" {
-  name                = %q
-  type                = "inventory_source"
-  inventory_source_id = stackweaver_ansible_inventory_source.src.id
-  cron_expression     = "0 4 * * *"
-}
-`, name),
-				Check: func(s *terraform.State) error {
-					originalID = s.RootModule().Resources[addr].Primary.ID
-					return nil
-				},
+				// A known type typo fails at plan (R-21 F-02).
+				Config:      schedule("inventory-sync", "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "0 4 * * *"),
+				ExpectError: regexp.MustCompile(`value must be one of`),
 			},
 			{
-				Config: base + fmt.Sprintf(`
-resource "stackweaver_ansible_schedule" "s" {
-  name            = %q
-  type            = "job_template"
-  job_template_id = "5c1e0a3e-7d42-4b8f-9a10-00000000dead"
-  cron_expression = "0 4 * * *"
-}
-`, name),
+				// An invalid cron expression in a replacement is checked only by Stackweaver on create.
+				PreConfig:   answers(http.StatusOK, "after the type typo"),
+				Config:      schedule("inventory_source", "inventory_source_id = stackweaver_ansible_inventory_source.src2.id", "61 * * * *"),
+				ExpectError: regexp.MustCompile(`invalid\s+cron\s+expression`),
+			},
+			{
+				PreConfig: answers(http.StatusNotFound, "after the invalid cron replacement"),
+				Config:    original,
+				Check:     keep,
+			},
+			{
+				Config:      schedule("job_template", `job_template_id = "5c1e0a3e-7d42-4b8f-9a10-00000000dead"`, "0 4 * * *"),
 				ExpectError: regexp.MustCompile(`job\s+template\s+not\s+found`),
 			},
 			{
-				PreConfig: func() {
-					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
-					if err != nil || status != http.StatusNotFound {
-						t.Fatalf("the original schedule after the refused replacement answers %d, %v; want 404 (destroyed first)", status, err)
-					}
-				},
-				Config: base,
+				PreConfig: answers(http.StatusNotFound, "after the missing-target replacement"),
+				Config:    base,
 			},
 		},
 	})
