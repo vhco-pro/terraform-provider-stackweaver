@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 
@@ -828,6 +829,101 @@ data "stackweaver_effective_settings" "w" {
 					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
 					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace"),
 				),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverIdentityBinding_replaceInheritedOnInventory proves the replacement procedure for
+// an object that only inherits (R-16 F-01): a non-VCS inventory resolves its project's binding at
+// level project, Stackweaver refuses a direct identity-binding-id on it, and replacing the binding
+// at the project moves the inventory, which then resolves the replacement's id, still at level
+// project, before the old binding is removed.
+func TestAccStackweaverIdentityBinding_replaceInheritedOnInventory(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	pool := testAccAgentPoolFixture(t)
+	oldName, newName, projName, invName := testAccName("rinv-old"), testAccName("rinv-new"), testAccName("rinv"), testAccName("rinv-inv")
+	binding := func(label, name string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_identity_binding" %q {
+  agent_pool_id   = %q
+  name            = %q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-rinv"
+  reference       = true
+}
+`, label, pool, name)
+	}
+	config := func(bindings, selected string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+%[2]s
+resource "stackweaver_project" "p" {
+  organization        = %[1]q
+  name                = %[3]q
+  identity_binding_id = stackweaver_identity_binding.%[5]s.id
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[4]q
+}
+
+data "stackweaver_effective_settings" "inv" {
+  object     = "inventory"
+  id         = stackweaver_ansible_inventory.inv.id
+  depends_on = [stackweaver_project.p]
+}
+`, org, bindings, projName, invName, selected)
+	}
+	const eff = "data.stackweaver_effective_settings.inv"
+	var ids testAccIDs
+	tfresource.Test(t, tfresource.TestCase{
+		CheckDestroy:             ids.gone("/identity-bindings/"),
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config(binding("old", oldName), "old"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record("stackweaver_identity_binding.old"),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.old", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "project"),
+					func(s *terraform.State) error {
+						// The inventory only inherits: a direct selection is refused.
+						inv, err := testAccStateID(s, "stackweaver_ansible_inventory.inv")
+						if err != nil {
+							return err
+						}
+						out, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/inventories/"+inv, map[string]any{"data": map[string]any{
+							"type": "ansible-inventories", "attributes": map[string]any{"identity-binding-id": s.RootModule().Resources["stackweaver_identity_binding.old"].Primary.ID},
+						}}, os.Getenv("TFE_TOKEN"))
+						if err != nil {
+							return err
+						}
+						if status != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out), "identity-binding-id is set only on an inventory of type vcs") {
+							return fmt.Errorf("a direct binding on a static inventory answered %d %v, want 422 with the VCS-only rule", status, out)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// The replacement is added and the project, the level the inventory inherits from,
+				// points at it.
+				Config: config(binding("old", oldName)+binding("new", newName), "new"),
+				Check: tfresource.ComposeAggregateTestCheckFunc(ids.record("stackweaver_identity_binding.new"),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "project"),
+				),
+			},
+			{
+				// Only now is the old binding removed.
+				Config: config(binding("new", newName), "new"),
+				Check:  tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
 			},
 		},
 	})
