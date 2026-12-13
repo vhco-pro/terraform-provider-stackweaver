@@ -216,7 +216,7 @@ func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) strin
 	}
 	for _, other := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID} {
 		if !other.IsNull() && !other.IsUnknown() {
-			return "an inventory_sync schedule takes only inventory_id; remove job_template_id, inventory_source_id, playbook_id and workflow_id"
+			return "an inventory_sync schedule takes only inventory-id. Set only the inventory_id argument, and remove job_template_id, inventory_source_id, playbook_id and workflow_id."
 		}
 	}
 	return ""

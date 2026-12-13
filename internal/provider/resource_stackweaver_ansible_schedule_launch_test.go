@@ -104,7 +104,7 @@ func TestScheduleConfigUpgradeV0(t *testing.T) {
 // TestScheduleInventorySyncTargetRule pins the API's rule that an inventory_sync schedule takes only
 // inventory-id: another target with that type fails at plan with the API's sentence.
 func TestScheduleInventorySyncTargetRule(t *testing.T) {
-	const want = "an inventory_sync schedule takes only inventory_id"
+	const want = "an inventory_sync schedule takes only inventory-id"
 	set, unset := types.StringValue("id-1"), types.StringNull()
 	for _, c := range []struct {
 		name    string

@@ -377,7 +377,7 @@ resource "stackweaver_ansible_schedule" "s" {
 }
 `, org),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`an\s+inventory_sync\s+schedule\s+takes\s+only\s+inventory_id`),
+				ExpectError: regexp.MustCompile(`an\s+inventory_sync\s+schedule\s+takes\s+only\s+inventory-id`),
 			},
 		},
 	})

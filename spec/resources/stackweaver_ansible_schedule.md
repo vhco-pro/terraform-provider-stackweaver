@@ -42,7 +42,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |
 | `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow` |
-| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a repository and path that has synced successfully once, else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails at plan with "an inventory_sync schedule takes only inventory_id", the API's own rule |
+| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a repository and path that has synced successfully once, else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails at plan with the API's own sentence "an inventory_sync schedule takes only inventory-id" |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
 | `timezone` | string | Required | no | `UTC` | no | IANA tz (e.g. `America/New_York`); server default `UTC` |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
