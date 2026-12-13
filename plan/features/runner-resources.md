@@ -781,6 +781,7 @@ session). Each has its own issue, marked as next up.
 | 2026-12-13 | R-15 | spec | `08be726` | gpt-6.2-sol | procedural | scoped re-review of the R-14 revision: 2 blocking, 4 should-fix; revising |
 | 2026-12-13 | R-16 | spec | `4dae9fa` | gpt-6.2-sol | procedural | scoped re-review of the R-15 revision: 1 blocking, 3 should-fix; revising |
 | 2026-12-13 | R-17 | spec | `d32ef11` | gpt-6.2-sol | procedural | scoped re-review of the R-16 revision: 3 blocking, 2 should-fix; revising |
+| 2026-12-13 | R-18 | spec | `8724575` | gpt-6.2-sol | procedural | scoped re-review of the R-17 revision: 3 blocking, 1 should-fix; revising, with the cross-pool guide for non-Terraform consumers narrowed to a stated limit |
 
 ### R-1
 
@@ -1663,3 +1664,33 @@ SEVERITY: should-fix
 WHERE: Design D4. Acceptance Criteria AC-07. Test Plan AC-07. `spec/data-sources/stackweaver_identity_binding.md:52-67`.
 EVIDENCE: AC-07 says `agent_pool_id` or `hosted` resolves the ambiguity. D4 and the per-source spec explain that `hosted = false` can still match multiple customer pools. The AC-07 proof covers that collision, but omits the criterion's no-match case even though `TestIdentityBindingLookupNoMatch` exists at `internal/provider/data_source_stackweaver_identity_binding_test.go:257`.
 PROPOSAL: State that the filter succeeds when it leaves exactly one candidate, and name `TestIdentityBindingLookupNoMatch` in the proof.
+
+### R-18
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary. Design D1, shared binding moves. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:144-154`. `spec/resources/stackweaver_identity_binding.md:94-101`.
+EVIDENCE: The R-17 revision says changing a parent binding moves inheriting VCS file syncs to the new pool. Stackweaver `70610744d` places each sync when it queues the work item and resolves the binding again when issuing the job token. `TestFileSyncIdentity_SelectionChangedBeforeTheClaim` queues a sync on pool A, changes the project to a pool B binding, and expects the token request on pool A to fail with 409 (`backend/internal/api/v2/handlers/runner_agent_bindings_test.go:200-225`). The AC-12 test requests each sync after the parent change, so it can pass while already queued syncs fail.
+PROPOSAL: State that the parent change moves newly queued syncs. Tell operators to let old-pool syncs finish before switching or request failed syncs again after the switch, and include the queued-before-switch case in the AC-12 check.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1, shared binding moves and direct Ansible selections. Test Plan AC-12. `website/docs/r/identity_binding.html.markdown:86-89,136-154`. `spec/resources/stackweaver_identity_binding.md:72-101`.
+EVIDENCE: The cross-pool procedure tells operators to move every inheriting consumer first, then says an inheriting VCS inventory moves with its parent. It also gives an identity-only PATCH for direct Ansible selections without explaining how to move the execution pool. At Stackweaver `70610744d`, a job template's PATCH checks its binding against its resulting pool and accepts an `agent-pool` relationship in the same request (`backend/internal/api/v2/handlers/ansible/playbooks.go:1185-1214,1388-1403,1426-1428`). A dynamic inventory source instead takes its pool from the execution defaults, and its runner checks the source's binding against that pool when issuing the job token (`core/services/ansible/work_items.go:718-723`, `backend/internal/api/v2/handlers/runner_agent_bindings.go:157-170,195-198`). A source can read back the intended binding ID and still fail its sync.
+PROPOSAL: Give a cross-pool procedure for each Ansible consumer. Cover the combined template update, the source's execution defaults and sync check, and the destination checks for VCS inventories that stay inherited.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2, refresh and update failure handling. Test Plan AC-04. `spec/resources/tfe_agent_pool.md:81-96`. `website/docs/r/agent_pool.html.markdown:91-94`.
+EVIDENCE: D2 says a refresh whose native read fails keeps the last known settings. If an update's native PATCH is refused and its read-back also fails, `resourceTFEAgentPoolUpdate` returns both errors without preserving prior native values (`internal/provider/resource_tfe_agent_pool.go:228-257`). SDKv2 v2.41.1 returns `data.State()` alongside the update error and uses the planned diff for values the provider did not set unless partial mode is enabled (`helper/schema/resource.go:976-994`, `helper/schema/resource_data.go:453-468`). A subsequent refresh with the same read failure can therefore retain a refused value as the last known setting and produce no corrective diff. The AC-04 failure tests cover create and refresh separately.
+PROPOSAL: Define what state an update saves when its native write and read-back both fail. Add a test that refuses a native setting, fails the read-back and the next refresh, and checks that the refused value never becomes the last confirmed value.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Background on pull Secrets. Design D1, pull Secret destroy. Test Plan AC-12. Task T16, Stackweaver provider plan table.
+EVIDENCE: The Stackweaver provider plan cited by T16 says a pull Secret declared by another manager rejects deletion with 409 (`f60bade30`, `docs/internal/plans/features/terraform/terraform-provider-stackweaver-plan.md:250`). The API refuses deletion only when `DeclaredExternally` is true and `Reference` is false (`70610744d`, `backend/internal/api/v2/handlers/pull_secrets.go:321-338`). D1 describes that distinction correctly. AC-12 checks the provider's resource spec and registry page but can pass with the incorrect refusal rule in the Stackweaver table.
+PROPOSAL: Correct the Stackweaver table's deletion rule and include the externally declared reference case in the AC-12 documentation check.
