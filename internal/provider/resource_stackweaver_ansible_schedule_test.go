@@ -422,3 +422,67 @@ func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) 
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_extraVarsMerge proves R-7 F-03 under AC-05: a schedule's
+// extra_vars override the template's key by key when the schedule launches, a template key the
+// schedule leaves out still reaches the job, and a schedule without extra_vars launches with the
+// template's values. The check reads the launched job's merged extra-vars through the API.
+func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-merge")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(launch string) string {
+		return strings.Replace(testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], launch),
+			"  name         = "+fmt.Sprintf("%q", name)+"\n}\n\nresource \"stackweaver_ansible_schedule\"",
+			"  name         = "+fmt.Sprintf("%q", name)+"\n  extra_vars   = { tf_acc_keep = \"template\", tf_acc_over = \"template\" }\n}\n\nresource \"stackweaver_ansible_schedule\"", 1)
+	}
+	launched := func(want map[string]string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			rs, ok := s.RootModule().Resources[addr]
+			if !ok {
+				return fmt.Errorf("%s not in state", addr)
+			}
+			if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+rs.Primary.ID+"/actions/run-now", nil, os.Getenv("TFE_TOKEN")); err != nil || status != http.StatusOK {
+				return fmt.Errorf("run-now: status %d: %v", status, err)
+			}
+			sched, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading the schedule: status %d: %v", status, err)
+			}
+			job := testAccRelationshipID(sched, "last-job")
+			if job == "" {
+				return fmt.Errorf("the schedule names no last job after run-now")
+			}
+			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/jobs/"+job, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading job %s: status %d: %v", job, status, err)
+			}
+			vars, _ := testAccAttribute(out, "extra-vars").(map[string]any)
+			for k, v := range want {
+				if vars[k] != v {
+					return fmt.Errorf("job %s extra var %s = %v, want %q (extra-vars %v)", job, k, vars[k], v, vars)
+				}
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config("  extra_vars = { tf_acc_over = \"schedule\" }\n"),
+				Check:  launched(map[string]string{"tf_acc_keep": "template", "tf_acc_over": "schedule"}),
+			},
+			{
+				Config: config(""),
+				Check:  launched(map[string]string{"tf_acc_keep": "template", "tf_acc_over": "template"}),
+			},
+		},
+	})
+}

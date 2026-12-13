@@ -47,7 +47,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `timezone` | string | Required | no | `UTC` | no | IANA tz (e.g. `America/New_York`); server default `UTC` |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
 | `end_date_time` | string (RFC3339) | Optional | yes | - | no | schedule stops after this instant; the update document carries no window |
-| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only (plan-time check); key `extra_vars` of the wire `config` object; a non-string value stored by another client reads back as its JSON text |
+| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only (plan-time check); key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); a non-string value stored by another client reads back as its JSON text |
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |

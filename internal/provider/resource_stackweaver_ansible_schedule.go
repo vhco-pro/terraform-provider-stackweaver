@@ -385,7 +385,8 @@ func scheduleSchema(version int64) schema.Schema {
 		PlanModifiers: forceNewString,
 	}
 	sch.Attributes["extra_vars"] = schema.MapAttribute{
-		Description: "Extra variables the launched job gets in place of the job template's. Only a job_template schedule takes launch values. " +
+		Description: "Extra variables merged key by key over the job template's when the schedule launches: a key set here wins, a template key left out still applies, " +
+			"and an omitted or empty map leaves the template's variables as they are. Variable sets marked priority still win. Only a job_template schedule takes launch values. " +
 			"Values are strings; a non-string value stored by another client reads back as its JSON text.",
 		ElementType: types.StringType,
 		Optional:    true,

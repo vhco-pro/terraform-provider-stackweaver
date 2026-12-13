@@ -81,8 +81,11 @@ The following arguments are supported:
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
   schedule (not updatable in place).
-* `extra_vars` - (Optional) Map of extra variables the launched job gets in place of the job template's.
-  Values are strings; a non-string value stored by another client reads back as its JSON text.
+* `extra_vars` - (Optional) Map of extra variables merged over the job template's, key by key, when the
+  schedule launches: a key set here wins, a template key left out still applies, and leaving the
+  argument out (or an empty map) launches with the template's variables. Variable sets marked
+  priority still win over both. Values are strings; a non-string value stored by another client reads
+  back as its JSON text.
 * `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
