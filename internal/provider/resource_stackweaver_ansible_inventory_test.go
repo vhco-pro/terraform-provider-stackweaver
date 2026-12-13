@@ -183,3 +183,74 @@ func TestAccStackweaverAnsibleInventory_identityBinding(t *testing.T) {
 		},
 	})
 }
+
+// TestInventoryEffectiveType pins R-17 F-04: the binding rule judges the configured type, else the
+// state's type on an update, else the static default on a create.
+func TestInventoryEffectiveType(t *testing.T) {
+	s := types.StringValue
+	for _, c := range []struct {
+		name                string
+		config, state, want types.String
+	}{
+		{"configured", s("vcs"), s("static"), s("vcs")},
+		{"omitted on update", types.StringNull(), s("vcs"), s("vcs")},
+		{"omitted on create", types.StringNull(), types.StringNull(), s("static")},
+		{"unknown", types.StringUnknown(), s("vcs"), types.StringUnknown()},
+	} {
+		if got := inventoryEffectiveType(c.config, c.state); !got.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAccStackweaverAnsibleInventory_bindingWithoutType proves R-17 F-04: a VCS inventory imported
+// and managed without a type argument can set and change identity_binding_id.
+func TestAccStackweaverAnsibleInventory_bindingWithoutType(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	_, _, bindings := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	name := testAccName("inv-notype")
+	id := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": name, "inventory-type": "vcs"}, nil, "/ansible/inventories/%s")
+	addr := "stackweaver_ansible_inventory.inv"
+	config := func(binding string) string {
+		extra := ""
+		if binding != "" {
+			extra = fmt.Sprintf("  identity_binding_id = %q\n", binding)
+		}
+		return fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %q
+  name         = %q
+%s}
+`, org, name, extra)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:             config(""),
+				ResourceName:       addr,
+				ImportState:        true,
+				ImportStateId:      org + "/" + id,
+				ImportStatePersist: true,
+			},
+			{
+				Config: config(bindings[0]),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(bindings[0])),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("type"), knownvalue.StringExact("vcs")),
+				},
+			},
+			{
+				Config: config(bindings[1]),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("identity_binding_id"), knownvalue.StringExact(bindings[1])),
+				},
+			},
+		},
+	})
+}
