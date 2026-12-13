@@ -770,7 +770,8 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `9606537`; `TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber` passes on slot 4. It pins existing behaviour, so it was not watched failing.
 - [x] T86 `spec/resources/stackweaver_ansible_credential.md`, `internal/provider/resource_stackweaver_ansible_credential_test.go` - R-19 F-06: the spec's overview, secret section and wire contract (D4, AC-04)
       Evidence (pre-acceptance): `TestCredentialSpecDescribesPassword` failed on the old spec, then passed after `b8295ee`.
-- [ ] T87 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+- [x] T87 pre-acceptance run for this revision - every `TestAccStackweaverAnsible*` test on slot 4 (AC-01 to AC-10)
+      Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-13, provider code at `b8295ee` (head `65197aa`): 24 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 
 ## Open Questions
 
