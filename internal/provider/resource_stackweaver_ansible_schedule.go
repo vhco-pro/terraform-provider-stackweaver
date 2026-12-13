@@ -404,7 +404,7 @@ func scheduleSchema(version int64) schema.Schema {
 		Optional:    true,
 	}
 	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
-		Description: "The work item the last run requested, for inventory sync schedules; empty otherwise.",
+		Description: "The work item recorded for the last run, when one exists: inventory_sync, inventory_source and playbook_sync runs request a work item; job_template runs record a job (last_job_id) and workflow runs neither, so it is empty for them.",
 		Computed:    true,
 	}
 	sch.Attributes["last_run_error"] = schema.StringAttribute{
