@@ -127,14 +127,16 @@ var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
 // at apply, where every value is known (R-14 F-03).
 func (lv scheduleLaunchValues) any() bool {
 	set := func(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
-	return set(lv.ExtraVars) || set(lv.Limit) || set(lv.Tags) || set(lv.SkipTags)
+	// A typed null inside the dynamic extra_vars, such as tomap(null), is omitted like a literal null.
+	vars := set(lv.ExtraVars) && !lv.ExtraVars.IsUnderlyingValueNull()
+	return vars || set(lv.Limit) || set(lv.Tags) || set(lv.SkipTags)
 }
 
 // config builds the config object: an empty, non-nil map when no value is set, so an update
 // always replaces the stored config.
 func (lv scheduleLaunchValues) config(ctx context.Context) (map[string]any, error) {
 	out := map[string]any{}
-	if !lv.ExtraVars.IsNull() && !lv.ExtraVars.IsUnknown() {
+	if !lv.ExtraVars.IsNull() && !lv.ExtraVars.IsUnknown() && !lv.ExtraVars.IsUnderlyingValueNull() {
 		vars, err := ansibleVarsToRequest(lv.ExtraVars)
 		if err != nil {
 			return nil, err

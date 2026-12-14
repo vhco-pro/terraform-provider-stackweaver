@@ -484,3 +484,24 @@ func TestScheduleLateTypeLaunchChecks(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleTypedNullExtraVarsIsOmitted pins R-13's AC-08 finding: extra_vars = tomap(null), a typed
+// null inside the dynamic value, is an omitted launch value like a literal null, so a playbook_sync
+// schedule is not refused and a job_template schedule's config carries no extra_vars.
+func TestScheduleTypedNullExtraVarsIsOmitted(t *testing.T) {
+	typedNull := types.DynamicValue(types.MapNull(types.StringType))
+	if d := testScheduleValidate(t, types.StringValue("playbook_sync"), typedNull); d.HasError() {
+		t.Errorf("playbook_sync with extra_vars = tomap(null): %v, want no refusal", d)
+	}
+	lv := scheduleLaunchValues{ExtraVars: typedNull, Limit: types.StringValue("web"), Tags: types.StringNull(), SkipTags: types.StringNull()}
+	cfg, err := lv.config(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["extra_vars"]; ok || cfg["limit"] != "web" {
+		t.Errorf("config = %#v, want limit alone", cfg)
+	}
+	if (scheduleLaunchValues{ExtraVars: typedNull, Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull()}).any() {
+		t.Error("a typed null extra_vars counts as a launch value")
+	}
+}
