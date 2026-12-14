@@ -433,6 +433,30 @@ None.
 | 2026-12-14 | R-5 | spec | `354a98b` | gpt-6.2-sol | procedural | 3 blocking; convergence trigger fired (3 after 1); owner chose keep going (relayed by the orchestrator), all applied in the next commit |
 | 2026-12-14 | R-6 | spec | `9a96491` | gpt-6.2-sol | procedural | 2 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-7 | spec | `447dcdc` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
+| 2026-12-14 | R-8 | spec | `dc7c695` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (test-plan and upgrade-note points, applied in place under the orchestrator's standing instruction after R-5); all applied in the next commit |
+
+### R-8
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D1 and D4, Acceptance Criteria AC-03 and AC-08, Test Plan AC-03 and AC-08
+EVIDENCE: The new late-type fixture in AC-03 requires the existing schedule-type refusal when `type` resolves to `playbook_sync`, then applies the D4 diagnostic assertion to “each failure.” The existing refusal has its own text and no attribute path (`internal/provider/resource_stackweaver_ansible_schedule.go:267-271,796-798`). A correct implementation cannot satisfy both assertions for that case. The new fixture also uses only an object, so it can pass even if Create skips the deferred shape check.
+PROPOSAL: Apply the exact D4 root-path assertion only to precision failures and assert the existing schedule-type refusal separately. Add a case where an unknown `type` resolves to `job_template` with scalar `extra_vars` and require the shape refusal before any request.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D3 and D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: D5 now promises that a legacy schedule can migrate by configuring the rounded number Stackweaver stored. In v0.6.0, `internal/provider/stackweaver_json.go:23-32,47-79` decodes the request through `float64` but can retain the original JSON digits in state even after refresh. The revised AC-04 row tests legacy numeric JSON only with `3` and reserves its large-integer case for string maps. Those checks can pass if the new refresh compares through `float64`, keeps `9007199254740993` in state, and plans an update against a configuration matching the server's `9007199254740992`.
+PROPOSAL: Add a version-0 schedule fixture with the original digits in state and the rounded number on the server. Require a refreshed plan with `extra_vars = { big = 9007199254740992 }` to be empty and assert that state holds the rounded number.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: The revised summary and D7 limit their migration advice to numeric literals. A v0.7.2 configuration such as `variables = { big = var.big }` with `var.big` typed as a number also passed through a string map (`v0.7.2:internal/provider/resource_stackweaver_ansible_host.go:154-158`). Under D4 it can now fail, and quoting the expression would store the text `var.big` instead of its value. For legacy schedules, D5 offers preserving the rounded number or choosing a string, then ends by directing the user to write a string. The documentation check requires only the quoting advice.
+PROPOSAL: Cover numeric expressions with `tostring(...)` where the goal is to preserve the old string. Require the upgrade note and its proof to distinguish that case from a legacy schedule, where configuring the stored number preserves its type and quoting the original digits changes it.
 
 ### R-7
 
