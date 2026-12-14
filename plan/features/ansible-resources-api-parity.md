@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Draft revision after spec reviews R-7 to R-31; five R-8 findings deferred by the owner on 2026-12-13 (D-01 to D-05); the schedule enabled argument moved to a follow-up (D-06) until Stackweaver #1324; criteria reset; a scoped spec re-review and owner re-acceptance remain."
+status: in-progress
+status_description: "Accepted by the owner at 214fc4c on 2026-12-14 under option B (R-32 findings deferred: #73, #74, #55); provider main with G2 merged; criteria evidence, then an implementation review."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
