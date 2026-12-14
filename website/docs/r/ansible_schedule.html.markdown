@@ -137,8 +137,12 @@ recreate the target first.
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
-the original, so the plan fails with the same guidance. A replacement you force with `terraform apply -replace`, and a
-destroy, are not checked: save the stored config first (see Import).
+the original, so the plan fails with the same guidance. This also holds for a replacement Terraform
+selects outside the schedule's own arguments, through `lifecycle.replace_triggered_by`,
+`terraform apply -replace` or a tainted schedule. That check needs the schedule id the provider records
+in Terraform state when it creates, updates or refreshes the schedule, so a plan run with
+`-refresh=false` on state last written by provider 0.7.x and earlier does not make it. A destroy is not
+checked: save the stored config first (see Import).
 
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
@@ -252,8 +256,7 @@ apply. Remove or
 correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
 again.
 
-Terraform cannot keep a value it cannot represent. Before you force a replacement with
-`terraform apply -replace` or destroy a schedule whose stored config may hold such values, save that
-config first (read the schedule through the API, `GET /api/v2/ansible/schedules/<id>`): the provider
-refuses replacements your configuration causes, but it cannot tell a forced replacement or a destroy
+Terraform cannot keep a value it cannot represent. Before you destroy a schedule whose stored config
+may hold such values, save that config first (read the schedule through the API,
+`GET /api/v2/ansible/schedules/<id>`): the provider refuses replacements, but it cannot tell a destroy
 from an intended one.

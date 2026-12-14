@@ -1838,3 +1838,96 @@ resource "terraform_data" "type" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_triggeredReplacementKeepsConfig proves #74 against a live API: a
+// schedule whose stored config holds a key an older Stackweaver accepted (written straight into the
+// slot database, since the current API refuses it) is not replaced through
+// lifecycle.replace_triggered_by: the plan fails and the schedule keeps its id and config. Once the
+// config is clean, the same trigger replaces it.
+func TestAccStackweaverAnsibleSchedule_triggeredReplacementKeepsConfig(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
+	org := testAccOrganization()
+	inv, name := testAccName("inv-trig"), testAccName("sched-trig")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	config := func(trigger string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "terraform_data" "trigger" {
+  input = %[4]q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.trigger]
+  }
+}
+`, org, inv, name, trigger)
+	}
+	var id string
+	storedConfig := func() string {
+		return testAccSlotSQL(t, fmt.Sprintf("select config::text from ansible_schedules where id = '%s'", id))
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: config("a"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{"forks": 5}'::jsonb where id = '%s'`, id))
+					return nil
+				},
+			},
+			{
+				Config:      config("b"),
+				ExpectError: regexp.MustCompile(`(?s)forks.*replace_triggered_by`),
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token); err != nil || status != http.StatusOK {
+						t.Fatalf("after the refused plan the schedule answers %d, %v; want 200", status, err)
+					}
+					if got := storedConfig(); !strings.Contains(got, `"forks": 5`) {
+						t.Fatalf("after the refused plan the stored config is %s; want forks kept", got)
+					}
+					testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{}'::jsonb where id = '%s'`, id))
+				},
+				Config: config("b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got == id {
+						return fmt.Errorf("schedule id = %s, want a replacement once the config is clean", got)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

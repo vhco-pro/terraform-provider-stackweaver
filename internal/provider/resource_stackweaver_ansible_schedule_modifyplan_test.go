@@ -173,3 +173,44 @@ func TestSchedulePlanRefusesUnknownType(t *testing.T) {
 		t.Errorf("a known type: %v, want no refusal", resp.Diagnostics)
 	}
 }
+
+// TestScheduleReplacedConfigRefusal pins #74: the create half of a replacement Terraform selects
+// outside the provider's plan (lifecycle.replace_triggered_by, -replace) reads the replaced schedule
+// named in private state and fails while its stored config holds values Terraform cannot manage; a
+// clean config, a schedule that is gone, and a first create (no private id) pass.
+func TestScheduleReplacedConfigRefusal(t *testing.T) {
+	if got := scheduleReplacedID([]byte(`{"id":"sch-1"}`)); got != "sch-1" {
+		t.Errorf("scheduleReplacedID = %q, want sch-1", got)
+	}
+	for _, raw := range []string{"", "null", "{}", "not json"} {
+		if got := scheduleReplacedID([]byte(raw)); got != "" {
+			t.Errorf("scheduleReplacedID(%q) = %q, want none", raw, got)
+		}
+	}
+	refusal := func(api *modifyPlanAPI, id string) []string {
+		t.Helper()
+		srv := httptest.NewServer(api)
+		t.Cleanup(srv.Close)
+		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &resourceStackweaverAnsibleSchedule{}
+		r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &resource.ConfigureResponse{})
+		var details []string
+		for _, d := range r.replacedConfigRefusal(context.Background(), id).Errors() {
+			details = append(details, d.Detail())
+		}
+		return details
+	}
+	got := refusal(&modifyPlanAPI{config: `{"limit":"web","forks":5}`}, "sch-1")
+	if len(got) != 1 || !strings.Contains(got[0], "forks") || !strings.Contains(got[0], "replace_triggered_by") {
+		t.Fatalf("errors = %v, want one refusal naming forks and replace_triggered_by", got)
+	}
+	if got := refusal(&modifyPlanAPI{config: `{"limit":"web"}`}, "sch-1"); len(got) != 0 {
+		t.Errorf("a clean config: %v, want the replacement allowed", got)
+	}
+	if got := refusal(&modifyPlanAPI{config: `{"forks":5}`}, "sch-gone"); len(got) != 0 {
+		t.Errorf("a schedule that is gone: %v, want the replacement allowed", got)
+	}
+}

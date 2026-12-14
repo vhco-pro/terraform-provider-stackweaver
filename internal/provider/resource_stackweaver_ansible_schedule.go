@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"io"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -609,10 +610,86 @@ func scheduleUnknownTypeError(state, plan types.String) string {
 		"to change the type, give the new type as a known value."
 }
 
+// schedulePrivateKey names the private state entry Create, Read and Update write: the id of the
+// schedule the resource instance manages, as {"id":"..."}. Terraform hands a resource's private state
+// to the second plan call of a replacement, the one with a null prior state, so ModifyPlan can tell a
+// replacement's create from a first create there (#74).
+const schedulePrivateKey = "schedule"
+
+// privateSetter is the SetKey half of the framework's private state, which a response hands as a
+// pointer to an internal type.
+type privateSetter interface {
+	SetKey(context.Context, string, []byte) diag.Diagnostics
+}
+
+// scheduleSetPrivate records the managed schedule's id under schedulePrivateKey. The framework always
+// hands an initialized private state; a response a unit test builds by hand has none, and is skipped.
+func scheduleSetPrivate(ctx context.Context, private privateSetter, id string) diag.Diagnostics {
+	if v := reflect.ValueOf(private); !v.IsValid() || v.IsNil() {
+		return nil
+	}
+	b, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		var diags diag.Diagnostics
+		diags.AddError("Error recording the schedule id", err.Error())
+		return diags
+	}
+	return private.SetKey(ctx, schedulePrivateKey, b)
+}
+
+// scheduleReplacedID returns the id schedulePrivateKey holds, or "".
+func scheduleReplacedID(raw []byte) string {
+	var v struct {
+		ID string `json:"id"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return v.ID
+}
+
+// replacedConfigRefusal guards the create half of a replacement Terraform selects outside the
+// provider's plan, through lifecycle.replace_triggered_by or -replace: its plan has a null prior state,
+// so replacementRefusals never runs. While the replaced schedule's stored config holds values
+// Terraform cannot manage, the replacement would create the schedule without them and delete their
+// only copy, so the plan fails (#74). A schedule that is gone (404) has nothing to protect.
+func (r *resourceStackweaverAnsibleSchedule) replacedConfigRefusal(ctx context.Context, id string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	client, err := r.client()
+	if err != nil {
+		return diags
+	}
+	current, err := stackweaver.NewAnsibleSchedulesService(client).Read(ctx, id)
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			return diags
+		}
+		diags.AddError("Error reading ansible schedule", err.Error())
+		return diags
+	}
+	if issues := scheduleConfigIssues(ctx, current.Config); issues != "" {
+		diags.AddError("Schedule config holds values Terraform cannot manage",
+			scheduleLegacyConfigDetail(id, issues)+" This plan replaces the schedule (for example through "+
+				"lifecycle.replace_triggered_by or -replace); a replacement creates the schedule from extra_vars, limit, "+
+				"tags and skip_tags only and deletes the original, so this plan is refused as well.")
+	}
+	return diags
+}
+
 // ModifyPlan refuses an existing schedule whose type (scheduleUnknownTypeError) or own target
-// (scheduleUnknownTargetError) is unknown at plan.
+// (scheduleUnknownTargetError) is unknown at plan, and a replacement while the stored config holds
+// values Terraform cannot manage (replacementRefusals, and replacedConfigRefusal for a replacement
+// Terraform selects outside the provider's plan).
 func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	if req.State.Raw.IsNull() {
+		raw, d := req.Private.GetKey(ctx, schedulePrivateKey)
+		resp.Diagnostics.Append(d...)
+		if id := scheduleReplacedID(raw); id != "" && !resp.Diagnostics.HasError() {
+			resp.Diagnostics.Append(r.replacedConfigRefusal(ctx, id)...)
+		}
 		return
 	}
 	var typ types.String
@@ -1072,6 +1149,7 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
+	resp.Diagnostics.Append(scheduleSetPrivate(ctx, resp.Private, schedule.ID)...)
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -1119,6 +1197,7 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 		resp.Diagnostics.AddWarning("Schedule config holds values Terraform cannot manage", scheduleLegacyConfigDetail(id, issues))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, state, false))...)
+	resp.Diagnostics.Append(scheduleSetPrivate(ctx, resp.Private, schedule.ID)...)
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -1197,6 +1276,7 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
+	resp.Diagnostics.Append(scheduleSetPrivate(ctx, resp.Private, schedule.ID)...)
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

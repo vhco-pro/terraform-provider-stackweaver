@@ -22,6 +22,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -264,3 +266,23 @@ func (c *testAccIDs) gone(prefix string) func(*terraform.State) error {
 		return nil
 	}
 }
+
+// testAccSlotSQL runs one statement in the Stackweaver worktree slot's own database, named by
+// STACKWEAVER_ACC_SLOT_DB (sw_wt_<N>, never slot 0's), through the shared Postgres container. Tests
+// use it only to store a row an older Stackweaver accepted and the current API refuses, and only on
+// rows they created.
+func testAccSlotSQL(t *testing.T, statement string) string {
+	t.Helper()
+	db := testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")[0]
+	if !slotDBName.MatchString(db) {
+		t.Fatalf("STACKWEAVER_ACC_SLOT_DB = %q, want a worktree slot database sw_wt_<N> with N >= 1", db)
+	}
+	out, err := exec.Command("docker", "exec", "-i", "postgres", "psql", "-U", "iac", "-d", db, "-tAq",
+		"-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput()
+	if err != nil {
+		t.Fatalf("psql in %s: %v: %s", db, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+var slotDBName = regexp.MustCompile(`^sw_wt_[1-9][0-9]*$`)

@@ -100,9 +100,15 @@ is not a string fails the upgrade with an error naming the schedule, rather than
   `scheduleLaunchValuesLenient`, R-28 F-02, R-29 F-02). A plan that replaces the schedule (a type,
   date window or target change, `scheduleReplacementPlanned`) reads the schedule too and fails while
   its stored config holds such values, because the replacement's create sends only the four typed
-  values and the delete would remove their only copy (R-30 F-02). This covers replacements the
-  configuration causes; `terraform apply -replace` and `terraform destroy` reach Delete, which cannot tell
-  them from an intended destroy, so the docs tell operators to save the stored config first (R-31 F-01). The date window, `type` and the target id are never sent and cannot change in place, so
+  values and the delete would remove their only copy (R-30 F-02). A replacement Terraform selects outside the
+  provider's plan (`lifecycle.replace_triggered_by`, `terraform apply -replace`, a tainted schedule) plans
+  its create with a null prior state, which `replacementRefusals` never sees; Create, Read and Update
+  record the schedule id in private state (`schedulePrivateKey`), Terraform hands it to that null-prior
+  plan call, and `ModifyPlan` reads the named schedule there and fails while its stored config holds such
+  values (`replacedConfigRefusal`, #74); a first create carries no private id and is not read. State last
+  written by provider 0.7.x and earlier has no id until a refresh, create or update records it. `terraform
+  destroy` reaches Delete, which cannot tell it from an intended destroy, so the docs tell operators to
+  save the stored config first (R-31 F-01). The date window, `type` and the target id are never sent and cannot change in place, so
   changing them forces recreate (ForceNew). Answers the `schedules` resource.
 - **Delete:** `DELETE /ansible/schedules/:schedule_id`.
 - **Actions (ephemeral - NOT part of CRUD state):**
@@ -129,6 +135,10 @@ is not a string fails the upgrade with an error naming the schedule, rather than
 6. `destroy` removes it; a subsequent `GET /ansible/schedules/:schedule_id` returns 404.
 7. An existing schedule whose `type` is unknown at plan fails at plan, before any request, and keeps its id and
    its disabled status (`TestSchedulePlanRefusesUnknownType`, `TestAccStackweaverAnsibleSchedule_unknownType`, #70).
+8. A replacement selected through `lifecycle.replace_triggered_by` fails at plan while the stored config holds
+   values Terraform cannot manage, and the schedule keeps its id and config; once the config is clean the same
+   trigger replaces it (`TestScheduleReplacedConfigRefusal`,
+   `TestAccStackweaverAnsibleSchedule_triggeredReplacementKeepsConfig`, #74).
 
 ## Runtime criterion
 
