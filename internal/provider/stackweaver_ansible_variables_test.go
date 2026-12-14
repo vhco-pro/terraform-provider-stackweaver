@@ -962,3 +962,321 @@ func TestAccStackweaverAnsibleVariables_concurrentEdit(t *testing.T) {
 		},
 	})
 }
+
+// testAccVarsReleases are the released provider versions every upgrade subtest starts from. The Registry
+// serves 0.4.0 and 0.4.1; testAccProviderMirror supplies the rest from their GitHub releases.
+var testAccVarsReleases = []string{"0.4.0", "0.4.1", "0.5.0", "0.5.1", "0.6.0", "0.7.0", "0.7.1", "0.7.2"}
+
+// testAccVarsConfigSchedule reports whether a version's schedule still takes a version 0 config string.
+func testAccVarsConfigSchedule(version string) bool {
+	return version < "0.7.0"
+}
+
+// testAccVarsOld returns vars for an old provider: the schedule's value moves into config on versions
+// before 0.7.0.
+func testAccVarsOld(version string, vars map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range vars {
+		out[k] = v
+	}
+	if testAccVarsConfigSchedule(version) && out["schedule"] != "" {
+		out["schedule_config"] = "jsonencode({ extra_vars = " + out["schedule"] + " })"
+		delete(out, "schedule")
+	}
+	return out
+}
+
+func testAccOldProvider(version string) map[string]resource.ExternalProvider {
+	return map[string]resource.ExternalProvider{"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: version}}
+}
+
+// TestAccStackweaverAnsibleVariables_upgrade proves AC-04 from every released version: state each wrote
+// for the five resources upgrades without error or loss; matching values plan nothing; retries = 3 where
+// Stackweaver holds "3" plans one update per resource and then settles; a typed map(string) input
+// resends its values once; a legacy schedule config the upgrade refuses is reported; and a VCS host keeps
+// its file's types.
+func TestAccStackweaverAnsibleVariables_upgrade(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	testAccProviderMirror(t, "0.5.0", "0.5.1", "0.6.0", "0.7.0", "0.7.1", "0.7.2")
+	org := testAccOrganization()
+	for _, v := range testAccVarsReleases {
+		t.Run(v+" typed", func(t *testing.T) { testAccVarsUpgradeTyped(t, org, vcs, v) })
+		t.Run(v+" matching", func(t *testing.T) { testAccVarsUpgradeMatching(t, org, vcs, v) })
+		t.Run(v+" typed collection", func(t *testing.T) { testAccVarsUpgradeCollection(t, org, v) })
+		if testAccVarsConfigSchedule(v) {
+			t.Run(v+" rounded schedule number", func(t *testing.T) { testAccVarsUpgradeRounded(t, org, vcs, v) })
+		}
+	}
+	t.Run("0.4.0 refused legacy config", func(t *testing.T) { testAccVarsUpgradeRefused(t, org, vcs) })
+	for _, v := range []string{"0.4.1", "0.7.2"} {
+		t.Run(v+" VCS host", func(t *testing.T) { testAccVarsUpgradeVCSHost(t, org, vcs, v) })
+	}
+}
+
+// testAccVarsUpgradeTyped: retries = "3" written by the old version, then retries = 3 with this build.
+func testAccVarsUpgradeTyped(t *testing.T, org string, vcs []string, version string) {
+	name := testAccName("vars-up-typed")
+	before := testAccVarsAll(`{ user = "deploy", retries = "3" }`)
+	after := testAccVarsAll(`{ user = "deploy", retries = 3 }`)
+	var pre []plancheck.PlanCheck
+	for _, tg := range testAccVarsTargets {
+		pre = append(pre, plancheck.ExpectResourceAction(tg.addr, plancheck.ResourceActionUpdate),
+			plancheck.ExpectKnownValue(tg.addr, tfjsonpath.New(tg.argument).AtMapKey("retries"), knownvalue.Int64Exact(3)))
+	}
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{
+			ExternalProviders: testAccOldProvider(version),
+			Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", testAccVarsOld(version, before), ""),
+		},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", after, ""),
+			ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: pre},
+			Check:                    testAccVarsCheckStored(map[string]any{"user": "deploy", "retries": float64(3)}),
+		},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", after, ""),
+			PlanOnly:                 true,
+		},
+	}})
+}
+
+// testAccVarsUpgradeMatching: values that match what Stackweaver holds plan nothing after the switch,
+// including a schedule whose 0.6.x config held a number and a big literal the old string map stored as a
+// string, quoted after the switch.
+func testAccVarsUpgradeMatching(t *testing.T, org string, vcs []string, version string) {
+	name := testAccName("vars-up-match")
+	before := testAccVarsAll(`{ user = "deploy" }`)
+	after := testAccVarsAll(`{ user = "deploy" }`)
+	before["host"] = `{ user = "deploy", big = 9007199254740993 }`
+	after["host"] = `{ user = "deploy", big = "9007199254740993" }`
+	if testAccVarsConfigSchedule(version) {
+		before["schedule"] = `{ user = "deploy", retries = 3 }`
+		after["schedule"] = `{ user = "deploy", retries = 3 }`
+	} else {
+		before["schedule"] = `{ user = "deploy", big = 9007199254740993 }`
+		after["schedule"] = `{ user = "deploy", big = "9007199254740993" }`
+	}
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{
+			ExternalProviders: testAccOldProvider(version),
+			Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", testAccVarsOld(version, before), ""),
+		},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", after, ""),
+			PlanOnly:                 true,
+		},
+	}})
+}
+
+// testAccVarsUpgradeCollection: a host whose variables come from an input typed map(string) resends the
+// same values once after the switch, then settles.
+func testAccVarsUpgradeCollection(t *testing.T, org, version string) {
+	name := testAccName("vars-up-coll")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+variable "host_vars" {
+  type    = map(string)
+  default = { user = "deploy", port = "2222" }
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "web1"
+  variables    = var.host_vars
+}
+`, org, name)
+	const addr = "stackweaver_ansible_host.h"
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{ExternalProviders: testAccOldProvider(version), Config: config},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   config,
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+			}},
+			Check: func(s *terraform.State) error {
+				got, _, err := testAccVarsStored(s, testAccVarsTargets[1])
+				if err != nil {
+					return err
+				}
+				if want := map[string]any{"user": "deploy", "port": "2222"}; !reflect.DeepEqual(got, want) {
+					return fmt.Errorf("the resend stored %#v, want the same strings %#v", got, want)
+				}
+				return nil
+			},
+		},
+		{ProtoV6ProviderFactories: testAccStackweaverProviders(), Config: config, PlanOnly: true},
+	}})
+}
+
+// testAccVarsUpgradeRounded: a 0.6.x schedule config held 9007199254740993, which Stackweaver stored as
+// 9007199254740992 while the old state kept the digits; configuring the stored number plans nothing and
+// state holds that number.
+func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version string) {
+	name := testAccName("vars-up-round")
+	const addr = "stackweaver_ansible_schedule.s"
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{
+			ExternalProviders: testAccOldProvider(version),
+			Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "",
+				map[string]string{"schedule_config": `jsonencode({ extra_vars = { big = 9007199254740993 } })`}, ""),
+			Check: func(s *terraform.State) error {
+				if cfg := s.RootModule().Resources[addr].Primary.Attributes["config"]; !strings.Contains(cfg, "9007199254740993") {
+					return fmt.Errorf("old state config = %q, want the original digits", cfg)
+				}
+				got, _, err := testAccVarsStored(s, testAccVarsTargets[4])
+				if err != nil {
+					return err
+				}
+				if got["big"] != float64(9007199254740992) {
+					return fmt.Errorf("Stackweaver stores big = %v, want the rounded 9007199254740992", got["big"])
+				}
+				return nil
+			},
+		},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "",
+				map[string]string{"schedule": `{ big = 9007199254740992 }`}, ""),
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("extra_vars").AtMapKey("big"), knownvalue.Int64Exact(9007199254740992)),
+			},
+		},
+	}})
+}
+
+// testAccVarsUpgradeRefused: a schedule whose stored config holds a key other than the four launch values,
+// which 0.4.0 accepted and the current API refuses to create, stops the upgrade with an error naming the
+// schedule and the key.
+func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
+	name := testAccName("vars-up-refused")
+	const addr = "stackweaver_ansible_schedule.s"
+	config := testAccVarsConfig(org, name, vcs[0], vcs[1], "",
+		map[string]string{"schedule_config": `jsonencode({ extra_vars = { a = "x" } })`}, "")
+	var id string
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{
+			ExternalProviders: testAccOldProvider("0.4.0"),
+			Config:            config,
+			Check: func(s *terraform.State) error {
+				id = s.RootModule().Resources[addr].Primary.ID
+				if !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(id) {
+					return fmt.Errorf("schedule id %q is not a UUID", id)
+				}
+				return nil
+			},
+		},
+		{
+			// The current API refuses an unknown config key, so the legacy config is written to the row; 0.4.0
+			// then reads it, with its extra key, into its state. Its configured config now differs from that.
+			PreConfig: func() {
+				testAccSlotSQL(t, `UPDATE ansible_schedules SET config = '{"extra_vars":{"a":"x"},"other":"y"}' WHERE id = '`+id+`'`)
+			},
+			ExternalProviders:  testAccOldProvider("0.4.0"),
+			RefreshState:       true,
+			ExpectNonEmptyPlan: true,
+		},
+		{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", map[string]string{"schedule": `{ a = "x" }`}, ""),
+			PlanOnly:                 true,
+			ExpectError:              regexp.MustCompile(`schedule [0-9a-f-]{36}: config has keys with no attribute \(other\)`),
+		},
+		{
+			// Put the stored config back so the old provider destroys a schedule it can read.
+			ExternalProviders: testAccOldProvider("0.4.0"),
+			PreConfig: func() {
+				testAccSlotSQL(t, `UPDATE ansible_schedules SET config = '{"extra_vars":{"a":"x"}}' WHERE id = '`+id+`'`)
+			},
+			Config: config,
+		},
+	}})
+}
+
+// testAccVarsUpgradeVCSHost: a host of a VCS inventory, its variables written as a file sync would, imported
+// by the old version, keeps the file's number and string after the switch with no change planned.
+func testAccVarsUpgradeVCSHost(t *testing.T, org string, vcs []string, version string) {
+	name := testAccName("vars-up-vcs")
+	const hostAddr = "stackweaver_ansible_host.h"
+	inventory := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization      = %[1]q
+  name              = %[2]q
+  type              = "vcs"
+  vcs_connection_id = %[3]q
+  vcs_repository    = %[4]q
+}
+`, org, name, vcs[0], vcs[1])
+	host := func(vars string) string {
+		return inventory + fmt.Sprintf(`
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "file-host"
+  variables    = %s
+}
+`, vars)
+	}
+	var inventoryID, hostID string
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{
+			ExternalProviders: testAccOldProvider(version),
+			Config:            inventory,
+			Check: func(s *terraform.State) error {
+				inventoryID = s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
+				hostID = testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
+VALUES ('`+inventoryID+`', 'file-host', '', '', 22, '{"n":3,"s":"3"}', true, now(), now()) RETURNING id`)
+				t.Cleanup(func() { testAccSlotSQL(t, `DELETE FROM ansible_inventory_hosts WHERE id = '`+hostID+`'`) })
+				return nil
+			},
+		},
+		{
+			ExternalProviders:  testAccOldProvider(version),
+			Config:             host(`{ n = "3", s = "3" }`),
+			ResourceName:       hostAddr,
+			ImportState:        true,
+			ImportStateIdFunc:  func(*terraform.State) (string, error) { return hostID, nil },
+			ImportStatePersist: true,
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				if len(states) != 1 || states[0].Attributes["variables.n"] != "3" || states[0].Attributes["variables.s"] != "3" {
+					return fmt.Errorf("old import state = %v, want n and s as the strings \"3\"", states)
+				}
+				return nil
+			},
+		},
+		{
+			PreConfig: func() {
+				if got := testAccSlotSQL(t, `SELECT variables::text FROM ansible_inventory_hosts WHERE id = '`+hostID+`'`); got != `{"n": 3, "s": "3"}` {
+					t.Fatalf("stored host variables = %s, want the file's {n: 3, s: \"3\"}", got)
+				}
+			},
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Config:                   host(`{ n = 3, s = "3" }`),
+			ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(hostAddr, tfjsonpath.New("variables").AtMapKey("n"), knownvalue.Int64Exact(3)),
+				statecheck.ExpectKnownValue(hostAddr, tfjsonpath.New("variables").AtMapKey("s"), knownvalue.StringExact("3")),
+			},
+		},
+	}})
+}
