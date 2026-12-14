@@ -67,6 +67,12 @@ type AnsibleInventorySource struct {
 	LastSyncLog             string
 	HostsCount              int64
 	Enabled                 bool
+	// SyncTimeout is the source's sync timeout in seconds; 0 inherits.
+	SyncTimeout int64
+	// RunImageID and IdentityBindingID are the source's own run image and identity binding;
+	// empty means they are inherited.
+	RunImageID        string
+	IdentityBindingID string
 }
 
 // AnsibleInventorySourceCreateOptions are the fields accepted when creating a
@@ -93,6 +99,11 @@ type AnsibleInventorySourceCreateOptions struct {
 	GroupByRegion           *bool
 	GroupByAvailabilityZone *bool
 	Enabled                 *bool
+	// SyncTimeout is sent when non-nil. RunImageID and IdentityBindingID are sent only when
+	// non-empty.
+	SyncTimeout       *int
+	RunImageID        string
+	IdentityBindingID string
 }
 
 // AnsibleInventorySourceUpdateOptions are the fields accepted when updating a
@@ -118,6 +129,11 @@ type AnsibleInventorySourceUpdateOptions struct {
 	GroupByRegion           *bool
 	GroupByAvailabilityZone *bool
 	Enabled                 *bool
+	// SyncTimeout is sent when non-nil. RunImageID and IdentityBindingID: nil leaves the level as
+	// it is, "" clears it so it inherits, an id sets it.
+	SyncTimeout       *int
+	RunImageID        *string
+	IdentityBindingID *string
 }
 
 // inventorySourceResource mirrors the JSON:API resource object the backend
@@ -148,6 +164,9 @@ type inventorySourceResource struct {
 		LastSyncLog             string          `json:"last-sync-log"`
 		HostsCount              int64           `json:"hosts-count"`
 		Enabled                 bool            `json:"enabled"`
+		SyncTimeout             int64           `json:"sync-timeout"`
+		RunImageID              *string         `json:"run-image-id"`
+		IdentityBindingID       *string         `json:"identity-binding-id"`
 	} `json:"attributes"`
 	Relationships struct {
 		Inventory  jsonAPIRelationship `json:"inventory"`
@@ -182,6 +201,9 @@ func (r *inventorySourceResource) toModel() *AnsibleInventorySource {
 		LastSyncLog:             r.Attributes.LastSyncLog,
 		HostsCount:              r.Attributes.HostsCount,
 		Enabled:                 r.Attributes.Enabled,
+		SyncTimeout:             r.Attributes.SyncTimeout,
+		RunImageID:              derefString(r.Attributes.RunImageID),
+		IdentityBindingID:       derefString(r.Attributes.IdentityBindingID),
 	}
 	if r.Attributes.LastSyncAt != nil {
 		src.LastSyncAt = *r.Attributes.LastSyncAt
@@ -241,6 +263,11 @@ func (s *AnsibleInventorySourcesService) Create(ctx context.Context, options Ans
 	setBoolPtr(attributes, "group-by-region", options.GroupByRegion)
 	setBoolPtr(attributes, "group-by-availability-zone", options.GroupByAvailabilityZone)
 	setBoolPtr(attributes, "enabled", options.Enabled)
+	if options.SyncTimeout != nil {
+		attributes["sync-timeout"] = *options.SyncTimeout
+	}
+	setIfNotEmpty(attributes, "run-image-id", options.RunImageID)
+	setIfNotEmpty(attributes, "identity-binding-id", options.IdentityBindingID)
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{
 		Data: jsonAPIRequestData{
@@ -309,6 +336,15 @@ func (s *AnsibleInventorySourcesService) Update(ctx context.Context, id string, 
 	setBoolPtr(attributes, "group-by-region", options.GroupByRegion)
 	setBoolPtr(attributes, "group-by-availability-zone", options.GroupByAvailabilityZone)
 	setBoolPtr(attributes, "enabled", options.Enabled)
+	if options.SyncTimeout != nil {
+		attributes["sync-timeout"] = *options.SyncTimeout
+	}
+	if options.RunImageID != nil {
+		attributes["run-image-id"] = *options.RunImageID
+	}
+	if options.IdentityBindingID != nil {
+		attributes["identity-binding-id"] = *options.IdentityBindingID
+	}
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{
 		Data: jsonAPIRequestData{

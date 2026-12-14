@@ -71,6 +71,20 @@ In addition to all arguments above, the following attributes are exported:
 * `created_at` - Timestamp the host was created.
 * `updated_at` - Timestamp the host was last updated.
 
+## Updates and inventory syncs
+
+An update sends only the attributes whose value changed in the plan. A value another writer, such as an
+inventory sync, stored in an attribute you did not change is left as it is. The next refresh records
+that value as drift ("Objects have changed outside of Terraform"). When the attribute is set in your
+configuration, the plan shows an update back to your value; when it is left out, Terraform has nothing
+to change and the plan can be empty, so look for the drift note rather than a proposed change.
+
+A host write can meet a running sync of its inventory. The API then answers with a conflict marked
+`inventory-busy` ("this inventory is busy with a sync or another change; nothing was saved, try
+again"), and the provider retries the write automatically, waiting 1, 2, 4, 8 and 16 seconds between attempts. The write succeeds without any action
+from you once the sync finishes. If the inventory is still busy after six attempts, the apply fails with
+that message and nothing is saved.
+
 ## Import
 
 Ansible hosts can be imported using their ID. For example:

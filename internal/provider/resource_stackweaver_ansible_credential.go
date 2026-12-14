@@ -144,7 +144,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Computed:    true,
 			},
 			"credential_type": schema.StringAttribute{
-				Description: "Credential type: one of ssh, scm, vault, machine-ssh, aws, azure, gcp, vmware. Immutable - changing it forces a new credential.",
+				Description: "Credential type: one of ssh, vault, machine-ssh, aws, azure, gcp, vmware, registry. A registry credential holds a container registry username and a password or token in `password`; launchers pull run images with it and it never reaches a job. Immutable: changing it forces a new credential.",
 				Required:    true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -186,7 +186,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Sensitive:   true,
 			},
 			"password": schema.StringAttribute{
-				Description: "Password for host/SCM access (write-only).",
+				Description: "Password for host or VMware access, or the password or access token of a registry credential. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it, and authorized launchers receive a registry credential's password to pull run images.",
 				Optional:    true,
 				Sensitive:   true,
 			},

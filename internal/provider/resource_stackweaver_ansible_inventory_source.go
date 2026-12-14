@@ -11,8 +11,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -65,6 +67,9 @@ type modelStackweaverAnsibleInventorySource struct {
 	LastSyncLog             types.String `tfsdk:"last_sync_log"`
 	HostsCount              types.Int64  `tfsdk:"hosts_count"`
 	Enabled                 types.Bool   `tfsdk:"enabled"`
+	SyncTimeout             types.Int64  `tfsdk:"sync_timeout"`
+	RunImageID              types.String `tfsdk:"run_image_id"`
+	IdentityBindingID       types.String `tfsdk:"identity_binding_id"`
 }
 
 // applyServer overlays every server-returned field onto the model. config is
@@ -99,6 +104,9 @@ func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.Ansi
 	m.LastSyncLog = types.StringValue(s.LastSyncLog)
 	m.HostsCount = types.Int64Value(s.HostsCount)
 	m.Enabled = types.BoolValue(s.Enabled)
+	m.SyncTimeout = types.Int64Value(s.SyncTimeout)
+	m.RunImageID = keepIDSpelling(m.RunImageID, levelRefValue(s.RunImageID))
+	m.IdentityBindingID = keepIDSpelling(m.IdentityBindingID, levelRefValue(s.IdentityBindingID))
 }
 
 // Configure implements resource.ResourceWithConfigure.
@@ -231,6 +239,24 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Computed:    true,
 			},
+			"sync_timeout": schema.Int64Attribute{
+				Description: "Sync timeout in seconds, from 0 to 86400. 0, the default, inherits the timeout of the project, organization or deployment; removing it returns to 0.",
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(0),
+				Validators:  []validator.Int64{syncTimeoutRange{}},
+			},
+			"run_image_id": schema.StringAttribute{
+				Description: "ID of an Ansible run image of the organization that this source's syncs run in. " +
+					"Leave unset to inherit; removing it returns to inheriting.",
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
+			},
+			"identity_binding_id": schema.StringAttribute{
+				Description: "ID of the identity binding this source's syncs run as. Leave unset to inherit; removing it returns to inheriting.",
+				Optional:    true,
+				Validators:  []validator.String{levelReference{}},
+			},
 			"status": schema.StringAttribute{
 				Description: "Sync status: never_synced, syncing, successful, or failed.",
 				Computed:    true,
@@ -290,6 +316,16 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := syncTimeoutError(plan.SyncTimeout); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -317,6 +353,9 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		GroupByRegion:           boolPtr(plan.GroupByRegion),
 		GroupByAvailabilityZone: boolPtr(plan.GroupByAvailabilityZone),
 		Enabled:                 boolPtr(plan.Enabled),
+		SyncTimeout:             syncTimeoutPtr(plan.SyncTimeout),
+		RunImageID:              plan.RunImageID.ValueString(),
+		IdentityBindingID:       plan.IdentityBindingID.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible inventory source %s", options.Name))
@@ -368,6 +407,16 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := syncTimeoutError(plan.SyncTimeout); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
+		return
+	}
 
 	var state modelStackweaverAnsibleInventorySource
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -398,6 +447,9 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		GroupByRegion:           boolPtr(plan.GroupByRegion),
 		GroupByAvailabilityZone: boolPtr(plan.GroupByAvailabilityZone),
 		Enabled:                 boolPtr(plan.Enabled),
+		SyncTimeout:             syncTimeoutPtr(plan.SyncTimeout),
+		RunImageID:              levelRefForUpdate(plan.RunImageID, state.RunImageID),
+		IdentityBindingID:       levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID),
 	}
 	// Empty/null credential_id clears the credential (switch to OIDC).
 	if plan.CredentialID.IsNull() || plan.CredentialID.ValueString() == "" {
@@ -444,4 +496,38 @@ func (r *resourceStackweaverAnsibleInventorySource) Delete(ctx context.Context, 
 // ImportState implements resource.ResourceWithImportState (import by id).
 func (r *resourceStackweaverAnsibleInventorySource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// syncTimeoutPtr is the sync-timeout to send: the planned value, which the schema defaults to 0.
+func syncTimeoutPtr(v types.Int64) *int {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	n := int(v.ValueInt64())
+	return &n
+}
+
+// syncTimeoutError states the API's rule for sync-timeout (CheckRunTimeout in core/settings/timeout.go
+// at 70610744d) when a known value is outside 0 to 86400, or returns "".
+func syncTimeoutError(v types.Int64) string {
+	if v.IsNull() || v.IsUnknown() || (v.ValueInt64() >= 0 && v.ValueInt64() <= 86400) {
+		return ""
+	}
+	return "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours). Set sync_timeout between 0 and 86400."
+}
+
+// syncTimeoutRange refuses a sync_timeout outside 0 to 86400 at plan with the API's sentence; a value
+// only known at apply is refused there, before any request (R-13 F-01).
+type syncTimeoutRange struct{}
+
+func (syncTimeoutRange) Description(context.Context) string {
+	return "must be zero (inherit) or a number of seconds up to 86400 (24 hours)"
+}
+
+func (v syncTimeoutRange) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (syncTimeoutRange) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if msg := syncTimeoutError(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid sync_timeout", msg)
+	}
 }

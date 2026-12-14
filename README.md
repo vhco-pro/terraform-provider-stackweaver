@@ -79,6 +79,59 @@ data sources, `stackweaver_hosted_capacity`, `stackweaver_effective_settings`, t
 `stackweaver_agent_pool_excluded_workspaces` and the pool assignment of `stackweaver_workspace`,
 which the provider relies on.
 
+The Ansible run settings work with Stackweaver 5.143.0 and later, whose API image is 0.17.153:
+`run_image_id` and `identity_binding_id` on `stackweaver_ansible_job_template` and
+`stackweaver_ansible_inventory_source`, `sync_timeout` on `stackweaver_ansible_inventory_source`,
+`identity_binding_id` on `stackweaver_ansible_inventory`, `registry` credentials, the typed launch
+values and tracking attributes of `stackweaver_ansible_schedule` and its `inventory_sync` type, and
+the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
+inventory sync schedules and orders host and group edits against inventory syncs.
+
+### Upgrading from 0.6.x and earlier: settings set outside Terraform
+
+`stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
+`identity_binding_id`, `stackweaver_ansible_inventory_source` gains `sync_timeout`, and
+`stackweaver_ansible_inventory` gains `identity_binding_id`. Leaving one of these out of the
+configuration means the provider resets it: an unset selection inherits, and `sync_timeout` returns
+to 0. If you already set any of them through the Stackweaver UI or API, add the same values to your
+configuration before your first apply with the new provider; the first plan then shows no change for
+them. Read the values from the plan, which shows each one being cleared, or from the UI.
+
+A job template's `retention_days` left out of the configuration is never sent, so an upgrade with an
+unchanged configuration does not change the value Stackweaver holds. Stackweaver can still write back
+a retention it read before another writer changed it, when an unrelated edit of the template is saved
+at the same time ([michielvha/stackweaver#1330](https://github.com/michielvha/stackweaver/issues/1330)). `0` keeps jobs forever, and `-1` removes
+the override so the template inherits the organization's retention, which can delete old jobs. An
+earlier provider could store another negative value, which keeps jobs forever; the new provider
+refuses it, so set `0` to keep that history. A template an earlier provider created with `-1` also
+keeps jobs forever, and with `-1` still configured the plan shows no change. Set `0` to keep that
+history. To inherit, apply `0` first and then `-1`.
+
+### Upgrading from 0.6.x and earlier: schedule launch values
+
+`stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
+`skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
+`config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
+first plan and moves the stored values into the new attributes, so the plan shows no change once your
+configuration matches, except for a rounded number described below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
+its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
+`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
+schedule takes launch values, leave them out of the configuration, and the first apply clears them in
+place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. A 0.6.x or earlier provider cannot read the upgraded state, so keep
+the newer provider once you have applied with it.
+
+A schedule that an older Stackweaver stored with other `config` keys than the four launch values, or
+with one of them of the wrong type, for example one you import, keeps them on the server, and
+Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, naming the keys
+and fields, and an apply that changes a launch value is refused before any write rather than drop or
+overwrite them; a plan that would replace the schedule fails for the same reason. Remove or correct
+them in Stackweaver, then apply again. The provider cannot tell `terraform apply -replace` or
+`terraform destroy` from an intended destroy, so before you force either on such a schedule, save its
+stored config (`GET /api/v2/ansible/schedules/<id>`).
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

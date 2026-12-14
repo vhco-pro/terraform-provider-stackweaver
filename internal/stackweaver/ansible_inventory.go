@@ -70,6 +70,8 @@ type AnsibleInventory struct {
 	LastSyncLog             string
 	CreatedAt               string
 	UpdatedAt               string
+	// IdentityBindingID is a VCS inventory's own identity binding; empty means it inherits.
+	IdentityBindingID string
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -91,6 +93,8 @@ type AnsibleInventoryCreateOptions struct {
 	ConstructedLimit        string
 	ConstructedCacheTimeout int64
 	InputInventoryIDs       []string
+	// IdentityBindingID is sent only when non-empty; the API accepts it on vcs inventories only.
+	IdentityBindingID string
 }
 
 // AnsibleInventoryUpdateOptions are the fields accepted when updating an
@@ -110,6 +114,11 @@ type AnsibleInventoryUpdateOptions struct {
 	ConstructedLimit        *string
 	ConstructedCacheTimeout *int64
 	InputInventoryIDs       []string
+	// IdentityBindingID sets a vcs inventory's binding when non-nil; ClearIdentityBinding sends
+	// JSON null instead, which returns it to inheriting. The API refuses the key on any other
+	// inventory type, null included, so callers set neither there.
+	IdentityBindingID    *string
+	ClearIdentityBinding bool
 }
 
 // inventoryResource mirrors the JSON:API resource object the backend returns.
@@ -134,6 +143,7 @@ type inventoryResource struct {
 		LastSyncError           string                 `json:"last-sync-error"`
 		LastSyncHostsDiscovered int64                  `json:"last-sync-hosts-discovered"`
 		LastSyncLog             string                 `json:"last-sync-log"`
+		IdentityBindingID       *string                `json:"identity-binding-id"`
 		CreatedAt               string                 `json:"created-at"`
 		UpdatedAt               string                 `json:"updated-at"`
 		InputInventories        []struct {
@@ -165,6 +175,7 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		LastSyncLog:             r.Attributes.LastSyncLog,
 		CreatedAt:               r.Attributes.CreatedAt,
 		UpdatedAt:               r.Attributes.UpdatedAt,
+		IdentityBindingID:       derefString(r.Attributes.IdentityBindingID),
 	}
 	if r.Attributes.InputInventories != nil {
 		ids := make([]string, len(r.Attributes.InputInventories))
@@ -235,6 +246,9 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 	}
 	if len(options.InputInventoryIDs) > 0 {
 		attributes["input-inventory-ids"] = options.InputInventoryIDs
+	}
+	if options.IdentityBindingID != "" {
+		attributes["identity-binding-id"] = options.IdentityBindingID
 	}
 
 	relationships := map[string]jsonAPIRelationship{}
@@ -324,6 +338,11 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 	}
 	if options.InputInventoryIDs != nil {
 		attributes["input-inventory-ids"] = options.InputInventoryIDs
+	}
+	if options.ClearIdentityBinding {
+		attributes["identity-binding-id"] = nil
+	} else if options.IdentityBindingID != nil {
+		attributes["identity-binding-id"] = *options.IdentityBindingID
 	}
 
 	data := inventoryRequestData{

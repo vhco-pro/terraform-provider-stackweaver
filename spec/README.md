@@ -206,7 +206,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_host` | ansible | static-inventory member; `source_id` computed |
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
-| `stackweaver_ansible_credential` | ansible | 8 types; write-only secrets (only 4 `has_*` echoes); home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
+| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |
@@ -214,7 +214,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_workflow` | ansible | **DEFERRED** - workflow engine unused/unverified (not built) |
 | `stackweaver_ansible_workflow_node` | ansible | **DEFERRED** - with the workflow engine |
 | `stackweaver_ansible_workflow_edge` | ansible | **DEFERRED** - with the workflow engine |
-| `stackweaver_ansible_schedule` | ansible | cron; 4 target types |
+| `stackweaver_ansible_schedule` | ansible | cron; 5 target types (`job_template`, `inventory_source`, `playbook_sync`, `workflow`, `inventory_sync`); organization from the provider |
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
 | `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |

@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -26,6 +27,7 @@ var (
 	_ resource.Resource                = &resourceStackweaverAnsibleGroup{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleGroup{}
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleGroup{}
 )
 
 // NewAnsibleGroupResource is the factory registered in frameworkResources.
@@ -107,15 +109,25 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				},
 			},
 			"inventory_id": schema.StringAttribute{
-				Description: "ID of the owning inventory. Changing this forces a new group.",
+				Description: "ID of the owning inventory, a UUID: a malformed value fails at plan with Stackweaver's \"Invalid inventory ID\". Changing it to another inventory forces a new group; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing group, a value unknown at plan fails at plan, because it would replace the group and drop its links even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
 				Required:    true,
+				Validators:  []validator.String{groupInventoryIDSyntax},
+				// Two spellings of one inventory UUID are the same inventory: only another inventory
+				// replaces the group (R-24 F-02).
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = groupReplaced(req.StateValue, req.PlanValue)
+						},
+						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
+						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
+					),
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Name of the group, unique within the inventory.",
+				Description: "Name of the group, unique within the inventory, 1 to 255 characters (Unicode code points). A known name of another length fails at plan and keeps the group. A name only known during apply is checked before the create or update request, but in a move Terraform's default order has already destroyed the source group by then. Stackweaver refuses an empty name and stores at most 255 characters.",
 				Required:    true,
+				Validators:  []validator.String{groupNameLength},
 			},
 			"description": schema.StringAttribute{
 				Description: "Human-readable description of the group.",
@@ -132,7 +144,8 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				Computed:    true,
 			},
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Note: the backend cannot detach an existing parent in place.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place; never choose the group itself or one of its descendants: Stackweaver accepts that and the rendered inventory gets a cycle (michielvha/stackweaver#1332). On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these; the API refuses during apply: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. A malformed value fails at plan with Stackweaver's \"Invalid parent group ID\". State keeps the configured spelling of the parent's UUID, and a spelling-only change sends no parent, so it cannot move back a group another writer moved. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
+				Validators:  []validator.String{groupParentNotEmpty{}, groupParentIDSyntax},
 				Optional:    true,
 			},
 			"source_id": schema.StringAttribute{
@@ -165,6 +178,27 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	var plan modelStackweaverAnsibleGroup
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A name or parent_id unknown at plan and "" at apply is refused here before any request
+	// (R-12 F-02, R-23 F-01).
+	if msg := groupNameLength.errorFor(plan.Name); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", msg)
+		return
+	}
+	for name, check := range map[string]struct {
+		v types.String
+		u uuidSyntax
+	}{"inventory_id": {plan.InventoryID, groupInventoryIDSyntax}, "parent_id": {plan.ParentID, groupParentIDSyntax}} {
+		if msg := check.u.errorFor(check.v); msg != "" {
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Invalid id", msg)
+		}
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 		return
 	}
 
@@ -200,6 +234,9 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The API answers canonical ids; a configured spelling of the same UUID stays (R-24 F-02).
+	model.InventoryID = keepIDSpelling(plan.InventoryID, model.InventoryID)
+	model.ParentID = keepIDSpelling(plan.ParentID, model.ParentID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -235,6 +272,8 @@ func (r *resourceStackweaverAnsibleGroup) Read(ctx context.Context, req resource
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	model.InventoryID = keepIDSpelling(state.InventoryID, model.InventoryID)
+	model.ParentID = keepIDSpelling(state.ParentID, model.ParentID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -243,6 +282,30 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	var plan modelStackweaverAnsibleGroup
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A parent removal Terraform could not see at plan, because parent_id was unknown then, is
+	// refused here before any request (R-12 F-02).
+	if msg := groupNameLength.errorFor(plan.Name); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", msg)
+		return
+	}
+	var priorParent types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &priorParent)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupParentIDSyntax.errorFor(plan.ParentID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Invalid id", msg)
+		return
+	}
+	// "" names no group on every update, a top-level group's included (R-24 F-06).
+	if !plan.ParentID.IsNull() && !plan.ParentID.IsUnknown() && plan.ParentID.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
+		return
+	}
+	if msg := groupParentRemovalError(priorParent, plan.ParentID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Cannot remove the parent group", msg)
 		return
 	}
 
@@ -258,22 +321,11 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
+	id := state.ID.ValueString()
+	options, d := groupUpdateOptions(ctx, plan, state)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-
-	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	parentID := plan.ParentID.ValueString()
-
-	options := stackweaver.AnsibleGroupUpdateOptions{
-		Name:        &name,
-		Description: &description,
-		Variables:   vars,
-		ParentID:    &parentID,
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible group %s", id))
@@ -288,7 +340,149 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, groupStateAfterUpdate(plan, model))...)
+}
+
+// groupParentRemovalError states why removing an existing parent_id cannot apply, or "" when the
+// planned parent can: the API has no way to detach a group from its parent in place (its group
+// update never clears the parent), so the removal would otherwise apply as a no-op and the parent
+// would return on the next refresh (R-7 F-01). Reparenting to another group works in place.
+// An explicit "" counts as a removal (R-8 F-05).
+func groupParentRemovalError(state, plan types.String) string {
+	if state.IsNull() || state.IsUnknown() || state.ValueString() == "" || plan.IsUnknown() ||
+		(!plan.IsNull() && plan.ValueString() != "") {
+		return ""
+	}
+	return groupParentDetachMessage
+}
+
+// groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a known value
+// naming a different inventory UUID, or an unknown one; two spellings of one UUID are one inventory
+// (R-24 F-02). For an existing group ModifyPlan refuses an unknown value before this matters
+// (groupUnknownInventoryError, R-26 F-01), so a replacement happens only on a known move. The
+// null-parent refusal is for in-place updates only, because a create takes an omitted parent and
+// makes a top-level group (R-20 F-02).
+func groupReplaced(state, plan types.String) bool {
+	return plan.IsUnknown() || !keepIDSpelling(state, plan).Equal(state)
+}
+
+// groupParentDetachMessage says why a group cannot lose its parent in place and what to do instead.
+const groupParentDetachMessage = "Stackweaver cannot detach a group from its parent in place. Keep parent_id, or set it to " +
+	"another group of the inventory, not the group itself or one of its descendants, which Stackweaver does not refuse yet " +
+	"and which makes a cycle. To make it a top-level group, remove its resource block and apply, which deletes the " +
+	"group (its host memberships are removed and its child groups become top-level groups), then add the block back " +
+	"without parent_id and apply again."
+
+// groupParentNotEmpty refuses parent_id = "" at plan on every group: "" names no group, so on an
+// attached group it would apply as a no-op that leaves the parent, and on a new group it would read
+// back null (R-8 F-05).
+type groupParentNotEmpty struct{}
+
+const groupParentEmptyMessage = "parent_id must name a group; leave parent_id out for a group without a parent. "
+
+func (groupParentNotEmpty) Description(context.Context) string {
+	return groupParentEmptyMessage + groupParentDetachMessage
+}
+
+func (v groupParentNotEmpty) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (groupParentNotEmpty) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != "" {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
+}
+
+// groupUnknownInventoryError refuses an existing group's inventory_id that is unknown at plan.
+// Terraform cannot compare it with state, so it would replace the group, and the replacement drops
+// the group's host memberships and child links even when the value resolves to the same inventory;
+// a first create, which has no state, may use an unknown id (R-26 F-01).
+func groupUnknownInventoryError(state, plan types.String) string {
+	if state.IsNull() || !plan.IsUnknown() {
+		return ""
+	}
+	return "inventory_id must be known at plan for an existing group: an unknown value would replace the group, " +
+		"removing its host memberships and its child groups' parent links, even if it resolves to the same inventory. " +
+		"Take the inventory id from a value known at plan (apply its source first, for example with -target); " +
+		"to move the group, give the destination's id as a known value."
+}
+
+// ModifyPlan refuses an existing group's inventory_id that is unknown at plan
+// (groupUnknownInventoryError) and removing an existing parent_id on an in-place update (groupParentRemovalError);
+// a group moving to another inventory is replaced, so it is not refused (R-20 F-02).
+func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var state, plan types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("parent_id"), &state)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("parent_id"), &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var stateInventory, planInventory types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("inventory_id"), &stateInventory)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("inventory_id"), &planInventory)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := groupUnknownInventoryError(stateInventory, planInventory); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
+		return
+	}
+	if groupReplaced(stateInventory, planInventory) {
+		return
+	}
+	if msg := groupParentRemovalError(state, plan); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Cannot remove the parent group", msg)
+	}
+}
+
+// groupUpdateOptions sends only the attributes whose known planned value differs from the state
+// (D9). A removed parent never reaches here: ModifyPlan refuses it, because the API has no way to
+// detach a group.
+func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
+	var opts stackweaver.AnsibleGroupUpdateOptions
+	var diags diag.Diagnostics
+	opts.Name = changedString(plan.Name, state.Name)
+	opts.Description = changedString(plan.Description, state.Description)
+	// Two spellings of one parent UUID are the same parent: sending it would move back a group
+	// another writer moved after the plan (R-25 F-04).
+	if !keepIDSpelling(state.ParentID, plan.ParentID).Equal(state.ParentID) {
+		opts.ParentID = changedString(plan.ParentID, state.ParentID)
+	}
+	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
+		vars, d := mapVariables(ctx, plan.Variables)
+		diags.Append(d...)
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		opts.Variables = vars
+	}
+	return opts, diags
+}
+
+// groupStateAfterUpdate keeps every known planned value and takes the computed fields and any
+// planned-unknown attribute from the response, as hostStateAfterUpdate does.
+func groupStateAfterUpdate(plan, response modelStackweaverAnsibleGroup) modelStackweaverAnsibleGroup {
+	m := plan
+	m.ID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	m.InventoryID = keepIDSpelling(plan.InventoryID, response.InventoryID)
+	if plan.Name.IsUnknown() {
+		m.Name = response.Name
+	}
+	if plan.Description.IsUnknown() {
+		m.Description = response.Description
+	}
+	if plan.ParentID.IsUnknown() {
+		m.ParentID = response.ParentID
+	}
+	if plan.Variables.IsUnknown() {
+		m.Variables = response.Variables
+	}
+	return m
 }
 
 // Delete implements resource.Resource.

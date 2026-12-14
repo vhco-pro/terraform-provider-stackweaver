@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
@@ -23,9 +25,10 @@ import (
 // internal/stackweaver client and registered only under its primary
 // "stackweaver_ansible_inventory" name (native resources get NO tfe_ alias).
 var (
-	_ resource.Resource                = &resourceStackweaverAnsibleInventory{}
-	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleInventory{}
-	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleInventory{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleInventory{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleInventory{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleInventory{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleInventory{}
 )
 
 // NewAnsibleInventoryResource is the factory registered in frameworkResources.
@@ -62,6 +65,7 @@ type modelStackweaverAnsibleInventory struct {
 	LastSyncLog             types.String `tfsdk:"last_sync_log"`
 	CreatedAt               types.String `tfsdk:"created_at"`
 	UpdatedAt               types.String `tfsdk:"updated_at"`
+	IdentityBindingID       types.String `tfsdk:"identity_binding_id"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
@@ -109,7 +113,103 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 		m.InputInventoryIDs = ids
 	}
 
+	m.IdentityBindingID = keepIDSpelling(base.IdentityBindingID, levelRefValue(inv.IdentityBindingID))
+
 	return m, diags
+}
+
+// inventoryIdentityRule is the API's exact sentence for identity-binding-id
+// (backend/internal/api/v2/handlers/ansible/inventories.go), followed by what to do in Terraform,
+// which a configuration that breaks it gets at plan time.
+const inventoryIdentityRule = "identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization. " +
+	"Remove identity_binding_id, or set type = \"vcs\"."
+
+// inventoryIdentityConfigError returns inventoryIdentityRule when the configuration sets
+// identity_binding_id on an inventory whose type is not vcs (a null type is the default, static),
+// or "" otherwise. Unknown values are not judged at plan time.
+func inventoryIdentityConfigError(typ, binding types.String) string {
+	if typ.IsUnknown() || binding.IsUnknown() || binding.IsNull() {
+		return ""
+	}
+	if typ.IsNull() || typ.ValueString() != "vcs" {
+		return inventoryIdentityRule
+	}
+	return ""
+}
+
+// inventoryIdentityForUpdate is what an update sends for identity_binding_id (D3): the value on a
+// vcs inventory, JSON null (clear) when the configuration removed a value the state holds, and
+// nothing on any other type, because the API refuses the key there even when it is null.
+func inventoryIdentityForUpdate(typ string, plan, state types.String) (*string, bool) {
+	if typ != "vcs" {
+		return nil, false
+	}
+	if !plan.IsNull() && !plan.IsUnknown() {
+		v := plan.ValueString()
+		return &v, false
+	}
+	if plan.IsNull() && !state.IsNull() && state.ValueString() != "" {
+		return nil, true
+	}
+	return nil, false
+}
+
+var _ resource.ResourceWithModifyPlan = &resourceStackweaverAnsibleInventory{}
+
+// knownOrNull is v, or null when v is unknown (a computed type the API fills on create).
+func knownOrNull(v types.String) types.String {
+	if v.IsUnknown() {
+		return types.StringNull()
+	}
+	return v
+}
+
+// inventoryEffectiveType is the type the binding rule judges: the configured type, else the state's
+// type on an update (type is Optional and Computed, so an omitted one keeps the stored type), else
+// the static default on a create (R-17 F-04).
+func inventoryEffectiveType(config, state types.String) types.String {
+	if !config.IsNull() {
+		return config
+	}
+	if !state.IsNull() && !state.IsUnknown() {
+		return state
+	}
+	return types.StringValue("static")
+}
+
+// ValidateConfig refuses identity_binding_id with an explicit type other than vcs; with the type
+// omitted, ModifyPlan judges the effective type.
+func (r *resourceStackweaverAnsibleInventory) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var typ, binding types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &typ)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
+	if resp.Diagnostics.HasError() || typ.IsNull() {
+		return
+	}
+	if msg := inventoryIdentityConfigError(typ, binding); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+	}
+}
+
+// ModifyPlan refuses identity_binding_id when the configuration omits type and the effective type,
+// the stored one on an update or static on a create, is not vcs.
+func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var configType, binding types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &configType)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
+	if resp.Diagnostics.HasError() || !configType.IsNull() {
+		return
+	}
+	stateType := types.StringNull()
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	}
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(configType, stateType), binding); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+	}
 }
 
 // Configure implements resource.ResourceWithConfigure.
@@ -170,6 +270,12 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
 				},
+			},
+			"identity_binding_id": schema.StringAttribute{
+				Description: "ID of the identity binding the inventory's file syncs run as. Only an inventory of type vcs accepts it; " +
+					"leave it unset to inherit the binding of the project or organization, and remove it to return to inheriting.",
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
 			},
 			"type": schema.StringAttribute{
 				Description: "Inventory type: \"static\" (default), \"dynamic\", \"vcs\", or \"constructed\". Changing this forces a new inventory.",
@@ -324,6 +430,17 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02). The inventory-type rule comes first: the API refuses the
+	// key itself on a non-VCS inventory, "" included, so its sentence is the one to show (R-33 F-01).
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+		return
+	}
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -355,6 +472,9 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		ConstructedLimit:        plan.ConstructedLimit.ValueString(),
 		ConstructedCacheTimeout: plan.ConstructedCacheTimeout.ValueInt64(),
 		InputInventoryIDs:       inputs,
+	}
+	if plan.Type.ValueString() == "vcs" {
+		options.IdentityBindingID = plan.IdentityBindingID.ValueString()
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible inventory %s", options.Name))
@@ -414,6 +534,17 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02). The inventory-type rule comes first: the API refuses the
+	// key itself on a non-VCS inventory, "" included, so its sentence is the one to show (R-33 F-01).
+	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+		return
+	}
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	var state modelStackweaverAnsibleInventory
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -461,6 +592,8 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		ConstructedCacheTimeout: &constructedCacheTimeout,
 		InputInventoryIDs:       inputs,
 	}
+	options.IdentityBindingID, options.ClearIdentityBinding = inventoryIdentityForUpdate(
+		state.Type.ValueString(), plan.IdentityBindingID, state.IdentityBindingID)
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible inventory %s", id))
 	inventory, err := svc.Update(ctx, id, options)

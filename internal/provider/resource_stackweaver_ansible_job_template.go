@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -66,6 +68,8 @@ type modelStackweaverAnsibleJobTemplate struct {
 	HostConfigKey     types.String `tfsdk:"host_config_key"`
 	CreatedAt         types.String `tfsdk:"created_at"`
 	UpdatedAt         types.String `tfsdk:"updated_at"`
+	RunImageID        types.String `tfsdk:"run_image_id"`
+	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
 }
 
 // modelFromJobTemplate maps a native job template into the resource model. The
@@ -120,7 +124,34 @@ func modelFromJobTemplate(t *stackweaver.AnsibleJobTemplate, organization string
 		m.RetentionDays = types.Int64Null()
 	}
 
+	m.RunImageID = levelRefValue(t.RunImageID)
+	m.IdentityBindingID = levelRefValue(t.IdentityBindingID)
+
 	return m, nil
+}
+
+// levelRefValue maps a level reference the API returned (an id, or "" for null) into state: an
+// unset reference is null, so a configuration that leaves it out plans no change.
+func levelRefValue(id string) types.String {
+	if id == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(id)
+}
+
+// levelRefForUpdate is what an update sends for a level reference such as run_image_id (D1): the
+// planned id when set, "" when the configuration removed a value the state holds, which clears
+// the level so it inherits, and nothing (nil) when it stays unset.
+func levelRefForUpdate(plan, state types.String) *string {
+	if !plan.IsNull() && !plan.IsUnknown() {
+		v := plan.ValueString()
+		return &v
+	}
+	if plan.IsNull() && !state.IsNull() && state.ValueString() != "" {
+		empty := ""
+		return &empty
+	}
+	return nil
 }
 
 // extraVarsToMap converts the native extra-vars map into a Terraform string map,
@@ -225,6 +256,18 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Description: "ID of the agent pool to run on. Must belong to the same organization.",
 				Optional:    true,
 			},
+			"run_image_id": schema.StringAttribute{
+				Description: "ID of an Ansible run image of the organization that this template's jobs run in. " +
+					"Leave unset to inherit the run image of the project, organization or deployment; removing it returns to inheriting.",
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
+			},
+			"identity_binding_id": schema.StringAttribute{
+				Description: "ID of the identity binding this template's jobs run as. The agent pool the template runs on must offer it. " +
+					"Leave unset to inherit the binding of the project, organization or deployment; removing it returns to inheriting.",
+				Optional:   true,
+				Validators: []validator.String{levelReference{}},
+			},
 			"name": schema.StringAttribute{
 				Description: "Name of the job template, unique within the project.",
 				Required:    true,
@@ -291,8 +334,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Computed:    true,
 			},
 			"retention_days": schema.Int64Attribute{
-				Description: "Per-template job retention override. Omit to inherit the organization setting; 0 keeps jobs forever.",
+				Description: "Per-template job retention override in days. 0 keeps jobs forever; -1 removes the override so the template inherits the organization setting, which can delete old jobs. Left out, the provider never sends it and reads the value Stackweaver holds. Other negative values are refused.",
 				Optional:    true,
+				Computed:    true,
+				Validators:  []validator.Int64{retentionRange{}},
 			},
 			"job_slice_count": schema.Int64Attribute{
 				Description: "Number of job slices. Defaults to 1; a value greater than 1 slices the launch.",
@@ -369,6 +414,16 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := retentionError(plan.RetentionDays); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -403,8 +458,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    int(plan.TimeoutSeconds.ValueInt64()),
 		AllowSimultaneous: plan.AllowSimultaneous.ValueBool(),
-		RetentionDays:     int64PtrFromPlan(plan.RetentionDays),
+		RetentionDays:     retentionForCreate(plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
+		RunImageID:        plan.RunImageID.ValueString(),
+		IdentityBindingID: plan.IdentityBindingID.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible job template %s", options.Name))
@@ -435,6 +492,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -471,6 +531,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Read(ctx context.Context, req re
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(state.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(state.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(state.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -481,9 +544,21 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := levelReferencesAtApply(map[string]types.String{"run_image_id": plan.RunImageID, "identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if msg := retentionError(plan.RetentionDays); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
+		return
+	}
 
 	var state modelStackweaverAnsibleJobTemplate
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	var configRetention types.Int64
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("retention_days"), &configRetention)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -531,10 +606,12 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		Enabled:           boolPtrFromPlan(plan.Enabled),
 		TimeoutSeconds:    &timeoutSeconds,
 		AllowSimultaneous: &allowSimultaneous,
-		RetentionDays:     int64PtrFromPlan(plan.RetentionDays),
+		RetentionDays:     retentionForUpdate(configRetention, plan.RetentionDays),
 		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
 		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
 		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
+		RunImageID:        levelRefForUpdate(plan.RunImageID, state.RunImageID),
+		IdentityBindingID: levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID),
 	}
 	if extraVars != nil {
 		options.ExtraVars = &extraVars
@@ -553,6 +630,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
+	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
+	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
+	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -582,4 +662,61 @@ func (r *resourceStackweaverAnsibleJobTemplate) Delete(ctx context.Context, req 
 // ImportState implements resource.ResourceWithImportState (import by id).
 func (r *resourceStackweaverAnsibleJobTemplate) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importAnsibleOrganization(ctx, req, resp, r.config.Organization)
+}
+
+// retentionForCreate is what a create sends for retention_days: a value of 0 or more as it is, and
+// nothing for -1 (inherit) or a value left out, so no override is stored (R-18 F-01).
+func retentionForCreate(plan types.Int64) *int {
+	if plan.IsNull() || plan.IsUnknown() || plan.ValueInt64() < 0 {
+		return nil
+	}
+	v := int(plan.ValueInt64())
+	return &v
+}
+
+// retentionForUpdate is what an update sends for retention_days. Left out of the configuration,
+// nothing: the decision reads the configuration, not the plan, so an override another writer sets
+// after the plan is never overwritten by an unrelated edit and never cleared by omission (R-18 F-01,
+// R-19 F-01). Configured, the planned value, -1 included, which is the API's clear value
+// (playbooks.go:1334-1339 at 70610744d).
+func retentionForUpdate(config, plan types.Int64) *int {
+	if config.IsNull() || plan.IsNull() || plan.IsUnknown() {
+		return nil
+	}
+	v := int(plan.ValueInt64())
+	return &v
+}
+
+// retentionState is retention_days in state after a write or read: a configured -1 stays -1 while the
+// API holds no override (the API reads the cleared override as null); any value the API holds is read
+// as it is, so an override set elsewhere shows as drift.
+func retentionState(prior, api types.Int64) types.Int64 {
+	if api.IsNull() && !prior.IsNull() && !prior.IsUnknown() && prior.ValueInt64() == -1 {
+		return prior
+	}
+	return api
+}
+
+// retentionError refuses a known negative retention_days other than -1. Stackweaver reads a negative
+// value on an update as clearing the override, and stores it as it is on a create, where it keeps
+// jobs forever, so only -1, the documented inherit value, is accepted (R-18 F-01).
+func retentionError(v types.Int64) string {
+	if v.IsNull() || v.IsUnknown() || v.ValueInt64() >= -1 {
+		return ""
+	}
+	return "retention_days must be 0 or more, or -1 to inherit the organization setting. Stackweaver reads another " +
+		"negative value as clearing the override, which can delete old jobs; 0 keeps jobs forever."
+}
+
+// retentionRange applies retentionError at plan; a value only known at apply is refused there.
+type retentionRange struct{}
+
+func (retentionRange) Description(context.Context) string { return "must not be negative" }
+
+func (v retentionRange) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (retentionRange) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if msg := retentionError(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid retention_days", msg)
+	}
 }

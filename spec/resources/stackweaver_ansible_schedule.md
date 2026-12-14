@@ -34,56 +34,95 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
-| `organization_id` | string (uuid) | Required | yes | - | no | owning org (URL is `/organizations/:name/...`; provider resolves name→scope) |
-| `name` | string | Required | no | - | no | display name |
-| `description` | string | Optional | no | `""` | no | |
-| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` (wire key `schedule-type`); determines which target id is required |
-| `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type` |
-| `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source` |
-| `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync` |
-| `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow` |
+| `name` | string | Required | no | - | no | display name; 1 to 255 Unicode code points (`scheduleNameLength`, counted with `utf8.RuneCountInString` as the API's validator counts them, R-23 F-02), the API's create binding `min=1,max=255`; a name only known at apply is checked in Create and Update before any request, so an in-place apply cannot store `""`, and a replacement whose name resolves invalid at apply is refused after the default order removed the old schedule (R-23 F-03); the API's update does not check the name, so the provider refuses `""` at plan for create and update alike, and an empty name set through the API is restored in place by the configured name (R-22 F-02) |
+| `description` | string | Optional+Computed | no | - | no | left out, the provider does not manage it and keeps the value Stackweaver holds; an update never sends an unknown value |
+| `type` | string | Required | yes | - | no | one of `job_template` \| `inventory_source` \| `playbook_sync` \| `workflow` \| `inventory_sync` (wire key `schedule-type`); determines which target id is required: a schedule without its type's target is refused with the API's sentence ("job-template-id is required for job_template schedules", "inventory-source-id ...", "playbook-id ...", "workflow-id ...", "inventory_id is required for inventory_sync schedules") and the argument to set, at plan when known, otherwise at apply before any request; a known value outside the five types fails at plan (`stringvalidator.OneOf`, R-21 F-02), and one resolving only at apply is refused in Create before any request (`scheduleTypes` in `scheduleRefusalsAtApply`); in a replacement that refusal comes after Terraform's default order removed the old schedule (R-26 F-02); for a known type only a known change of its own target replaces the schedule, and another target, even one unknown at plan, never does (`scheduleTargetReplaces`, R-21 F-03); an existing schedule whose own target is unknown at plan while state still holds a target fails at plan (`scheduleUnknownTargetError` in `ModifyPlan`), so it is never replaced on a value that may resolve to the same target, which would lose its status and run history; a first create may use an unknown target, and so may a schedule whose target Stackweaver cleared because it was deleted (state reads null), which the initial plan already replaces, so Terraform never sees an update turn into a replacement (R-27 F-01, R-28 F-01); when such a schedule's configuration names a known id (for example the deleted target's own id from a variable), `ModifyPlan` reads that target (`TargetExists`) and fails the plan while it answers 404, and for `inventory_sync` reads the inventory and fails unless it is a VCS inventory with a connection, a repository and a path and a set `last-sync-at`, the read's proxy for Stackweaver's applied sync (`scheduleInventoryEligibility`), so the schedule and its run record stay (`scheduleClearedTargetRefusal`, R-30 F-01, R-31 F-02); otherwise target existence, organization and eligibility are checked only by Stackweaver's create (R-20 F-03, R-31 F-03), except an `inventory_sync` schedule: an inventory created in the same apply has never synced, which Stackweaver requires of a target (`inventoryEligible`), so that plan fails, telling the operator to create the inventory and wait for its first sync first (R-29 F-01); the provider checks `name` (1 to 255 code points) and `type` (the five types) at plan and, when late, before the create, the target rules and target syntax, and an explicit empty `timezone`; Stackweaver alone validates the `cron_expression` and a non-empty `timezone`, on create and on update (`validateTiming`, `scheduler.go:1070-1079` at `70610744d`), so a refused in-place edit leaves the stored timing, and the date window only on create (R-22 F-03, R-25 F-05) |
+| `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid job-template-id" |
+| `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid inventory-source-id" |
+| `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid playbook-id" |
+| `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid workflow-id" |
+| `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a VCS connection, a repository and a path that has synced successfully once (`inventoryEligible`, `core/services/ansible/scheduler.go:887-902` at `70610744d`), else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails, at plan when known, otherwise at apply before any request, with the API's own sentence "an inventory_sync schedule takes only inventory-id"; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid inventory-id" (`schedules.go` at `70610744d`), so a mistyped replacement target keeps the schedule (R-19 F-03) |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
-| `timezone` | string | Required | no | `UTC` | no | IANA tz (e.g. `America/New_York`); server default `UTC` |
+| `timezone` | string | Optional+Computed | no | `UTC` | no | IANA tz (e.g. `America/New_York`); defaults to `UTC` when left out; an explicit `""` fails at plan and, when late, in Create and Update before any request (`timezoneNotEmpty`): the API's create requires it, while its update stores `""` because `time.LoadLocation("")` reads as UTC (`schedules.go:93-105,119-124`, `scheduler.go:1070-1095` at `70610744d`), so a later replacement would fail (R-24 F-03) |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
 | `end_date_time` | string (RFC3339) | Optional | yes | - | no | schedule stops after this instant; the update document carries no window |
-| `config` | map/json (jsonb) | Optional | no | `{}` | no | extra config (e.g. `extra_vars` override for job-template schedules) |
-| `status` | string | Optional+Computed | no | `enabled` | no | `enabled` \| `disabled`; manage via `type`-appropriate value or the enable/disable actions |
+| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only: another type is refused with the API's sentence "config is not accepted for <type> schedules; send an empty config" and the Terraform remedy, at plan when the type is known, otherwise at apply before any request; key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); a non-string value stored by another client reads back as its JSON text |
+| `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
+| `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
+| `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
+| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; read only, changed by the enable/disable actions; a new schedule is `enabled`. Managing it waits for Stackweaver to create a schedule disabled ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)) |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
+| `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
+| `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
+
+The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
+state upgrader from version 0 parses the stored `config` string and moves its `extra_vars`, `limit`, `tags`
+and `skip_tags` keys into the typed attributes. A null, empty or blank `config`, the JSON literal
+`null` and `{}` (all forms provider 0.4.1 could store for no launch values) upgrade to unset launch
+arguments; each `extra_vars` value becomes a string (a number or boolean its text, an object or array
+its JSON text, the string-map limit of D-03). The upgrade keeps a number's text exactly as state holds it (`json.Number`); the next refresh reads the value the API stores, which the API decodes through `float64` (`core/models/ansible_schedule.go:44-54` at `70610744d`), so a number above 2^53 that provider 0.4.1 or the API already rounded reads back rounded, and a configuration holding the original digits plans an update. That update sends the value as a JSON string, which the API stores as text, so the next refresh reads the configured digits and the plan is empty (`TestScheduleUpgradeThenRefreshReadsStoredNumber`; end to end from provider 0.4.1, `TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber`: an in-place update, the API then holding the string, then an empty plan). Apart from those empty forms, text that is not JSON, a
+JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
+is not a string fails the upgrade with an error naming the schedule, rather than dropping a value. A schedule of another type than `job_template` whose stored config holds launch values (an older API stored them without checking the type) upgrades with them in state; a configuration without launch values then updates it in place with `config: {}`, keeping its id, which Stackweaver needs before it runs the schedule (`scheduleLaunchOverrides`, `core/services/ansible/schedule_config.go` at `70610744d`). A schedule of another type whose stored config is empty upgrades to unset launch values and needs no update: the planned and stored launch values match, so no `config` is sent (R-20 F-05).
 
 ## Wire contract
 
 - **Create:** `POST /organizations/:org/ansible/schedules` - JSON:API body under `data.attributes`:
-  `name`, `description?`, `schedule-type`, one of `job-template-id`/`inventory-source-id`/`playbook-id`/`workflow-id`,
-  `cron-expression`, `timezone`, `start-date-time?`, `end-date-time?`, `config?`.
+  `name`, `description?`, `schedule-type`, one of `job-template-id`/`inventory-source-id`/`playbook-id`/`workflow-id`/`inventory-id`
+  (no other target key is sent), `cron-expression`, `timezone`, `start-date-time?`, `end-date-time?`,
+  `config?`. `config` is built from the typed launch values (`extra_vars`, `limit`, `tags`, `skip_tags`)
+  and omitted when none is set.
 - **Read:** `GET /ansible/schedules/:schedule_id` - answers a `schedules` resource: the attributes
-  `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`, the
-  timestamps and the run tracking, and the relationships `organization`, `job-template`,
-  `inventory-source`, `playbook`, `last-job` and `created-by` when set (there is no `workflow`
-  relationship).
+  `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`,
+  `inventory-id`, `last-run-error`, the timestamps and the run tracking, and the relationships
+  `organization`, `job-template`, `inventory-source`, `playbook`, `inventory` (type
+  `ansible-inventories`, while the target inventory exists), `last-job`, `last-work-item` and
+  `created-by` when set (there is no `workflow` relationship; `schedules.go:340-342,372-375` at
+  `70610744d`). The four launch values are read from
+  `config`, `inventory_id` from `inventory-id`; on a refresh `job_template_id`, `inventory_source_id`
+  and `playbook_id` are read from their relationships too, so a deleted target, which the API clears,
+  reads null and the next plan replaces the schedule (`workflow_id` has no relationship on the read
+  and is kept from state), `last_work_item_id` from the `last-work-item`
+  relationship and `last_run_error` from `last-run-error`. Because the read has no workflow target, an
+  ID-only import of a `workflow` schedule (the prior state has no type) is refused with an error
+  naming michielvha/stackweaver#1327, rather than read a schedule whose matching configuration would
+  plan its replacement (R-29 F-03).
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document
   `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config"}}}`,
-  each attribute optional and an omitted one left as it is. The date window, `type` and the target id
-  cannot change in place, so changing them forces recreate (ForceNew). Answers the `schedules`
-  resource.
+  each attribute optional and an omitted one left as it is. The provider sends `config` only when the
+  planned launch values differ from state, built from the typed launch values and `{}` when none is
+  left, so removing a launch value removes it on the server; an update to another attribute omits
+  `config` and leaves the stored values, numbers included, as they are. Because a `config` write
+  replaces the stored config whole, the provider first reads the schedule (`GET`) and refuses the update
+  before any write when the stored config holds keys other than the four launch values, or one of them
+  with the wrong type, which an older Stackweaver accepted and the current API refuses to launch with
+  (`scheduleLaunchOverrides` at `70610744d`); Read and import read each launch value on its own, read a
+  mistyped one as unset and warn of both, naming them (`scheduleConfigIssues`,
+  `scheduleLaunchValuesLenient`, R-28 F-02, R-29 F-02). A plan that replaces the schedule (a type,
+  date window or target change, `scheduleReplacementPlanned`) reads the schedule too and fails while
+  its stored config holds such values, because the replacement's create sends only the four typed
+  values and the delete would remove their only copy (R-30 F-02). This covers replacements the
+  configuration causes; `terraform apply -replace` and `terraform destroy` reach Delete, which cannot tell
+  them from an intended destroy, so the docs tell operators to save the stored config first (R-31 F-01). The date window, `type` and the target id are never sent and cannot change in place, so
+  changing them forces recreate (ForceNew). Answers the `schedules` resource.
 - **Delete:** `DELETE /ansible/schedules/:schedule_id`.
 - **Actions (ephemeral - NOT part of CRUD state):**
   `POST /ansible/schedules/:schedule_id/actions/enable`,
   `POST /ansible/schedules/:schedule_id/actions/disable`,
   `POST /ansible/schedules/:schedule_id/actions/run-now` (fires the target immediately, out of band).
-  `enable`/`disable` flip `status` and may be reflected by setting the `status` attribute; `run-now`
+  `enable`/`disable` flip `status`, which the resource reads but does not set; `run-now`
   is a fire-once trigger with no Terraform analogue - document as an optional action, never a lifecycle
   step.
 - **Envelope:** JSON:API with hyphenated attribute keys. Native client owns marshalling.
 
 ## Acceptance criteria (these ARE the test)
 
-1. `apply` of `{organization_id, name, type = "job_template", job_template_id, cron_expression, timezone}`
-   creates the schedule; `id`, `name`, `type`, `cron_expression`, `timezone`, `status` round-trip into
+1. `apply` of `{name, type = "job_template", job_template_id, cron_expression}`, with the organization
+   from the provider configuration, creates the schedule; `id`, `name`, `type`, `cron_expression`, `timezone`, `status` round-trip into
    state.
 2. Re-`plan` after apply shows **no drift** - computed `next_run_at`/`last_*`/`run_count` fields must
    not produce a perpetual diff.
-3. `timezone` defaults to `UTC` and `status` to `enabled` when omitted.
-4. Updating `cron_expression`/`description`/`config` applies in place; changing `type` or the matching
+3. `timezone` defaults to `UTC` when omitted, and a new schedule reads `status = "enabled"`.
+4. Updating `cron_expression`/`description`/`extra_vars`/`limit`/`tags`/`skip_tags` applies in place; changing `type` or the matching
    target id (e.g. `job_template_id`) forces recreate.
 5. Exactly one target id may be set and it must correspond to `type`; a mismatch (e.g. `type =
    inventory_source` with `job_template_id`) is rejected by the API and surfaced as a plan/apply error.
@@ -99,7 +138,7 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 
 ## Docs + example
 
-- Provider docs page: `docs/resources/ansible_schedule.md` - the four `type` values and their matching
+- Provider docs page: `docs/resources/ansible_schedule.md` - the five `type` values and their matching
   target id, cron/timezone semantics, the optional date window, and the enable/disable/run-now actions
   (ephemeral, not lifecycle).
 - Example: `examples/resources/stackweaver_ansible_schedule/resource.tf` - a job-template schedule
@@ -109,6 +148,5 @@ action and observe `last_job_id` populate). Config-with-real-effect, not dead CR
 ## Divergences from upstream / TFE
 
 Native resource - no TFE equivalent. `run-now` is a Stackweaver action with no Terraform analogue
-(surfaced as an optional action, not a lifecycle requirement). `status` is manageable both as an
-attribute and via the enable/disable actions; the spec models it as an attribute and documents the
-actions as the imperative alternative.
+(surfaced as an optional action, not a lifecycle requirement). `status` is read only: the enable/disable actions change it outside this resource, and managing it
+waits for a Stackweaver create that accepts a disabled status (#1324).

@@ -9,8 +9,8 @@ description: |-
 # stackweaver_ansible_schedule
 
 Provides an Ansible schedule - a declarative cron schedule that periodically triggers an Ansible target: a
-job template, an inventory-source sync, a playbook sync, or a workflow. The `type` selects which target id
-is required.
+job template, an inventory-source sync, a playbook sync, a workflow, or the file sync of a VCS inventory.
+The `type` selects which target id is required.
 
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent. The organization is
 taken from the provider configuration; it is not an argument on this resource.
@@ -34,11 +34,23 @@ resource "stackweaver_ansible_schedule" "nightly" {
   cron_expression = "0 2 * * *"
   timezone        = "America/New_York"
 
-  config = jsonencode({
-    extra_vars = {
-      environment = "staging"
-    }
-  })
+  extra_vars = {
+    environment = "staging"
+  }
+  limit     = "webservers"
+  skip_tags = "slow"
+}
+```
+
+A nightly file sync of a VCS inventory:
+
+```hcl
+resource "stackweaver_ansible_schedule" "inventory_refresh" {
+  name         = "nightly-inventory-sync"
+  type         = "inventory_sync"
+  inventory_id = stackweaver_ansible_inventory.fleet.id
+
+  cron_expression = "30 1 * * *"
 }
 ```
 
@@ -46,9 +58,14 @@ resource "stackweaver_ansible_schedule" "nightly" {
 
 The following arguments are supported:
 
-* `name` - (Required) Display name of the schedule.
-* `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`, or
-  `workflow`. Determines which target id is required. Changing this forces a new schedule.
+* `name` - (Required) Display name of the schedule, 1 to 255 characters, counted as Unicode code points
+  as Stackweaver counts them. Another length fails at plan, or, when the name is only known during
+  apply, before any request.
+  If a schedule already has an empty name, for example set through the API, configure a non-empty
+  name: the next apply updates it in place.
+* `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`,
+  `workflow`, or `inventory_sync`. Determines which target id is required. Changing this forces a new
+  schedule.
 * `cron_expression` - (Required) Standard 5-field cron expression (`minute hour day month weekday`).
 * `job_template_id` - (Optional) Target job template (set iff `type = job_template`). Changing this forces
   a new schedule.
@@ -58,31 +75,151 @@ The following arguments are supported:
   schedule.
 * `workflow_id` - (Optional) Target workflow (set iff `type = workflow`). Changing this forces a new
   schedule.
+* `inventory_id` - (Optional) Target inventory (set iff `type = inventory_sync`). The inventory must be a
+  VCS inventory of the organization with a VCS connection, a repository and a path, and must have
+  synced successfully at least once; otherwise the apply fails with the API's reason, such as "only a
+  VCS inventory with a repository and path can be synced on a schedule". Changing this forces a new schedule.
 * `description` - (Optional) A human-readable description of the schedule.
 * `timezone` - (Optional) IANA timezone for the cron expression (e.g. `America/New_York`). Defaults to
-  `UTC`.
+  `UTC` when left out. An explicit `""` fails at plan, or at apply before any request when it is only
+  known then: leave the argument out for UTC.
 * `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing this
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
   schedule (not updatable in place).
-* `config` - (Optional) Extra configuration as a JSON object string (use `jsonencode`), e.g. an
-  `extra_vars` override for job-template schedules.
+* `extra_vars` - (Optional) Map of extra variables merged over the job template's, key by key, when the
+  schedule launches: a key set here wins, a template key left out still applies, and leaving the
+  argument out (or an empty map) launches with the template's variables. Variable sets marked
+  priority still win over both. Values are strings; a non-string value stored by another client reads
+  back as its JSON text.
+* `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
+  with an empty limit.
+* `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
+* `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 
-Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, or `workflow_id` must be set, and
-it must match `type`.
+Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
+must be set, and it must match `type`: a schedule without its type's target fails with Stackweaver's
+reason, such as "job-template-id is required for job_template schedules", at plan when the type is
+known, otherwise at apply before any request. An `inventory_sync` schedule takes only `inventory_id`: naming
+another target with that type fails with "an inventory_sync schedule takes only inventory-id", at plan
+when the type is known, otherwise at apply before any request.
+
+`extra_vars`, `limit`, `tags` and `skip_tags` are launch values and apply only to a `job_template`
+schedule; setting one on a schedule of another type fails with "config is not accepted for <type>
+schedules; send an empty config", at plan when the type is known, otherwise at apply before any
+request. A launch value unknown at plan is judged once it resolves. An unset launch value leaves the
+job template's value in place. Removing a launch value from
+configuration removes it from the schedule, so the job uses the template's value again.
+
+### Replacing a schedule
+
+Changing `type`, or the target that `type` names, replaces the schedule; another target argument
+never does, even one whose value is only known during apply, which the provider checks once known.
+For an existing schedule, the target that `type` names must be known at plan: a value only known
+during apply, such as one taken from a resource created in the same run, fails at plan, because
+Terraform could not compare it and would replace the schedule, losing its status (for example
+disabled) and run history, even when it resolves to the same target. Take the id from a value known at
+plan (apply its source first, for example with `-target`). A new schedule may take its target from a
+resource created in the same run, and so may a schedule whose target was deleted, which has to be
+replaced anyway: the plan shows that replacement from the start, for example when the deleted target is
+recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
+inventory that has synced at least once, and an inventory created in the same run has not, so a plan
+that would replace the schedule onto it fails. Create the inventory first (for example
+`terraform apply -target` on it), wait for its first sync, then apply again. When the configuration
+still names a deleted target by a known id, for example from a variable, the plan reads that target and
+fails while it does not exist, so the schedule and its run record stay: set an existing target, or
+recreate the target first.
+
+Before any replacement the plan also reads the schedule's stored config: while it holds values
+Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
+the original, so the plan fails with the same guidance. A replacement you force with `terraform apply -replace`, and a
+destroy, are not checked: save the stored config first (see Import).
+
+The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
+`timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
+matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's sentence, such as
+`Invalid inventory-id`), and the launch argument rules. When the new
+configuration breaks one of these rules and its values are known at plan, the plan fails and the
+schedule stays.
+
+The plan checks a target's syntax only. Four cases pass the plan and are refused only when the
+provider creates the new schedule:
+
+* A value that resolves during apply, such as a `type` or a `name` taken from a resource created in
+  the same run: the provider refuses an invalid one before it creates the new schedule, but by then
+  Terraform's default order has removed the old one.
+* A target that does not exist or belongs to another organization, for every target type: Stackweaver
+  checks this only on create, for example with `job template not found` for a well-formed id that
+  names no job template. The exception is a schedule whose own target was
+  deleted, which Stackweaver cleared: then the plan reads the configured target and fails while it
+  does not exist, or, for `inventory_sync`, until it has completed its first sync.
+* An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
+  VCS inventory with a connection, a repository and a path that has synced once, with the same
+  exception for a schedule whose inventory was deleted.
+* An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
+  `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
+  `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
+  update, so an invalid value in an in-place edit fails that apply and leaves the schedule and its
+  timing as they were; it checks the date window on create.
+
+In Terraform's default order the old schedule is destroyed before that create, so the apply fails
+with the old schedule already gone. With `create_before_destroy`, the failed apply leaves the old
+schedule in Stackweaver, and Terraform records it as deposed. That is not a lasting guarantee: the
+next plan includes deleting the deposed schedule, and applying it removes it, whether or not the new
+schedule was created. Check the next plan for that deletion before you apply it.
+
+To keep the schedule, avoid these cases before you plan the replacement: apply the resources the
+values come from first (for example with `-target`), so they are known at plan; check that the new
+target exists in your organization; check the cron expression, timezone and date window; and read the new inventory of an `inventory_sync` schedule (its
+type, its VCS connection and its last sync).
 
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The schedule ID.
-* `status` - Whether the schedule is enabled or disabled. Managed server-side (via the enable/disable
-  actions); read-only here.
+* `status` - `enabled` or `disabled`, as Stackweaver reports it. Read only: Stackweaver's enable and
+  disable actions change it. Stackweaver creates every schedule enabled.
 * `next_run_at` - Next calculated run time.
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.
 * `last_job_id` - ID of the most recent job the schedule created.
+* `last_work_item_id` - ID of the work item recorded for the last run, when one exists. `inventory_sync`,
+  `inventory_source` and `playbook_sync` runs request a work item; a `job_template` run records a job
+  (`last_job_id`) and a `workflow` run neither, so it is empty for those.
+* `last_run_error` - Why the last occurrence of an `inventory_sync` schedule requested no work, such as
+  an inventory that is no longer eligible. Empty when it requested work, and for other schedule types.
+  Needs Stackweaver 5.143.0 or later.
 * `run_count` - Total number of executions.
+
+## Upgrading from 0.6.x and earlier
+
+The `config` argument is replaced by `extra_vars`, `limit`, `tags` and `skip_tags`. Replace `config` in
+your configuration with those arguments before you plan:
+
+```hcl
+# Before
+config = jsonencode({
+  extra_vars = { environment = "staging" }
+  limit      = "webservers"
+})
+
+# After
+extra_vars = { environment = "staging" }
+limit      = "webservers"
+```
+
+The provider upgrades existing state on the first plan and moves the stored values into the new
+attributes, so the plan shows no change once the configuration matches, except for a rounded number described
+below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
+its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
+`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
+schedule takes launch values, leave them out of the configuration, and the first apply clears them in
+place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. State upgraded this way cannot be read by a 0.6.x or earlier provider,
+so keep the newer provider once you have applied with it.
 
 ## Import
 
@@ -93,5 +230,25 @@ terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e
 ```
 
 Match the existing target and date window in configuration and review the plan.
-Current schedule responses expose job template, inventory source and playbook
-targets. A workflow target omitted by the API cannot be recovered on import.
+Current schedule responses expose job template, inventory source, playbook and
+inventory targets, but not a workflow target, so importing a `workflow` schedule fails: after the
+import Terraform would see no `workflow_id` and plan to replace the schedule, losing its status and run
+history. Manage workflow schedules outside Terraform until Stackweaver returns the workflow
+([michielvha/stackweaver#1327](https://github.com/michielvha/stackweaver/issues/1327)).
+
+A schedule an older Stackweaver stored with other `config` keys than these four, or with one of them
+of the wrong type (such as a number for `limit`), keeps them on the server, and Stackweaver refuses to
+launch it until they are fixed. Terraform cannot show such values: each refresh and import reads the
+valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
+that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
+provider refuses it before any write rather than drop or overwrite them, and a plan that would replace
+the schedule, such as a change of `start_date_time`, fails for the same reason; other in-place edits
+apply. Remove or
+correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
+again.
+
+Terraform cannot keep a value it cannot represent. Before you force a replacement with
+`terraform apply -replace` or destroy a schedule whose stored config may hold such values, save that
+config first (read the schedule through the API, `GET /api/v2/ansible/schedules/<id>`): the provider
+refuses replacements your configuration causes, but it cannot tell a forced replacement or a destroy
+from an intended one.

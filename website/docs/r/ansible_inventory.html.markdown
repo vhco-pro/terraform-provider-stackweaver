@@ -86,6 +86,11 @@ The following arguments are supported:
   `main`.
 * `inventory_path` - (Optional) Path to the inventory file within the repository
   for a `vcs` inventory.
+* `identity_binding_id` - (Optional) ID of the identity binding the inventory's
+  file syncs run as. Only an inventory of type `vcs` accepts it; setting it with
+  any other type fails at plan, or at apply before any request when a value is only known then. Leave it unset to inherit the binding of the
+  project or organization; removing it returns the inventory to inheriting. File
+  syncs of other inventory types always inherit. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
 * `source_vars` - (Optional) For a `constructed` inventory, the YAML
   compose/groups/keyed_groups rules.
 * `constructed_limit` - (Optional) For a `constructed` inventory, the host limit
@@ -110,6 +115,12 @@ In addition to all arguments above, the following attributes are exported:
   sync.
 * `created_at` - Timestamp the inventory was created.
 * `updated_at` - Timestamp the inventory was last updated.
+
+## Upgrading from provider 0.6.x and earlier
+
+Earlier providers had no `identity_binding_id`. If you set any of them through the Stackweaver UI or API, add the
+same values to the configuration before your first apply with this provider: left out, they are
+reset. The first plan shows each one that would be cleared.
 
 ## Import
 

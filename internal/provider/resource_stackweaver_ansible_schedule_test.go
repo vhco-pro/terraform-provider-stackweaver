@@ -4,9 +4,22 @@
 package provider
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"reflect"
+	"regexp"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -30,11 +43,1724 @@ func TestAnsibleScheduleImportTarget(t *testing.T) {
 			}
 		})
 	}
-	t.Run("retain configured target when response omits it", func(t *testing.T) {
+	t.Run("a target the response omits was deleted", func(t *testing.T) {
+		// The API returns the relationship whenever the target exists (schedules.go:357-375), so a
+		// missing one means the target was deleted and cleared (R-17 F-02).
 		prior := modelStackweaverAnsibleSchedule{JobTemplateID: types.StringValue("configured")}
 		state := r.stateFromSchedule(&stackweaver.AnsibleSchedule{Type: "job_template"}, prior, false)
-		if state.JobTemplateID.ValueString() != "configured" {
-			t.Fatal("refresh lost the configured target")
+		if !state.JobTemplateID.IsNull() {
+			t.Fatalf("job_template_id = %v after the target was deleted, want null", state.JobTemplateID)
 		}
+	})
+	t.Run("a workflow target is kept, the read has no relationship for it", func(t *testing.T) {
+		prior := modelStackweaverAnsibleSchedule{WorkflowID: types.StringValue("wf-1")}
+		state := r.stateFromSchedule(&stackweaver.AnsibleSchedule{Type: "workflow"}, prior, false)
+		if state.WorkflowID.ValueString() != "wf-1" {
+			t.Fatalf("workflow_id = %v, want the configured wf-1", state.WorkflowID)
+		}
+	})
+}
+
+// testAccScheduleJobTemplateConfig is a job template schedule with the given launch-value lines,
+// on a playbook and inventory created alongside it. The provider block carries the organization
+// the schedule resource takes from the provider configuration. name is unique per test, so an
+// object a failed earlier run left behind does not collide.
+func testAccScheduleJobTemplateConfig(org, name, connection, repository, launch string) string {
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[5]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[5]q
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  playbook_path     = "ping.yml"
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[5]q
+}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  playbook_id  = stackweaver_ansible_playbook.pb.id
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[5]q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %[5]q
+  type            = "job_template"
+  job_template_id = stackweaver_ansible_job_template.jt.id
+  cron_expression = "0 3 * * *"
+%[4]s}
+`, org, connection, repository, launch, name)
+}
+
+// testAccCheckScheduleConfig reads the schedule through the API and compares its config.
+func testAccCheckScheduleConfig(addr string, want map[string]any) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+		if err != nil {
+			return fmt.Errorf("reading schedule: %w", err)
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("reading schedule: status %d", status)
+		}
+		got, _ := testAccAttribute(out, "config").(map[string]any)
+		if got == nil {
+			got = map[string]any{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			return fmt.Errorf("config = %#v, want %#v", got, want)
+		}
+		return nil
+	}
+}
+
+// scheduleLaunchRefusalPattern matches the refusal of launch values on a playbook_sync schedule as
+// Terraform prints it, wrapped or not: the API's sentence, then the Terraform remedy (R-12 F-04).
+var scheduleLaunchRefusalPattern = strings.Join(strings.Fields(
+	`config is not accepted for playbook_sync schedules; send an empty config\. `+
+		`Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch\.`), `\s+`)
+
+// TestScheduleLaunchRefusalPattern lists the pattern's must-pass and must-fail examples (AC-05).
+func TestScheduleLaunchRefusalPattern(t *testing.T) {
+	re := regexp.MustCompile(scheduleLaunchRefusalPattern)
+	for _, v := range []string{
+		scheduleLaunchValuesConfigError(types.StringValue("playbook_sync"), true),
+		"Error: Invalid launch values\n\n  config is not accepted for playbook_sync schedules; send an empty\n  config. Remove extra_vars, limit, tags and skip_tags: they apply only to a\n  job_template schedule's launch.",
+	} {
+		if !re.MatchString(v) {
+			t.Errorf("pattern does not match %q", v)
+		}
+	}
+	for _, v := range []string{
+		"config is not accepted for playbook_sync schedules; send an empty config",
+		"extra_vars, limit, tags and skip_tags apply only a job_template schedule's launch; a playbook_sync schedule takes none",
+		"config is not accepted for workflow schedules; send an empty config. Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch.",
+	} {
+		if re.MatchString(v) {
+			t.Errorf("pattern matches %q", v)
+		}
+	}
+}
+
+// TestAccStackweaverAnsibleSchedule_launchValues proves AC-05.
+func TestAccStackweaverAnsibleSchedule_launchValues(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-lv")
+	addr := "stackweaver_ansible_schedule.s"
+	all := `  extra_vars = { reboot = "false" }
+  limit      = "web"
+  tags       = "deploy"
+  skip_tags  = "slow"
+`
+	changed := `  extra_vars = { reboot = "true" }
+  limit      = "db"
+  tags       = "patch"
+  skip_tags  = ""
+`
+	withoutLimit := `  extra_vars = { reboot = "true" }
+  tags       = "patch"
+  skip_tags  = ""
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				// The invalid configuration comes first: the destroy after the last step plans
+				// from that step's configuration.
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "bad" {
+  name            = "tf-acc-schedule-bad"
+  type            = "playbook_sync"
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 3 * * *"
+  limit           = "web"
+}
+`, org),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], all),
+				Check: testAccCheckScheduleConfig(addr, map[string]any{
+					"extra_vars": map[string]any{"reboot": "false"}, "limit": "web", "tags": "deploy", "skip_tags": "slow",
+				}),
+			},
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], changed),
+				Check: testAccCheckScheduleConfig(addr, map[string]any{
+					"extra_vars": map[string]any{"reboot": "true"}, "limit": "db", "tags": "patch", "skip_tags": "",
+				}),
+			},
+			{
+				// Removing limit alone removes it on the server and keeps the other launch values
+				// (R-13 F-03).
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], withoutLimit),
+				Check: testAccCheckScheduleConfig(addr, map[string]any{
+					"extra_vars": map[string]any{"reboot": "true"}, "tags": "patch", "skip_tags": "",
+				}),
+			},
+			{
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], ""),
+				Check:  testAccCheckScheduleConfig(addr, map[string]any{}),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_upgradeFromConfig proves AC-06: state written by provider
+// 0.4.1 with a config string upgrades to the typed attributes with no change planned.
+func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-up")
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
+					`  config = jsonencode({ limit = "web", extra_vars = { a = "1" } })
+`),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  limit      = "web"
+  extra_vars = { a = "1" }
+`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// TestScheduleInventoryIDIsForceNewTarget pins D7's schema: inventory_id is an optional, ForceNew
+// target, and the type description names inventory_sync.
+func TestScheduleInventoryIDIsForceNewTarget(t *testing.T) {
+	sch := scheduleSchema(1)
+	attr, ok := sch.Attributes["inventory_id"].(schema.StringAttribute)
+	if !ok {
+		t.Fatal("inventory_id is missing")
+	}
+	if !attr.Optional || len(attr.PlanModifiers) == 0 {
+		t.Errorf("inventory_id optional=%v plan modifiers=%d, want optional and ForceNew", attr.Optional, len(attr.PlanModifiers))
+	}
+	if typ := sch.Attributes["type"].(schema.StringAttribute); !regexp.MustCompile(`inventory_sync`).MatchString(typ.Description) {
+		t.Errorf("type description %q does not name inventory_sync", typ.Description)
+	}
+}
+
+func testAccScheduleInventorySyncConfig(org, connection, repository, inventory string) string {
+	return testAccRunNames(fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization      = %[1]q
+  name              = "tf-acc-inv-sync-a"
+  type              = "vcs"
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+}
+
+resource "stackweaver_ansible_inventory" "b" {
+  organization      = %[1]q
+  name              = "tf-acc-inv-sync-b"
+  type              = "vcs"
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
+}
+
+# A VCS inventory with a repository and path but no VCS connection is not eligible (R-12 F-03).
+resource "stackweaver_ansible_inventory" "noconn" {
+  organization   = %[1]q
+  name           = "tf-acc-inv-sync-noconn"
+  type           = "vcs"
+  vcs_repository = %[3]q
+  vcs_branch     = "main"
+  inventory_path = "ansible-examples/inventory/test.ini"
+}
+
+resource "stackweaver_ansible_inventory" "static" {
+  organization = %[1]q
+  name         = "tf-acc-inv-sync-static"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = "tf-acc-inv-sync"
+  type            = "inventory_sync"
+  inventory_id    = stackweaver_ansible_inventory.%[4]s.id
+  cron_expression = "0 4 * * *"
+}
+`, org, connection, repository, inventory))
+}
+
+// testAccScheduleRunNow runs the schedule now through the API.
+func testAccScheduleRunNow(id string) error {
+	_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/run-now", nil, os.Getenv("TFE_TOKEN"))
+	if err != nil {
+		return fmt.Errorf("run-now: %w", err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("run-now: status %d", status)
+	}
+	return nil
+}
+
+// testAccWaitInventorySynced waits, bounded, until the inventory's file sync has applied once.
+func testAccWaitInventorySynced(addr string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		for i := 0; i < 60; i++ {
+			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventories/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err == nil && status == http.StatusOK && testAccAttribute(out, "last-sync-status") == "successful" {
+				return nil
+			}
+			time.Sleep(5 * time.Second)
+		}
+		return fmt.Errorf("%s did not sync successfully within 5 minutes", addr)
+	}
+}
+
+// TestAccStackweaverAnsibleSchedule_inventorySync proves AC-07 against the #1112 API, with a
+// launcher on the slot and the fixture repository.
+func TestAccStackweaverAnsibleSchedule_inventorySync(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_schedule.s"
+	var scheduleID string
+	var inventoryB string
+	upperSchedule := fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "upper" {
+  name            = %q
+  type            = "inventory_sync"
+  inventory_id    = upper(stackweaver_ansible_inventory.a.id)
+  cron_expression = "0 6 * * *"
+}
+`, testAccName("inv-sync-upper"))
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				// The inventories first, so each has synced once before a schedule names it.
+				Config: strings.SplitN(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"), `resource "stackweaver_ansible_schedule"`, 2)[0],
+				Check: resource.ComposeTestCheckFunc(
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.a"),
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.b"),
+				),
+			},
+			{
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					func(s *terraform.State) error {
+						scheduleID = s.RootModule().Resources[addr].Primary.ID
+						_, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+scheduleID+"/actions/run-now", nil, os.Getenv("TFE_TOKEN"))
+						if err != nil {
+							return fmt.Errorf("run-now: %w", err)
+						}
+						if status != http.StatusOK {
+							return fmt.Errorf("run-now: status %d", status)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// A refresh after the run reads the work item the run requested.
+				RefreshState: true,
+				Check:        resource.TestCheckResourceAttrSet(addr, "last_work_item_id"),
+			},
+			{
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: func(s *terraform.State) error {
+					inventoryB = s.RootModule().Resources["stackweaver_ansible_inventory.b"].Primary.ID
+					scheduleID = s.RootModule().Resources[addr].Primary.ID
+					return testAccScheduleRunNow(scheduleID)
+				},
+			},
+			{
+				// The run on inventory b requested a sync: a work item and no reason.
+				RefreshState: true,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrSet(addr, "last_work_item_id"),
+					resource.TestCheckNoResourceAttr(addr, "last_run_error"),
+				),
+			},
+			{
+				// The target inventory is deleted out of band and the schedule run again: a refresh
+				// shows no target, the API's reason, and no work item, the earlier one cleared
+				// (R-8 F-01, R-12 F-05). The next plan replaces the schedule (D7), so this run through
+				// the API is the reachable way to record a run that requested no work.
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventories/"+inventoryB, nil, os.Getenv("TFE_TOKEN")); err != nil || status >= 300 {
+						t.Fatalf("deleting inventory b out of band: status %d, %v", status, err)
+					}
+					if err := testAccScheduleRunNow(scheduleID); err != nil {
+						t.Fatal(err)
+					}
+				},
+				// The configuration still names inventory b, which the next apply would recreate
+				// unsynced, and Stackweaver refuses an unsynced target after the schedule was removed:
+				// the plan after the refresh fails, and the schedule stays (R-29 F-01).
+				RefreshState: true,
+				ExpectError:  regexp.MustCompile(`wait\s+for\s+its\s+first\s+sync`),
+			},
+			{
+				// A known, existing inventory that has never synced (noconn has no connection either)
+				// fails the plan, so the schedule whose inventory was deleted keeps its run record
+				// (R-31 F-02).
+				// An apply, so its plan refreshes first and sees the cleared target.
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
+			},
+			{
+				// Configuring an eligible inventory replaces the schedule; inventory b is recreated in
+				// the same apply and synced before the next step.
+				PreConfig: func() {
+					// The refresh read no target, the API's reason and no work item (R-8 F-01, R-12
+					// F-05); the schedule answers under the same id.
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the refused plan answers %d, %v; want 200 under the same id", status, err)
+					}
+					if v := testAccAttribute(doc, "inventory-id"); v != nil && v != "" {
+						t.Fatalf("inventory-id = %v after the inventory was deleted, want none", v)
+					}
+					if v := testAccAttribute(doc, "last-run-error"); v != "the inventory was deleted" {
+						t.Fatalf("last-run-error = %v, want the inventory was deleted", v)
+					}
+				},
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					testAccWaitInventorySynced("stackweaver_ansible_inventory.b"),
+				),
+			},
+			{
+				// Once the recreated inventory b has synced, a replacement onto it succeeds (R-29 F-01).
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.b", "id"),
+			},
+			{
+				// Configuring an eligible inventory replaces the schedule.
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_id", "stackweaver_ansible_inventory.a", "id"),
+					func(s *terraform.State) error {
+						scheduleID = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				// A malformed inventory_id on the existing schedule fails at plan with the API's
+				// sentence, and the schedule answers under the same id (R-29 F-05).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					"inventory_id    = stackweaver_ansible_inventory.a.id", `inventory_id    = "not-a-uuid"`, 1),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Invalid\s+inventory-id`),
+			},
+			{
+				// A schedule created with the inventory id in uppercase keeps that spelling and plans
+				// no change afterwards (R-16 F-02).
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the malformed inventory_id answers %d, %v; want 200 under the same id", status, err)
+					}
+				},
+				Config: testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a") + upperSchedule,
+				Check: resource.TestCheckResourceAttrWith("stackweaver_ansible_schedule.upper", "inventory_id", func(v string) error {
+					if v != strings.ToUpper(v) {
+						return fmt.Errorf("inventory_id = %s, want the configured uppercase spelling", v)
+					}
+					return nil
+				}),
+			},
+			{
+				Config:   testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a") + upperSchedule,
+				PlanOnly: true,
+			},
+			{
+				// An empty job_template_id on an inventory_sync schedule is no target: an in-place
+				// update, not a replacement, and an empty plan afterwards (R-17 F-05).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, "type            = \"inventory_sync\"\n  job_template_id = \"\"", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
+			},
+			{
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, "type            = \"inventory_sync\"\n  job_template_id = \"\"", 1),
+				PlanOnly: true,
+			},
+			{
+				// Switching the type to job_template while keeping only inventory_id fails at plan
+				// with the API's sentence, so the schedule is not replaced (R-15 F-01).
+				Config: strings.Replace(testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+					`type            = "inventory_sync"`, `type            = "job_template"`, 1),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`job-template-id\s+is\s+required\s+for\s+job_template\s+schedules`),
+			},
+			{
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the refused type change answers %d, %v; want 200", status, err)
+					}
+				},
+				// Back to no job_template_id: "" to null is no change of target, so an in-place update
+				// that keeps the id (R-17 F-05).
+				Config:           testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "a"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}},
+				Check:            resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
+			},
+			{
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
+				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
+			},
+			{
+				// Eligibility (VCS, connection, applied sync) is checked only by Stackweaver's create, so
+				// the replacement onto the static inventory passed the plan: in Terraform's default order
+				// the original schedule was destroyed before the create was refused (R-18 F-02).
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusNotFound {
+						t.Fatalf("the original schedule after the refused replacement answers %d, %v; want 404", status, err)
+					}
+				},
+				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
+				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule proves through Terraform that an
+// inventory_sync schedule naming another target fails at plan with the API's rule, before any
+// request.
+func TestAccStackweaverAnsibleSchedule_inventorySyncTargetRule(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = "tf-acc-inv-sync-target-rule"
+  type            = "inventory_sync"
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+}
+`, org),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`an\s+inventory_sync\s+schedule\s+takes\s+only\s+inventory-id`),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues proves R-6 F-01 under AC-05: a number
+// the API holds in extra_vars, written by provider 0.4.1, stays a number when an update changes only
+// another attribute.
+func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-keep")
+	addr := "stackweaver_ansible_schedule.s"
+	number := map[string]any{"extra_vars": map[string]any{"retries": float64(3)}}
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
+					`  config = jsonencode({ extra_vars = { retries = 3 } })
+`),
+				Check: testAccCheckScheduleConfig(addr, number),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars  = { retries = "3" }
+  description = "changed"
+`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: testAccCheckScheduleConfig(addr, number),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_extraVarsMerge proves R-7 F-03 under AC-05: a schedule's
+// extra_vars override the template's key by key when the schedule launches, a template key the
+// schedule leaves out still reaches the job, and a schedule without extra_vars launches with the
+// template's values. The check reads the launched job's merged extra-vars through the API.
+func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-merge")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(launch string) string {
+		return strings.Replace(testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], launch),
+			"  name         = "+fmt.Sprintf("%q", name)+"\n}\n\nresource \"stackweaver_ansible_schedule\"",
+			"  name         = "+fmt.Sprintf("%q", name)+"\n  extra_vars   = { tf_acc_keep = \"template\", tf_acc_over = \"template\" }\n}\n\nresource \"stackweaver_ansible_schedule\"", 1)
+	}
+	launched := func(want map[string]string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			rs, ok := s.RootModule().Resources[addr]
+			if !ok {
+				return fmt.Errorf("%s not in state", addr)
+			}
+			if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+rs.Primary.ID+"/actions/run-now", nil, os.Getenv("TFE_TOKEN")); err != nil || status != http.StatusOK {
+				return fmt.Errorf("run-now: status %d: %w", status, err)
+			}
+			sched, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading the schedule: status %d: %w", status, err)
+			}
+			job := testAccRelationshipID(sched, "last-job")
+			if job == "" {
+				return fmt.Errorf("the schedule names no last job after run-now")
+			}
+			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/jobs/"+job, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading job %s: status %d: %w", job, status, err)
+			}
+			vars, _ := testAccAttribute(out, "extra-vars").(map[string]any)
+			for k, v := range want {
+				if vars[k] != v {
+					return fmt.Errorf("job %s extra var %s = %v, want %q (extra-vars %v)", job, k, vars[k], v, vars)
+				}
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config("  extra_vars = { tf_acc_over = \"schedule\" }\n"),
+				Check:  launched(map[string]string{"tf_acc_keep": "template", "tf_acc_over": "schedule"}),
+			},
+			{
+				Config: config(""),
+				Check:  launched(map[string]string{"tf_acc_keep": "template", "tf_acc_over": "template"}),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_refusedAtApply proves R-12 F-02 through Terraform: the schedule's
+// type comes from terraform_data, so it is unknown at plan; at apply it resolves to playbook_sync,
+// and the launch value is refused with the plan-time diagnostic before any schedule is created.
+func TestAccStackweaverAnsibleSchedule_refusedAtApply(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	name := testAccName("sched-late")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		CheckDestroy: func(*terraform.State) error {
+			out, status, err := testAccAPIRaw(http.MethodGet, "/organizations/"+org+"/ansible/schedules?page%5Bsize%5D=100", nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("listing schedules: status %d: %w", status, err)
+			}
+			if b, _ := json.Marshal(out); strings.Contains(string(b), name) {
+				return fmt.Errorf("a schedule named %s exists, want none created", name)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "terraform_data" "type" {
+  input = "playbook_sync"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = terraform_data.type.output
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+  limit           = "web"
+}
+`, org, name),
+			ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+		}},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_replacementRefusal proves what R-14 F-02 states. A replacement
+// whose inputs are known and invalid fails at plan, so the schedule stays; that includes inputs from
+// a resource applied in an earlier run, which is the documented procedure. A replacement whose inputs
+// resolve only at apply cannot be protected: with create_before_destroy the refused create leaves the
+// original in Stackweaver, but Terraform keeps it as a deposed object and the next apply destroys it.
+func TestAccStackweaverAnsibleSchedule_replacementRefusal(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-repl"), testAccName("sched-repl")
+	addr := "stackweaver_ansible_schedule.s"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "terraform_data" "type" {
+  input = "playbook_sync"
+}
+`, org, inv)
+	original := base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+}
+`, name)
+	invalid := func(typ, lifecycle string) string {
+		return base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "playbook_sync"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %s
+  playbook_id     = "00000000-0000-0000-0000-000000000000"
+  cron_expression = "0 4 * * *"
+  limit           = "web"
+  %s
+}
+`, name, typ, lifecycle)
+	}
+	var originalID string
+	readable := func() (int, error) {
+		_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
+		return status, err
+	}
+	mustBeGone := func(when string) func() {
+		return func() {
+			if status, err := readable(); err != nil || status != http.StatusNotFound {
+				t.Fatalf("%s: the original schedule answers %d, %v; want 404 (destroyed before the refused create)", when, status, err)
+			}
+		}
+	}
+	mustExist := func(when string) func() {
+		return func() {
+			if status, err := readable(); err != nil || status != http.StatusOK {
+				t.Fatalf("%s: the original schedule answers %d, %v; want 200", when, status, err)
+			}
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: original,
+				Check: func(s *terraform.State) error {
+					originalID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// A literal invalid type: refused at plan.
+				Config:      invalid(`"playbook_sync"`, ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// A known empty target is missing: the replacement fails at plan (R-16 F-01).
+				PreConfig: mustExist("after the literal refusal"),
+				Config: base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = ""
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`inventory-source-id\s+is\s+required\s+for\s+inventory_source\s+schedules`),
+			},
+			{
+				// Two known targets fail at plan even with a third target unknown (R-17 F-03).
+				PreConfig: mustExist("after the empty target refusal"),
+				Config: base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "00000000-0000-0000-0000-000000000000"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  playbook_id         = "00000000-0000-0000-0000-000000000000"
+  workflow_id         = terraform_data.late.output
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`Exactly\s+one\s+of\s+job_template_id`),
+			},
+			{
+				// A mistyped target is refused at plan with the API's sentence, so the replacement
+				// never starts (R-19 F-03).
+				PreConfig: mustExist("after the two-target refusal"),
+				Config: base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = "not-a-uuid"
+  cron_expression     = "0 4 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`Invalid\s+inventory-source-id`),
+			},
+			{
+				// The documented procedure: the type comes from terraform_data.type, applied in an
+				// earlier run, so it is known at plan and the replacement is refused there.
+				PreConfig:   mustExist("after the malformed target refusal"),
+				Config:      invalid("terraform_data.type.output", ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// Late: terraform_data.late is created in this apply. With create_before_destroy the
+				// refused create leaves the original in Stackweaver.
+				PreConfig:   mustExist("after the known-input refusal"),
+				Config:      invalid("terraform_data.late.output", "lifecycle {\n    create_before_destroy = true\n  }"),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				// ... but Terraform holds it as deposed: the next apply creates a schedule and
+				// destroys the original, which is the boundary the docs state.
+				PreConfig: mustExist("after the refused create_before_destroy replacement"),
+				Config:    original,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate),
+						testAccExpectDeposedDelete{addr},
+					},
+				},
+				Check: func(s *terraform.State) error {
+					status, err := readable()
+					if err != nil {
+						return fmt.Errorf("reading the deposed original: %w", err)
+					}
+					if status != http.StatusNotFound {
+						return fmt.Errorf("the deposed original answers %d, want 404 after the next apply", status)
+					}
+					if s.RootModule().Resources[addr].Primary.ID == originalID {
+						return fmt.Errorf("the schedule kept id %s, want a new one", originalID)
+					}
+					originalID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// Late launch values in Terraform's default order: the new schedule is refused at
+				// apply before any write, but the old one was destroyed first (R-15 F-03).
+				Config:      invalid("terraform_data.late.output", ""),
+				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+			},
+			{
+				PreConfig: mustBeGone("after a default-order late launch value refusal"),
+				Config:    original,
+				Check: func(s *terraform.State) error {
+					originalID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				// Late target refusal in the default order: the type resolves to job_template, but the
+				// only target is inventory_source_id; refused before the create, after the destroy.
+				Config: base + fmt.Sprintf(`
+resource "terraform_data" "late" {
+  input = "job_template"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = terraform_data.late.output
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 5 * * *"
+}
+`, name),
+				ExpectError: regexp.MustCompile(`job-template-id\s+is\s+required\s+for\s+job_template\s+schedules`),
+			},
+			{
+				PreConfig: mustBeGone("after a default-order late target refusal"),
+				Config:    original,
+			},
+		},
+	})
+}
+
+// testAccExpectDeposedDelete requires the plan to delete a deposed object of addr: the separate,
+// later event the schedule page tells operators to look for after a failed create_before_destroy
+// replacement (R-19 F-04).
+type testAccExpectDeposedDelete struct{ addr string }
+
+func (c testAccExpectDeposedDelete) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address == c.addr && rc.DeposedKey != "" && rc.Change.Actions.Delete() {
+			return
+		}
+	}
+	resp.Error = fmt.Errorf("the plan deletes no deposed object of %s", c.addr)
+}
+
+// TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber proves the corrective-update case of
+// AC-06 (R-19 F-05): provider 0.4.1 writes extra_vars.big = 9007199254740993 as a JSON number, which
+// Stackweaver stores rounded; the current provider with the original digits plans an in-place update,
+// the apply stores the digits as a JSON string, and the next plan is empty.
+func TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-round")
+	addr := "stackweaver_ansible_schedule.s"
+	typed := testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars = { big = "9007199254740993" }
+`)
+	var id string
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  config = "{\"extra_vars\":{\"big\":9007199254740993}}"
+`),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					out, _, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil {
+						return err
+					}
+					cfg, _ := testAccAttribute(out, "config").(map[string]any)
+					vars, _ := cfg["extra_vars"].(map[string]any)
+					if _, ok := vars["big"].(float64); !ok {
+						return fmt.Errorf("0.4.1 stored big as %#v, want a JSON number", vars["big"])
+					}
+					return nil
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   typed,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckScheduleConfig(addr, map[string]any{"extra_vars": map[string]any{"big": "9007199254740993"}}),
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+							return fmt.Errorf("schedule id %s, want %s kept (an in-place update)", got, id)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   typed,
+				PlanOnly:                 true,
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_replacementMissingTarget proves the boundaries R-20 F-03 and R-21
+// F-02 state. A known type typo fails at plan and keeps the schedule. A well-formed UUID that names no
+// job template passes the plan, which checks target syntax only, and so does an invalid cron
+// expression, which only Stackweaver checks; both are refused on create, and in Terraform's default
+// order the original schedule was destroyed first.
+func TestAccStackweaverAnsibleSchedule_replacementMissingTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-missing"), testAccName("sched-missing")
+	addr := "stackweaver_ansible_schedule.s"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_inventory_source" "src2" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "%[2]s-2"
+  source_type  = "aws"
+}
+`, org, inv)
+	schedule := func(typ, target, cron string) string {
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %q
+  %s
+  cron_expression = %q
+}
+`, name, typ, target, cron)
+	}
+	original := schedule("inventory_source", "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "0 4 * * *")
+	var originalID string
+	keep := func(s *terraform.State) error {
+		originalID = s.RootModule().Resources[addr].Primary.ID
+		return nil
+	}
+	answers := func(want int, when string) func() {
+		return func() {
+			_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != want {
+				t.Fatalf("%s: the original schedule answers %d, %v; want %d", when, status, err, want)
+			}
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: original, Check: keep},
+			{
+				// A known type typo fails at plan (R-21 F-02).
+				Config:      schedule("inventory-sync", "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "0 4 * * *"),
+				ExpectError: regexp.MustCompile(`value must be one of`),
+			},
+			{
+				// An invalid cron expression in a replacement is checked only by Stackweaver on create.
+				PreConfig:   answers(http.StatusOK, "after the type typo"),
+				Config:      schedule("inventory_source", "inventory_source_id = stackweaver_ansible_inventory_source.src2.id", "61 * * * *"),
+				ExpectError: regexp.MustCompile(`invalid\s+cron\s+expression`),
+			},
+			{
+				PreConfig: answers(http.StatusNotFound, "after the invalid cron replacement"),
+				Config:    original,
+				Check:     keep,
+			},
+			{
+				Config:      schedule("job_template", `job_template_id = "5c1e0a3e-7d42-4b8f-9a10-00000000dead"`, "0 4 * * *"),
+				ExpectError: regexp.MustCompile(`job\s+template\s+not\s+found`),
+			},
+			{
+				PreConfig: answers(http.StatusNotFound, "after the missing-target replacement"),
+				Config:    base,
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_lateEmptyForeignTarget proves R-21 F-03 through Terraform: an
+// inventory_source schedule gains a job_template_id that is unknown at plan and resolves to "" at
+// apply; the type's own target is unchanged, so the schedule is updated in place and keeps its id.
+func TestAccStackweaverAnsibleSchedule_lateEmptyForeignTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-late"), testAccName("sched-late")
+	addr := "stackweaver_ansible_schedule.s"
+	base := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+`, org, inv)
+	schedule := func(extra string) string {
+		return base + fmt.Sprintf(`
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+%s}
+`, name, extra)
+	}
+	late := `
+resource "terraform_data" "shared" {
+  input = ""
+}
+` + schedule("  job_template_id     = terraform_data.shared.output\n")
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: schedule(""),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config: late,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+			{Config: late, PlanOnly: true},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_upgradeEmptyPlaybookSync proves the empty-config case of AC-06
+// through Terraform (R-21 F-04): provider 0.4.1 writes a playbook_sync schedule with config "{}"; the
+// current provider, with no launch values configured, upgrades the state, refreshes and plans no
+// change, and the schedule keeps its id.
+func TestAccStackweaverAnsibleSchedule_upgradeEmptyPlaybookSync(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-pbs")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(launch string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[4]q
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  playbook_path     = "ping.yml"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %[4]q
+  type            = "playbook_sync"
+  playbook_id     = stackweaver_ansible_playbook.pb.id
+  cron_expression = "0 3 * * *"
+%[5]s}
+`, org, vcs[0], vcs[1], name, launch)
+	}
+	var id string
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: config("  config = \"{}\"\n"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					if got := s.RootModule().Resources[addr].Primary.Attributes["config"]; got != "{}" {
+						return fmt.Errorf("0.4.1 stored config %q, want {}", got)
+					}
+					return nil
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_nameAndTimingEdits proves R-22 F-02 and F-03. A configured empty
+// name fails at plan. A name another writer emptied through the API plans an in-place update back to
+// the configured name. An invalid cron expression in an in-place edit is refused by Stackweaver's
+// update, and the schedule keeps its id and its stored cron expression.
+func TestAccStackweaverAnsibleSchedule_nameAndTimingEdits(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-edit"), testAccName("sched-edit")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	schedule := func(name, cron string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_inventory_source" "src2" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "%[2]s-2"
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = %[4]q
+}
+`, org, inv, name, cron)
+	}
+	// withTimezone adds timezone = tz to the schedule; target "src2" also changes its target, which
+	// replaces it.
+	withTimezone := func(tz, target string) string {
+		c := strings.Replace(schedule(name, "0 4 * * *"), "  cron_expression     = \"0 4 * * *\"\n", fmt.Sprintf("  cron_expression     = \"0 4 * * *\"\n  timezone            = %q\n", tz), 1)
+		if target != "" {
+			c = strings.Replace(c, "inventory_source_id = stackweaver_ansible_inventory_source.src.id", "inventory_source_id = stackweaver_ansible_inventory_source."+target+".id", 1)
+		}
+		return c
+	}
+	var id string
+	read := func(key string) (any, int) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+		if err != nil {
+			t.Fatalf("reading the schedule: %v", err)
+		}
+		return testAccAttribute(doc, key), status
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: schedule(name, "0 4 * * *"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config:      schedule("", "0 4 * * *"),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`name\s+must\s+be\s+1\s+to\s+255\s+characters`),
+			},
+			{
+				// Another writer empties the name through the API; the configured name is restored
+				// in place.
+				PreConfig: func() {
+					_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/schedules/"+id, map[string]any{
+						"data": map[string]any{"type": "schedules", "attributes": map[string]any{"name": ""}},
+					}, token)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("emptying the name through the API: status %d, %v", status, err)
+					}
+					if got, _ := read("name"); got != "" {
+						t.Fatalf("the API reads name %v after the PATCH, want empty", got)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(s *terraform.State) error {
+					if got, _ := read("name"); got != name {
+						return fmt.Errorf("the API reads name %v, want %s", got, name)
+					}
+					return nil
+				},
+			},
+			{
+				// A name a dependency produces as "" during an in-place apply is refused before any
+				// request, and the stored name stays (R-23 F-03).
+				Config: `
+resource "terraform_data" "late_name" {
+  input = ""
+}
+` + strings.Replace(schedule(name, "0 4 * * *"), fmt.Sprintf("name                = %q", name), "name                = terraform_data.late_name.output", 1),
+				ExpectError: regexp.MustCompile(`name\s+must\s+be\s+1\s+to\s+255\s+characters`),
+			},
+			{
+				PreConfig: func() {
+					if got, status := read("name"); status != http.StatusOK || got != name {
+						t.Fatalf("after the refused late empty name the schedule answers %d with name %v; want 200 and %s", status, got, name)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
+			},
+			{
+				// An explicit empty timezone fails at plan, in place and in a replacement, and the
+				// schedule keeps UTC (R-24 F-03).
+				Config:      withTimezone("", ""),
+				ExpectError: regexp.MustCompile(`timezone\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				Config:      withTimezone("", "src2"),
+				ExpectError: regexp.MustCompile(`timezone\s+must\s+not\s+be\s+empty`),
+			},
+			{
+				PreConfig: func() {
+					tz, status := read("timezone")
+					if status != http.StatusOK || tz != "UTC" {
+						t.Fatalf("after the refused empty timezone the schedule answers %d with timezone %v; want 200 and UTC", status, tz)
+					}
+				},
+				Config:   schedule(name, "0 4 * * *"),
+				PlanOnly: true,
+			},
+			{
+				// An invalid cron expression in place: Stackweaver's update refuses it.
+				Config:      schedule(name, "61 * * * *"),
+				ExpectError: regexp.MustCompile(`invalid\s+cron\s+expression`),
+			},
+			{
+				PreConfig: func() {
+					cron, status := read("cron-expression")
+					if status != http.StatusOK || cron != "0 4 * * *" {
+						t.Fatalf("after the refused edit the schedule answers %d with cron %v; want 200 and 0 4 * * *", status, cron)
+					}
+				},
+				Config: schedule(name, "0 4 * * *"),
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+						return fmt.Errorf("schedule id %s, want %s kept", got, id)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_unknownOwnTarget proves R-27 F-01: an existing, disabled schedule
+// whose own target comes from a value unknown at plan, which would resolve to the same inventory
+// source, is refused at plan; the schedule keeps its id and stays disabled.
+func TestAccStackweaverAnsibleSchedule_unknownOwnTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-unk"), testAccName("sched-unk")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	schedule := func(target, extra string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+%[5]s
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = %[4]s
+  cron_expression     = "0 4 * * *"
+}
+`, org, inv, name, target, extra)
+	}
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: schedule("stackweaver_ansible_inventory_source.src.id", ""),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/disable", nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("disabling the schedule: status %d, %w", status, err)
+					}
+					return nil
+				},
+			},
+			{
+				Config: schedule("terraform_data.src.output", `
+resource "terraform_data" "src" {
+  input = stackweaver_ansible_inventory_source.src.id
+}
+`),
+				ExpectError: regexp.MustCompile(`inventory_source_id\s+must\s+be\s+known\s+at\s+plan`),
+			},
+			{
+				PreConfig: func() {
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+					if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
+						t.Fatalf("after the refused plan the schedule answers %d, %v with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
+					}
+				},
+				Config:   schedule("stackweaver_ansible_inventory_source.src.id", ""),
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_recreatedTarget proves R-28 F-01: the schedule's inventory source
+// is deleted out of band, so Stackweaver clears the target; the configuration keeps its reference, the
+// next apply recreates the source, and the initial plan already replaces the schedule, whose new
+// target is the newly created source. An inventory_sync schedule cannot show this in one apply: a VCS
+// inventory created in that apply has never synced, which Stackweaver requires of a target.
+func TestAccStackweaverAnsibleSchedule_recreatedTarget(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-recreate"), testAccName("sched-recreate")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+}
+`, org, inv, name)
+	var oldSource, oldSchedule string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					oldSource = s.RootModule().Resources["stackweaver_ansible_inventory_source.src"].Primary.ID
+					oldSchedule = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+oldSource, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("stackweaver_ansible_inventory_source.src", plancheck.ResourceActionCreate),
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrPair(addr, "inventory_source_id", "stackweaver_ansible_inventory_source.src", "id"),
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources["stackweaver_ansible_inventory_source.src"].Primary.ID; got == oldSource {
+							return fmt.Errorf("the source kept id %s, want a new one", got)
+						}
+						if got := s.RootModule().Resources[addr].Primary.ID; got == oldSchedule {
+							return fmt.Errorf("the schedule kept id %s, want a replacement", got)
+						}
+						return nil
+					},
+				),
+			},
+			{Config: config, PlanOnly: true},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_importWorkflowRefused proves R-29 F-03: an ID-only import of a
+// disabled workflow schedule is refused, and the schedule stays as it was.
+func TestAccStackweaverAnsibleSchedule_importWorkflowRefused(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-wf")
+	wf, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/workflows", map[string]any{
+		"data": map[string]any{"type": "ansible-workflows", "attributes": map[string]any{"name": testAccName("wf")}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow: status %d, %v", status, err)
+	}
+	wfID, _ := wf["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token) })
+	sch, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/schedules", map[string]any{
+		"data": map[string]any{"type": "schedules", "attributes": map[string]any{
+			"name": name, "schedule-type": "workflow", "workflow-id": wfID, "cron-expression": "0 4 * * *", "timezone": "UTC",
+		}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow schedule: status %d, %v", status, err)
+	}
+	schID, _ := sch["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+schID, nil, token) })
+	if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+schID+"/actions/disable", nil, token); err != nil || status >= 300 {
+		t.Fatalf("disabling the schedule: status %d, %v", status, err)
+	}
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "workflow"
+  workflow_id     = %q
+  cron_expression = "0 4 * * *"
+}
+`, org, name, wfID)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:        config,
+				ResourceName:  "stackweaver_ansible_schedule.s",
+				ImportState:   true,
+				ImportStateId: schID,
+				ExpectError:   regexp.MustCompile(`Workflow\s+schedules\s+cannot\s+be\s+imported\s+yet`),
+			},
+		},
+		CheckDestroy: func(*terraform.State) error {
+			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
+			if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
+				return fmt.Errorf("after the refused import the schedule answers %d, %w with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
+			}
+			return nil
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_staleTargetID proves R-30 F-01: a schedule whose configuration names
+// its inventory source by a literal id; the source is deleted out of band, so Stackweaver clears the
+// schedule's target. With the configuration unchanged, the plan reads that id, finds it missing and
+// fails, and the schedule keeps its id and its last-run record.
+func TestAccStackweaverAnsibleSchedule_staleTargetID(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	addr := "stackweaver_ansible_schedule.s"
+	inv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-stale")}, nil, "/ansible/inventories/%s")
+	src := testAccCreate(t, "/ansible/inventories/"+inv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-stale"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %q
+  type                = "inventory_source"
+  inventory_source_id = %q
+  cron_expression     = "0 4 * * *"
+}
+`, org, testAccName("sched-stale"), src)
+	var scheduleID string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					scheduleID = s.RootModule().Resources[addr].Primary.ID
+					return testAccScheduleRunNow(scheduleID)
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+src, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+			{
+				PreConfig: func() {
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("after the refused plan the schedule answers %d, %v; want 200 under the same id", status, err)
+					}
+					if testAccAttribute(doc, "last-run-at") == nil {
+						t.Fatalf("the schedule lost its last-run record: %v", doc)
+					}
+				},
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+		},
 	})
 }

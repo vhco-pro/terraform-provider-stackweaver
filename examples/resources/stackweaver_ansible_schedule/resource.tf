@@ -5,7 +5,7 @@ provider "stackweaver" {
 }
 
 # A daily job-template schedule. The target id must match `type`; exactly one of
-# job_template_id / inventory_source_id / playbook_id / workflow_id may be set.
+# job_template_id / inventory_source_id / playbook_id / workflow_id / inventory_id may be set.
 resource "stackweaver_ansible_schedule" "nightly" {
   name            = "nightly-deploy"
   type            = "job_template"
@@ -14,9 +14,8 @@ resource "stackweaver_ansible_schedule" "nightly" {
   cron_expression = "0 2 * * *"
   timezone        = "America/New_York"
 
-  config = jsonencode({
-    extra_vars = {
-      environment = "staging"
-    }
-  })
+  extra_vars = {
+    environment = "staging"
+  }
+  limit = "web"
 }

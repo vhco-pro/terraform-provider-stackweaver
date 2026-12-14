@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +92,16 @@ func missingFixtureAction(acc, runner bool) fixtureAction {
 // testAccOrganization is the organization the acceptance tests work in.
 func testAccOrganization() string {
 	return strings.TrimSpace(os.Getenv("STACKWEAVER_ACC_ORGANIZATION"))
+}
+
+// testAccRunID is short and fixed for one test process, so a configuration helper's object names stay
+// the same across a test's steps and differ from an earlier, interrupted run's.
+var testAccRunID = strconv.FormatInt(time.Now().UnixNano()%2176782336, 36)
+
+// testAccRunNames makes the fixed "tf-acc-" object names in a configuration unique to this test
+// process, so an object an interrupted run left behind cannot collide with a new run's (R-6 F-02).
+func testAccRunNames(config string) string {
+	return strings.ReplaceAll(config, `"tf-acc-`, `"tf-acc-`+testAccRunID+`-`)
 }
 
 // testAccName returns a unique name for an object a test creates.

@@ -82,9 +82,7 @@ Deleting a binding clears it from every workspace, project, organization, job te
 Terraform can change these selections with this provider:
 
 * `identity_binding_id` on `stackweaver_workspace`, `stackweaver_project` and `stackweaver_organization`.
-
-A job template, an inventory source or a VCS inventory that selects a binding directly has no
-provider argument for it in this version; change those selections in the Stackweaver UI or API.
+* `identity_binding_id` on `stackweaver_ansible_job_template`, `stackweaver_ansible_inventory_source` and a VCS `stackweaver_ansible_inventory`.
 
 To replace a binding with a new one on the same pool without the fallback:
 

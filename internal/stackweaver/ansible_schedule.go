@@ -4,7 +4,10 @@
 package stackweaver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -60,6 +63,7 @@ type AnsibleSchedule struct {
 	InventorySourceID string
 	PlaybookID        string
 	WorkflowID        string
+	InventoryID       string
 	CronExpression    string
 	Timezone          string
 	StartDateTime     string
@@ -70,6 +74,10 @@ type AnsibleSchedule struct {
 	LastRunStatus     string
 	LastJobID         string
 	RunCount          int
+	// LastWorkItemID is the work item the last run requested (inventory and inventory source
+	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
+	LastWorkItemID string
+	LastRunError   string
 }
 
 // AnsibleScheduleCreateOptions are the fields accepted on create. Organization is
@@ -83,11 +91,13 @@ type AnsibleScheduleCreateOptions struct {
 	InventorySourceID string
 	PlaybookID        string
 	WorkflowID        string
-	CronExpression    string
-	Timezone          string
-	StartDateTime     string
-	EndDateTime       string
-	Config            map[string]interface{}
+	// InventoryID is the target of an inventory_sync schedule, sent as inventory-id.
+	InventoryID    string
+	CronExpression string
+	Timezone       string
+	StartDateTime  string
+	EndDateTime    string
+	Config         map[string]interface{}
 }
 
 // AnsibleScheduleUpdateOptions are the in-place-updatable fields (a nil pointer /
@@ -118,6 +128,7 @@ type scheduleCreateAttributes struct {
 	InventorySourceID string                 `json:"inventory-source-id,omitempty"`
 	PlaybookID        string                 `json:"playbook-id,omitempty"`
 	WorkflowID        string                 `json:"workflow-id,omitempty"`
+	InventoryID       string                 `json:"inventory-id,omitempty"`
 	CronExpression    string                 `json:"cron-expression"`
 	Timezone          string                 `json:"timezone"`
 	StartDateTime     string                 `json:"start-date-time,omitempty"`
@@ -126,15 +137,30 @@ type scheduleCreateAttributes struct {
 }
 
 // scheduleUpdateAttributes are the attributes of the update document
-// (UpdateScheduleRequest), field for field AnsibleScheduleUpdateOptions so one
-// converts to the other. A nil pointer or nil Config is omitted, which the
-// server reads as "leave this attribute as it is".
+// (UpdateScheduleRequest), built by newScheduleUpdateAttributes. A nil pointer
+// is omitted, which the server reads as "leave this attribute as it is".
 type scheduleUpdateAttributes struct {
-	Name           *string                `json:"name,omitempty"`
-	Description    *string                `json:"description,omitempty"`
-	CronExpression *string                `json:"cron-expression,omitempty"`
-	Timezone       *string                `json:"timezone,omitempty"`
-	Config         map[string]interface{} `json:"config,omitempty"`
+	Name           *string                 `json:"name,omitempty"`
+	Description    *string                 `json:"description,omitempty"`
+	CronExpression *string                 `json:"cron-expression,omitempty"`
+	Timezone       *string                 `json:"timezone,omitempty"`
+	Config         *map[string]interface{} `json:"config,omitempty"`
+}
+
+// newScheduleUpdateAttributes builds the update attributes. A non-nil Config is always sent, an
+// empty one as {}, which replaces the stored config whole; a nil Config is omitted.
+func newScheduleUpdateAttributes(o AnsibleScheduleUpdateOptions) scheduleUpdateAttributes {
+	a := scheduleUpdateAttributes{
+		Name:           o.Name,
+		Description:    o.Description,
+		CronExpression: o.CronExpression,
+		Timezone:       o.Timezone,
+	}
+	if o.Config != nil {
+		cfg := o.Config
+		a.Config = &cfg
+	}
+	return a
 }
 
 // scheduleJSONAPIResource mirrors the "schedules" resource object every verb
@@ -144,19 +170,21 @@ type scheduleJSONAPIResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name           string                 `json:"name"`
-		Description    string                 `json:"description"`
-		ScheduleType   string                 `json:"schedule-type"`
-		Status         string                 `json:"status"`
-		CronExpression string                 `json:"cron-expression"`
-		Timezone       string                 `json:"timezone"`
-		Config         map[string]interface{} `json:"config"`
-		StartDateTime  string                 `json:"start-date-time"`
-		EndDateTime    string                 `json:"end-date-time"`
-		NextRunAt      string                 `json:"next-run-at"`
-		LastRunAt      string                 `json:"last-run-at"`
-		LastRunStatus  string                 `json:"last-run-status"`
-		RunCount       int                    `json:"run-count"`
+		Name           string         `json:"name"`
+		Description    string         `json:"description"`
+		ScheduleType   string         `json:"schedule-type"`
+		Status         string         `json:"status"`
+		CronExpression string         `json:"cron-expression"`
+		Timezone       string         `json:"timezone"`
+		Config         scheduleConfig `json:"config"`
+		StartDateTime  string         `json:"start-date-time"`
+		EndDateTime    string         `json:"end-date-time"`
+		NextRunAt      string         `json:"next-run-at"`
+		LastRunAt      string         `json:"last-run-at"`
+		LastRunStatus  string         `json:"last-run-status"`
+		RunCount       int            `json:"run-count"`
+		LastRunError   string         `json:"last-run-error"`
+		InventoryID    string         `json:"inventory-id"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -164,7 +192,24 @@ type scheduleJSONAPIResource struct {
 		InventorySource jsonAPIRelationship `json:"inventory-source"`
 		Playbook        jsonAPIRelationship `json:"playbook"`
 		LastJob         jsonAPIRelationship `json:"last-job"`
+		LastWorkItem    jsonAPIRelationship `json:"last-work-item"`
 	} `json:"relationships"`
+}
+
+// scheduleConfig is a schedule's config as read. It decodes numbers as json.Number, so a large
+// integer in extra_vars keeps every digit when the provider turns it into a string (R-14 F-04).
+type scheduleConfig map[string]interface{}
+
+// UnmarshalJSON decodes the config with UseNumber.
+func (c *scheduleConfig) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var m map[string]interface{}
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	*c = m
+	return nil
 }
 
 func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
@@ -176,13 +221,18 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		Status:         r.Attributes.Status,
 		CronExpression: r.Attributes.CronExpression,
 		Timezone:       r.Attributes.Timezone,
-		Config:         r.Attributes.Config,
+		Config:         map[string]interface{}(r.Attributes.Config),
 		StartDateTime:  r.Attributes.StartDateTime,
 		EndDateTime:    r.Attributes.EndDateTime,
 		NextRunAt:      r.Attributes.NextRunAt,
 		LastRunAt:      r.Attributes.LastRunAt,
 		LastRunStatus:  r.Attributes.LastRunStatus,
 		RunCount:       r.Attributes.RunCount,
+		LastRunError:   r.Attributes.LastRunError,
+		InventoryID:    r.Attributes.InventoryID,
+	}
+	if r.Relationships.LastWorkItem.Data != nil {
+		s.LastWorkItemID = r.Relationships.LastWorkItem.Data.ID
 	}
 	if r.Relationships.Organization.Data != nil {
 		s.OrganizationID = r.Relationships.Organization.Data.ID
@@ -219,6 +269,7 @@ func (s *AnsibleSchedulesService) Create(ctx context.Context, options AnsibleSch
 				InventorySourceID: options.InventorySourceID,
 				PlaybookID:        options.PlaybookID,
 				WorkflowID:        options.WorkflowID,
+				InventoryID:       options.InventoryID,
 				CronExpression:    options.CronExpression,
 				Timezone:          options.Timezone,
 				StartDateTime:     options.StartDateTime,
@@ -260,7 +311,7 @@ func (s *AnsibleSchedulesService) Update(ctx context.Context, id string, options
 		return nil, fmt.Errorf("stackweaver: Update requires an id")
 	}
 
-	reqBody, err := s.client.jsonapi.Marshal(scheduleResourceType, scheduleUpdateAttributes(options))
+	reqBody, err := s.client.jsonapi.Marshal(scheduleResourceType, newScheduleUpdateAttributes(options))
 	if err != nil {
 		return nil, err
 	}
@@ -291,4 +342,17 @@ func (s *AnsibleSchedulesService) decode(body []byte) (*AnsibleSchedule, error) 
 		return nil, err
 	}
 	return resource.toModel(), nil
+}
+
+// TargetExists reports whether the resource at path, relative to /api/v2 (such as
+// /ansible/job-templates/<id>), answers a GET: false on 404, an error on any other failure. The provider
+// uses it at plan to check that a schedule's configured target exists before a replacement.
+func (s *AnsibleSchedulesService) TargetExists(ctx context.Context, path string) (bool, error) {
+	if _, err := s.client.do(ctx, http.MethodGet, path, nil); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

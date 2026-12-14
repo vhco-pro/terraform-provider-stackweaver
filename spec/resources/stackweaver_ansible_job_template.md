@@ -51,17 +51,19 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `limit` | string | Optional | no | `""` | no | host pattern limit |
 | `tags` | string | Optional | no | `""` | no | `--tags` |
 | `skip_tags` | string | Optional | no | `""` | no | `skip-tags` → `--skip-tags` |
-| `verbosity` | int | Optional | no | `0` | no | 0–4 |
+| `verbosity` | int | Optional | no | `0` | no | 0 to 4 |
 | `forks` | int | Optional+Computed | no | `5` | no | 0 is coerced to 5 on create |
 | `credential_id` | string (uuid) | Optional | no | - | no | `relationships.credential`; the legacy single machine credential (multi-cred is `stackweaver_ansible_job_template_credential`) |
 | `agent_pool_id` | string (uuid) | Optional | no | - | no | `relationships.agent-pool`; validated in-org |
+| `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the template's own Ansible run image. Not Computed: null inherits from the project, organization or deployment, and a value set outside Terraform shows as drift. The API refuses another organization's image or a `tofu` image (422) An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
+| `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the template's own identity binding. Not Computed: null inherits. The template's agent pool must offer it, else the API's 422 reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
 | `become_enabled` | bool | Optional | no | `false` | no | `become-enabled`; sudo escalation |
 | `diff_mode` | bool | Optional | no | `false` | no | `diff-mode` |
 | `enabled` | bool | Optional+Computed | no | `true` | no | inverse of model `Disabled`; omit → stays enabled |
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = no timeout |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
 | `job_slice_count` | int | Optional+Computed | no | `1` | no | `job-slice-count`; normalized (>1 slices the launch) |
-| `retention_days` | int | Optional | no | - (inherit org) | no | `retention-days`; nil=inherit, 0=keep forever, negative clears override |
+| `retention_days` | int | Optional+Computed | no | - (the value Stackweaver holds) | no | `retention-days`; left out of the configuration, an update omits `retention-days` (decided from the configuration, not the plan), so the provider never writes it; the API can still save a retention from a stale read during an unrelated edit (michielvha/stackweaver#1330, Scope stated limit R-20 F-01); there is no `UseStateForUnknown`, so a plan with other changes shows it as known after apply (R-19 F-01); `0` keeps jobs forever; `-1` inherits: a create omits it and an update sends -1, the API's clear value (`playbooks.go:1334-1339` at `70610744d`), and state keeps -1 while the API reads null; another negative value is refused at plan, or at apply before any request when late, because the API reads it as clearing the override; a stored negative value reads back as it is, so a `-1` provider 0.4.1 stored at create (`playbooks.go:1124`), which keeps jobs forever, plans no change while `-1` is configured (Scope stated limit, R-18 F-01); applying `0` and then `-1` inherits |
 | `schedule_enabled` | bool | Optional | no | `false` | no | `schedule-enabled` |
 | `schedule_cron` | string | Optional | no | `""` | no | `schedule-cron`; cron expression |
 | `allow_callbacks` | bool | Optional+Computed | no | `false` | no | `allow-callbacks`; **update-only input** (not settable on create) |
@@ -77,19 +79,25 @@ request struct - it is **not** a manageable attribute today (flag below).
 - **Create:** `POST /organizations/:name/ansible/job-templates` - JSON:API body; `attributes`:
   `name`, `description`, `extra-vars`, `limit`, `tags`, `skip-tags`, `verbosity`, `forks`,
   `become-enabled`, `diff-mode`, `schedule-enabled`, `schedule-cron`, `enabled` (ptr),
-  `timeout-seconds`, `allow-simultaneous`, `retention-days`, `job-slice-count`; `relationships`:
+  `timeout-seconds`, `allow-simultaneous`, `retention-days`, `job-slice-count`, `run-image-id?`,
+  `identity-binding-id?` (each sent only when set); `relationships`:
   `project?`, `playbook` (required), `inventory` (required), `credential?`, `agent-pool?`. Returns
   `201` with the full resource. (Create does **not** accept `allow-callbacks`, `launch-on-webhook`,
   `host-config-key`, or `galaxy-requirements`.)
 - **Read:** `GET /ansible/job-templates/:id`.
 - **Update:** `PATCH /ansible/job-templates/:id` - pointer/optional JSON:API attributes; adds
-  `allow-callbacks` and `launch-on-webhook` over the create set. Relationships (playbook,
+  `allow-callbacks` and `launch-on-webhook` over the create set. `run-image-id` and
+  `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state holds
+  a value (clears the level so it inherits), and are omitted when both are null. `retention-days` is
+  sent only when the configuration sets `retention_days`. Relationships (playbook,
   inventory, credential, agent-pool) are re-settable. `project_id` is not updatable → ForceNew.
 - **Delete:** `DELETE /ansible/job-templates/:id` → `204`.
 - **List (read/import helpers):** `GET /organizations/:name/ansible/job-templates`,
   `GET /projects/:id/ansible/job-templates`.
 - **JSON:API type:** `ansible-job-templates`. `enabled` is the API projection of the inverted model
   field `Disabled`. `forks:0` is normalized to 5 server-side. `retention-days` is a nullable int.
+  `run-image-id` and `identity-binding-id` read back as the id or null; read stores null for an unset
+  level.
 
 ## Acceptance criteria (these ARE the test)
 

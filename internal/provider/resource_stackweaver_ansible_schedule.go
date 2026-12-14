@@ -5,10 +5,20 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"io"
+	"net/url"
+	"slices"
+	"sort"
+	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -24,10 +34,12 @@ import (
 // schedule that periodically triggers an Ansible target. Registered only under
 // "stackweaver_ansible_schedule" (no tfe_ alias).
 var (
-	_ resource.Resource                     = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithConfigure        = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithConfigValidators = &resourceStackweaverAnsibleSchedule{}
-	_ resource.ResourceWithImportState      = &resourceStackweaverAnsibleSchedule{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleSchedule{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverAnsibleSchedule{}
 )
 
 // NewAnsibleScheduleResource is the factory registered in frameworkResources.
@@ -48,6 +60,36 @@ type modelStackweaverAnsibleSchedule struct {
 	InventorySourceID types.String `tfsdk:"inventory_source_id"`
 	PlaybookID        types.String `tfsdk:"playbook_id"`
 	WorkflowID        types.String `tfsdk:"workflow_id"`
+	InventoryID       types.String `tfsdk:"inventory_id"`
+	CronExpression    types.String `tfsdk:"cron_expression"`
+	Timezone          types.String `tfsdk:"timezone"`
+	StartDateTime     types.String `tfsdk:"start_date_time"`
+	EndDateTime       types.String `tfsdk:"end_date_time"`
+	ExtraVars         types.Map    `tfsdk:"extra_vars"`
+	Limit             types.String `tfsdk:"limit"`
+	Tags              types.String `tfsdk:"tags"`
+	SkipTags          types.String `tfsdk:"skip_tags"`
+	Status            types.String `tfsdk:"status"`
+	NextRunAt         types.String `tfsdk:"next_run_at"`
+	LastRunAt         types.String `tfsdk:"last_run_at"`
+	LastRunStatus     types.String `tfsdk:"last_run_status"`
+	LastJobID         types.String `tfsdk:"last_job_id"`
+	LastWorkItemID    types.String `tfsdk:"last_work_item_id"`
+	LastRunError      types.String `tfsdk:"last_run_error"`
+	RunCount          types.Int64  `tfsdk:"run_count"`
+}
+
+// modelStackweaverAnsibleScheduleV0 is the schema version 0 state (provider 0.6.x and earlier),
+// with the launch values in a raw config JSON string.
+type modelStackweaverAnsibleScheduleV0 struct {
+	ID                types.String `tfsdk:"id"`
+	Name              types.String `tfsdk:"name"`
+	Description       types.String `tfsdk:"description"`
+	Type              types.String `tfsdk:"type"`
+	JobTemplateID     types.String `tfsdk:"job_template_id"`
+	InventorySourceID types.String `tfsdk:"inventory_source_id"`
+	PlaybookID        types.String `tfsdk:"playbook_id"`
+	WorkflowID        types.String `tfsdk:"workflow_id"`
 	CronExpression    types.String `tfsdk:"cron_expression"`
 	Timezone          types.String `tfsdk:"timezone"`
 	StartDateTime     types.String `tfsdk:"start_date_time"`
@@ -59,6 +101,624 @@ type modelStackweaverAnsibleSchedule struct {
 	LastRunStatus     types.String `tfsdk:"last_run_status"`
 	LastJobID         types.String `tfsdk:"last_job_id"`
 	RunCount          types.Int64  `tfsdk:"run_count"`
+}
+
+// scheduleLaunchValues are the values a job_template schedule applies to the job it launches,
+// sent in the schedule's config object (D5).
+type scheduleLaunchValues struct {
+	ExtraVars types.Map
+	Limit     types.String
+	Tags      types.String
+	SkipTags  types.String
+}
+
+// scheduleTypes are the API's five schedule types (CreateScheduleRequest's oneof binding,
+// backend/internal/api/v2/handlers/ansible/schedules.go:86-105 at 70610744d).
+var scheduleTypes = []string{"job_template", "inventory_source", "playbook_sync", "workflow", "inventory_sync"}
+
+// scheduleLaunchKeys are the config keys the API accepts, in a stable order for messages.
+var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
+
+// any reports whether a launch value is set.
+//
+// Only a known, non-null value counts: an unknown one at plan may resolve to null, so it is judged
+// at apply, where every value is known (R-14 F-03).
+func (lv scheduleLaunchValues) any() bool {
+	set := func(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
+	return set(lv.ExtraVars) || set(lv.Limit) || set(lv.Tags) || set(lv.SkipTags)
+}
+
+// config builds the config object: an empty, non-nil map when no value is set, so an update
+// always replaces the stored config.
+func (lv scheduleLaunchValues) config(ctx context.Context) (map[string]any, error) {
+	out := map[string]any{}
+	if !lv.ExtraVars.IsNull() && !lv.ExtraVars.IsUnknown() {
+		vars, err := mapToExtraVars(ctx, lv.ExtraVars)
+		if err != nil {
+			return nil, err
+		}
+		out["extra_vars"] = vars
+	}
+	for key, v := range map[string]types.String{"limit": lv.Limit, "tags": lv.Tags, "skip_tags": lv.SkipTags} {
+		if !v.IsNull() && !v.IsUnknown() {
+			out[key] = v.ValueString()
+		}
+	}
+	return out, nil
+}
+
+// scheduleLaunchValuesFromConfig reads launch values from a stored config. An absent key is null;
+// a non-string extra_vars value is kept as its JSON text, so it reads back without loss.
+func scheduleLaunchValuesFromConfig(_ context.Context, cfg map[string]any) (scheduleLaunchValues, error) {
+	lv := scheduleLaunchValues{
+		ExtraVars: types.MapNull(types.StringType),
+		Limit:     types.StringNull(),
+		Tags:      types.StringNull(),
+		SkipTags:  types.StringNull(),
+	}
+	if raw, ok := cfg["extra_vars"]; ok {
+		vars, ok := raw.(map[string]any)
+		if !ok {
+			return lv, fmt.Errorf("config.extra_vars is not an object")
+		}
+		elems := make(map[string]attr.Value, len(vars))
+		for k, v := range vars {
+			if str, ok := v.(string); ok {
+				elems[k] = types.StringValue(str)
+				continue
+			}
+			b, err := json.Marshal(v)
+			if err != nil {
+				return lv, fmt.Errorf("config.extra_vars.%s: %w", k, err)
+			}
+			elems[k] = types.StringValue(string(b))
+		}
+		m, diags := types.MapValue(types.StringType, elems)
+		if diags.HasError() {
+			return lv, fmt.Errorf("config.extra_vars: %v", diags)
+		}
+		lv.ExtraVars = m
+	}
+	for key, dst := range map[string]*types.String{"limit": &lv.Limit, "tags": &lv.Tags, "skip_tags": &lv.SkipTags} {
+		if raw, ok := cfg[key]; ok {
+			str, ok := raw.(string)
+			if !ok {
+				return lv, fmt.Errorf("config.%s is not a string", key)
+			}
+			*dst = types.StringValue(str)
+		}
+	}
+	return lv, nil
+}
+
+// scheduleLegacyConfigKeys returns, sorted, the keys of a stored config other than the four launch
+// values. Stackweaver before 3eec74173 stored any key; the current API returns them and refuses to
+// launch a schedule that holds them (scheduleLaunchOverrides, core/services/ansible/schedule_config.go
+// at 70610744d). The provider cannot represent them, so it reports them (R-28 F-02).
+func scheduleLegacyConfigKeys(cfg map[string]any) []string {
+	var keys []string
+	for k := range cfg {
+		if !slices.Contains(scheduleLaunchKeys, k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// scheduleLaunchValuesLenient reads each launch key on its own: a value of the right type is kept, and a
+// recognized key of the wrong type (an older Stackweaver accepted {"limit":42}) reads as unset and is
+// returned, sorted, so the others still read (R-29 F-02).
+func scheduleLaunchValuesLenient(ctx context.Context, cfg map[string]any) (scheduleLaunchValues, []string) {
+	lv, _ := scheduleLaunchValuesFromConfig(ctx, map[string]any{})
+	var invalid []string
+	for _, key := range scheduleLaunchKeys {
+		raw, ok := cfg[key]
+		if !ok {
+			continue
+		}
+		one, err := scheduleLaunchValuesFromConfig(ctx, map[string]any{key: raw})
+		if err != nil {
+			invalid = append(invalid, key)
+			continue
+		}
+		switch key {
+		case "extra_vars":
+			lv.ExtraVars = one.ExtraVars
+		case "limit":
+			lv.Limit = one.Limit
+		case "tags":
+			lv.Tags = one.Tags
+		case "skip_tags":
+			lv.SkipTags = one.SkipTags
+		}
+	}
+	sort.Strings(invalid)
+	return lv, invalid
+}
+
+// scheduleConfigIssues describes what a stored config holds that the provider cannot manage: keys other
+// than the four launch values, and launch values of the wrong type; "" when there is none.
+func scheduleConfigIssues(ctx context.Context, cfg map[string]any) string {
+	var parts []string
+	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
+		parts = append(parts, "keys Terraform does not manage ("+strings.Join(keys, ", ")+")")
+	}
+	if _, invalid := scheduleLaunchValuesLenient(ctx, cfg); len(invalid) > 0 {
+		parts = append(parts, "launch values of the wrong type ("+strings.Join(invalid, ", ")+": extra_vars must be an object, "+
+			"limit, tags and skip_tags strings), which Terraform reads as unset")
+	}
+	return strings.Join(parts, " and ")
+}
+
+// scheduleLegacyConfigDetail is the diagnostic for a stored config the provider cannot manage whole: a
+// warning on refresh and import, and the refusal of an update that would rewrite the config.
+func scheduleLegacyConfigDetail(id, issues string) string {
+	return fmt.Sprintf("Schedule %s stores config %s, which an older Stackweaver "+
+		"accepted. Stackweaver refuses to launch the schedule while they are present. An update that changes "+
+		"extra_vars, limit, tags or skip_tags rewrites the whole config, so the provider refuses it rather than "+
+		"drop or overwrite them: remove or correct them in Stackweaver, keeping any launch values you need in this "+
+		"configuration, then apply again.", id, issues)
+}
+
+// scheduleLaunchValuesConfigError returns the rule a configuration breaks when it sets launch
+// values on a schedule whose type is not job_template, or "". An unknown type is not judged.
+func scheduleLaunchValuesConfigError(typ types.String, hasValues bool) string {
+	if !hasValues || typ.IsUnknown() || typ.IsNull() || typ.ValueString() == "job_template" {
+		return ""
+	}
+	return fmt.Sprintf("config is not accepted for %s schedules; send an empty config. Remove extra_vars, limit, tags and skip_tags: they apply only to a job_template schedule's launch.", typ.ValueString())
+}
+
+// scheduleUpdateConfig returns the config an update sends: nil, which omits it, when the planned
+// launch values match state, so values the API holds stay as stored (a number in extra_vars is not
+// rewritten as a string); otherwise the full object, {} when no value is left, so removing a value
+// removes it on the server.
+func scheduleUpdateConfig(ctx context.Context, plan, state scheduleLaunchValues) (map[string]any, error) {
+	if plan.ExtraVars.Equal(state.ExtraVars) && plan.Limit.Equal(state.Limit) &&
+		plan.Tags.Equal(state.Tags) && plan.SkipTags.Equal(state.SkipTags) {
+		return nil, nil
+	}
+	return plan.config(ctx)
+}
+
+// scheduleTargets holds a schedule configuration's target ids.
+type scheduleTargets struct {
+	JobTemplateID     types.String
+	InventorySourceID types.String
+	PlaybookID        types.String
+	WorkflowID        types.String
+	InventoryID       types.String
+}
+
+// field returns the target a Terraform argument names, or nil for another name.
+func (t *scheduleTargets) field(argument string) *types.String {
+	switch argument {
+	case "job_template_id":
+		return &t.JobTemplateID
+	case "inventory_source_id":
+		return &t.InventorySourceID
+	case "playbook_id":
+		return &t.PlaybookID
+	case "workflow_id":
+		return &t.WorkflowID
+	case "inventory_id":
+		return &t.InventoryID
+	}
+	return nil
+}
+
+// scheduleTargetKeys are the API's key for each target argument, in a stable order for messages.
+var scheduleTargetKeys = []struct{ argument, key string }{
+	{"job_template_id", "job-template-id"}, {"inventory_source_id", "inventory-source-id"},
+	{"playbook_id", "playbook-id"}, {"workflow_id", "workflow-id"}, {"inventory_id", "inventory-id"},
+}
+
+// scheduleTargetSyntaxError is a target the API would refuse as malformed.
+type scheduleTargetSyntaxError struct{ argument, msg string }
+
+// scheduleTargetSyntaxErrors refuses each known, non-empty target that uuid.Parse, which the API uses,
+// does not accept, with the API's sentence ("Invalid inventory-id" and the others,
+// backend/internal/api/v2/handlers/ansible/schedules.go at 70610744d) and the argument to fix. A
+// replacement onto a mistyped target then fails at plan and keeps the schedule (R-19 F-03).
+func scheduleTargetSyntaxErrors(t scheduleTargets) []scheduleTargetSyntaxError {
+	var out []scheduleTargetSyntaxError
+	for _, k := range scheduleTargetKeys {
+		v := *t.field(k.argument)
+		if v.IsNull() || v.IsUnknown() || v.ValueString() == "" {
+			continue
+		}
+		if _, err := uuid.Parse(v.ValueString()); err != nil {
+			out = append(out, scheduleTargetSyntaxError{k.argument, "Invalid " + k.key + ": " + k.argument + " must be a UUID, the id of the target."})
+		}
+	}
+	return out
+}
+
+// scheduleInventorySyncTargetError states the API's rule that an inventory_sync schedule takes only
+// inventory-id, when typ is inventory_sync and another target is set. An unknown type or target is
+// not judged.
+func scheduleInventorySyncTargetError(typ types.String, t scheduleTargets) string {
+	if typ.IsUnknown() || typ.IsNull() || typ.ValueString() != "inventory_sync" {
+		return ""
+	}
+	for _, other := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID} {
+		if !other.IsNull() && !other.IsUnknown() && other.ValueString() != "" {
+			return "an inventory_sync schedule takes only inventory-id. Set only the inventory_id argument, and remove job_template_id, inventory_source_id, playbook_id and workflow_id."
+		}
+	}
+	return ""
+}
+
+// refreshTarget is a target id after a refresh: the API's id in the configured spelling, null when the
+// API holds none, and a configured "" kept as it is, since an empty target is the same as none
+// (R-17 F-05).
+func refreshTarget(prior, api types.String) types.String {
+	if api.IsNull() && !prior.IsNull() && !prior.IsUnknown() && prior.ValueString() == "" {
+		return prior
+	}
+	return keepIDSpelling(prior, api)
+}
+
+// scheduleTargetSentences are the API's refusals of a schedule without its type's target
+// (backend/internal/api/v2/handlers/ansible/schedules.go and, for inventory_sync,
+// core/services/ansible/scheduler.go at 70610744d), with the Terraform argument to set.
+var scheduleTargetSentences = map[string]struct{ sentence, argument string }{
+	"job_template":     {"job-template-id is required for job_template schedules", "job_template_id"},
+	"inventory_source": {"inventory-source-id is required for inventory_source schedules", "inventory_source_id"},
+	"playbook_sync":    {"playbook-id is required for playbook_sync schedules", "playbook_id"},
+	"workflow":         {"workflow-id is required for workflow schedules", "workflow_id"},
+	"inventory_sync":   {"inventory_id is required for inventory_sync schedules", "inventory_id"},
+}
+
+// scheduleTargetRequiredError states the API's rule when a known type's own target is null, or
+// returns "". An unknown type or target is judged once known (R-15 F-01).
+func scheduleTargetRequiredError(typ types.String, t scheduleTargets) string {
+	if typ.IsUnknown() || typ.IsNull() {
+		return ""
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok {
+		return ""
+	}
+	target := map[string]types.String{
+		"job_template_id": t.JobTemplateID, "inventory_source_id": t.InventorySourceID,
+		"playbook_id": t.PlaybookID, "workflow_id": t.WorkflowID, "inventory_id": t.InventoryID,
+	}[rule.argument]
+	if !target.IsNull() && (target.IsUnknown() || target.ValueString() != "") {
+		return ""
+	}
+	return rule.sentence + ". Set " + rule.argument + " for a " + typ.ValueString() + " schedule."
+}
+
+// scheduleTargetChangeReplaces reports whether a target's planned change is a change of target: null
+// and "" are both no target, and two spellings of one UUID are one target (R-17 F-05).
+func scheduleTargetChangeReplaces(state, plan types.String) bool {
+	empty := func(v types.String) bool { return v.IsNull() || (!v.IsUnknown() && v.ValueString() == "") }
+	if empty(state) && empty(plan) {
+		return false
+	}
+	return !keepIDSpelling(state, plan).Equal(state)
+}
+
+// scheduleTargetReplaces reports whether a planned change of the argument target replaces the
+// schedule. For a known type only its own target can: a non-matching target, even one unknown at plan
+// that may resolve to "", never does, and the exactly-one and inventory_sync rules judge it once
+// known. An unknown type keeps the per-target rule (R-21 F-03).
+func scheduleTargetReplaces(typ types.String, argument string, state, plan types.String) bool {
+	if typ.IsNull() || typ.IsUnknown() {
+		return scheduleTargetChangeReplaces(state, plan)
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	// Another target never replaces (R-21 F-03). An existing schedule's own target unknown at plan
+	// is refused by ModifyPlan while state holds a target (R-27 F-01); when Stackweaver cleared the
+	// target because it was deleted, state reads null and the unknown new target replaces in the
+	// initial plan, so Terraform never sees an update turn into a replacement (R-28 F-01).
+	priorEmpty := state.IsNull() || (!state.IsUnknown() && state.ValueString() == "")
+	if ok && (rule.argument != argument || (plan.IsUnknown() && !priorEmpty)) {
+		return false
+	}
+	return scheduleTargetChangeReplaces(state, plan)
+}
+
+// scheduleUnknownTargetError refuses an existing schedule whose known type's own target is unknown at
+// plan while state holds a target. Terraform cannot compare it with state, so it would replace the schedule, which loses its
+// status and run history, even when the value resolves to the same target; a first create, which has
+// no state, may use an unknown target (R-27 F-01).
+func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types.String) string {
+	if typ.IsNull() || typ.IsUnknown() {
+		return ""
+	}
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok || !t.field(rule.argument).IsUnknown() {
+		return ""
+	}
+	if prior.IsNull() || prior.ValueString() == "" {
+		// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs
+		// a new target and is replaced in any case, so an unknown one is allowed (R-28 F-01), except
+		// for inventory_sync: an inventory created in the same apply has never synced, which
+		// Stackweaver requires of a target, so the replacement's create would fail after Terraform
+		// destroyed the schedule (R-29 F-01).
+		if typ.ValueString() != "inventory_sync" {
+			return ""
+		}
+		return "inventory_id must be known at plan to replace this inventory_sync schedule, whose inventory was deleted: " +
+			"an inventory created in the same apply has never synced, and Stackweaver refuses it as a target, after " +
+			"Terraform has removed the schedule. Create the inventory and wait for its first sync first (for example " +
+			"terraform apply -target on the inventory), then apply again."
+	}
+	return rule.argument + " must be known at plan for an existing schedule: an unknown value would replace the schedule, " +
+		"losing its status and run history, even if it resolves to the same target. Take the id from a value known at plan " +
+		"(apply its source first, for example with -target); to change the target, give the new id as a known value."
+}
+
+// scheduleClearedTargetRefusal reads the configured own target of a schedule whose target refresh found
+// cleared, and fails the plan while it is missing (404) (R-30 F-01).
+func scheduleClearedTargetRefusal(ctx context.Context, client *stackweaver.Client, typ types.String, targets scheduleTargets, prior types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	rule, ok := scheduleTargetSentences[typ.ValueString()]
+	if !ok || typ.IsUnknown() || typ.IsNull() || (!prior.IsNull() && prior.ValueString() != "") {
+		return diags
+	}
+	target := *targets.field(rule.argument)
+	base, ok := scheduleTargetPaths[rule.argument]
+	if !ok || target.IsNull() || target.IsUnknown() || target.ValueString() == "" {
+		return diags
+	}
+	if rule.argument == "inventory_id" {
+		return scheduleInventoryEligibility(ctx, client, target.ValueString())
+	}
+	exists, err := stackweaver.NewAnsibleSchedulesService(client).TargetExists(ctx, base+url.PathEscape(target.ValueString()))
+	if err != nil {
+		diags.AddError("Error reading the schedule's target", err.Error())
+		return diags
+	}
+	if !exists {
+		diags.AddAttributeError(path.Root(rule.argument), "Schedule target not found",
+			fmt.Sprintf("%s %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
+				"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
+				"Set %s to an existing target, or recreate the target first, then apply again.",
+				rule.argument, target.ValueString(), rule.argument))
+	}
+	return diags
+}
+
+// scheduleInventoryEligibility reads the inventory a cleared inventory_sync schedule's configuration
+// names and fails the plan unless Stackweaver would accept it as a target: a VCS inventory with a
+// connection, a repository and a path that has an applied sync (inventoryEligible,
+// core/services/ansible/scheduler.go:1016-1027 at 70610744d). The read does not expose the applied
+// sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
+// result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
+// first successful sync and is kept after a later failed one (R-31 F-02).
+func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			diags.AddAttributeError(path.Root("inventory_id"), "Schedule target not found",
+				fmt.Sprintf("inventory_id %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
+					"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
+					"Set inventory_id to an existing, synced VCS inventory, then apply again.", id))
+			return diags
+		}
+		diags.AddError("Error reading the schedule's inventory", err.Error())
+		return diags
+	}
+	if inv.Type != "vcs" || inv.VCSConnectionID == "" || inv.VCSRepository == "" || inv.InventoryPath == "" || inv.LastSyncAt == "" {
+		diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot be synced on a schedule",
+			fmt.Sprintf("Inventory %s is not yet a valid target for this schedule, whose inventory was deleted: Stackweaver "+
+				"accepts only a VCS inventory with a connection, a repository and a path that has completed its first sync, "+
+				"and it would refuse the replacement after Terraform had removed the schedule and its run record. Give the "+
+				"inventory a VCS connection, repository and path, wait for its first sync to succeed, then apply again.", id))
+	}
+	return diags
+}
+
+// scheduleTargetPaths are the API reads of each target a cleared target can be checked against
+// (R-30 F-01). A workflow target is never cleared from state, the read having no workflow relationship.
+var scheduleTargetPaths = map[string]string{
+	"job_template_id": "/ansible/job-templates/", "inventory_source_id": "/ansible/inventory-sources/",
+	"playbook_id": "/ansible/playbooks/", "inventory_id": "/ansible/inventories/",
+}
+
+// scheduleReplacementPlanned reports whether the plan replaces the schedule: a change of type or of the
+// date window (RequiresReplace), or of a target under scheduleTargetReplaces.
+func scheduleReplacementPlanned(state, plan modelStackweaverAnsibleSchedule) bool {
+	for _, v := range [][2]types.String{{state.Type, plan.Type}, {state.StartDateTime, plan.StartDateTime}, {state.EndDateTime, plan.EndDateTime}} {
+		if !v[0].Equal(v[1]) {
+			return true
+		}
+	}
+	st := scheduleTargets{JobTemplateID: state.JobTemplateID, InventorySourceID: state.InventorySourceID, PlaybookID: state.PlaybookID, WorkflowID: state.WorkflowID, InventoryID: state.InventoryID}
+	pt := scheduleTargets{JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID, PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID}
+	for _, k := range scheduleTargetKeys {
+		if scheduleTargetReplaces(plan.Type, k.argument, *st.field(k.argument), *pt.field(k.argument)) {
+			return true
+		}
+	}
+	return false
+}
+
+// replacementRefusals guards a planned replacement, which deletes the schedule before the create, so a
+// create Stackweaver would refuse would leave nothing (R-30). When refresh found the own target cleared
+// and the configuration names a known id, that target is read and a missing one (404) fails the plan
+// (F-01). When the stored config holds values Terraform cannot manage, the replacement would create the
+// schedule without them and the delete would remove their only copy, so the plan fails (F-02).
+func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Context, req resource.ModifyPlanRequest,
+	typ types.String, targets scheduleTargets, prior types.String,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+	// The framework hands ModifyPlan no attribute's RequiresReplace, so the replacement is worked out
+	// from the same rules the plan modifiers apply.
+	var state, plan modelStackweaverAnsibleSchedule
+	diags.Append(req.State.Get(ctx, &state)...)
+	diags.Append(req.Plan.Get(ctx, &plan)...)
+	if diags.HasError() || !scheduleReplacementPlanned(state, plan) {
+		return diags
+	}
+	client, err := r.client()
+	if err != nil {
+		return diags
+	}
+	svc := stackweaver.NewAnsibleSchedulesService(client)
+	var stateType types.String
+	diags.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	if diags.HasError() {
+		return diags
+	}
+	// Only a target refresh found cleared on a schedule of the same type: a type change names a new
+	// target, which the create checks as before (R-20 F-03).
+	if typ.Equal(stateType) {
+		diags.Append(scheduleClearedTargetRefusal(ctx, client, typ, targets, prior)...)
+		if diags.HasError() {
+			return diags
+		}
+	}
+	var id types.String
+	diags.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
+	if diags.HasError() || id.IsNull() || id.IsUnknown() {
+		return diags
+	}
+	current, err := svc.Read(ctx, id.ValueString())
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			return diags
+		}
+		diags.AddError("Error reading ansible schedule", err.Error())
+		return diags
+	}
+	if issues := scheduleConfigIssues(ctx, current.Config); issues != "" {
+		diags.AddError("Schedule config holds values Terraform cannot manage",
+			scheduleLegacyConfigDetail(id.ValueString(), issues)+" A replacement creates the schedule from extra_vars, limit, "+
+				"tags and skip_tags only and deletes the original, so this plan is refused as well.")
+	}
+	return diags
+}
+
+// ModifyPlan refuses an existing schedule whose own target is unknown at plan (scheduleUnknownTargetError).
+func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var typ types.String
+	var targets scheduleTargets
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+	for _, k := range scheduleTargetKeys {
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(k.argument), targets.field(k.argument))...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var prior types.String
+	if rule, ok := scheduleTargetSentences[typ.ValueString()]; ok && !typ.IsUnknown() && !typ.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(rule.argument), &prior)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleUnknownTargetError(typ, targets, prior); msg != "" {
+		rule := scheduleTargetSentences[typ.ValueString()]
+		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, typ, targets, prior)...)
+}
+
+// scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
+// set (R-16 F-01). Two known targets fail whatever another target resolves to; otherwise an unknown
+// target leaves the count to apply (R-17 F-03).
+func scheduleExactlyOneTargetError(t scheduleTargets) string {
+	set, unknown := 0, false
+	for _, v := range []types.String{t.JobTemplateID, t.InventorySourceID, t.PlaybookID, t.WorkflowID, t.InventoryID} {
+		switch {
+		case v.IsUnknown():
+			unknown = true
+		case !v.IsNull() && v.ValueString() != "":
+			set++
+		}
+	}
+	if set == 1 || (unknown && set < 2) {
+		return ""
+	}
+	return "Exactly one of job_template_id, inventory_source_id, playbook_id, workflow_id or inventory_id must be set to a non-empty id, the one the schedule's type names."
+}
+
+// scheduleRefusalsAtApply repeats the plan-time refusals on the values known at apply: the launch
+// values outside a job_template schedule and another target on an inventory_sync schedule.
+func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnostics {
+	var diags diag.Diagnostics
+	// A type only known at apply is held to the five values before any request (R-26 F-02).
+	if !plan.Type.IsNull() && !plan.Type.IsUnknown() && !slices.Contains(scheduleTypes, plan.Type.ValueString()) {
+		diags.AddAttributeError(path.Root("type"), "Invalid Attribute Value Match",
+			fmt.Sprintf("Attribute type value must be one of: %q, got: %q", scheduleTypes, plan.Type.ValueString()))
+	}
+	// A name only known at apply is held to the plan-time limit before any request (R-23 F-03).
+	if msg := scheduleNameLength.errorFor(plan.Name); msg != "" {
+		diags.AddAttributeError(path.Root("name"), "Invalid name", msg)
+	}
+	if msg := timezoneNotEmpty.errorFor(plan.Timezone); msg != "" {
+		diags.AddAttributeError(path.Root("timezone"), "Invalid timezone", msg)
+	}
+	if msg := scheduleLaunchValuesConfigError(plan.Type, plan.launchValues().any()); msg != "" {
+		diags.AddError("Invalid launch values", msg)
+	}
+	targets := scheduleTargets{
+		JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID,
+		PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID,
+	}
+	if msg := scheduleInventorySyncTargetError(plan.Type, targets); msg != "" {
+		diags.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
+	}
+	if msg := scheduleTargetRequiredError(plan.Type, targets); msg != "" {
+		diags.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
+	}
+	if msg := scheduleExactlyOneTargetError(targets); msg != "" {
+		diags.AddError("Invalid schedule targets", msg)
+	}
+	return diags
+}
+
+// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
+// unparseable string or a key with no attribute fails, naming the schedule, rather than dropping
+// a value silently.
+func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunchValues, error) {
+	if strings.TrimSpace(raw) == "" {
+		return scheduleLaunchValuesFromConfig(ctx, map[string]any{})
+	}
+	// UseNumber keeps every digit of a large integer when it becomes a string (R-14 F-04).
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var cfg map[string]any
+	err := dec.Decode(&cfg)
+	if err == nil {
+		if _, tail := dec.Token(); tail != io.EOF {
+			err = errors.New("unexpected data after the JSON value")
+		}
+	}
+	if err != nil {
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w); replace config with extra_vars, limit, tags and skip_tags", id, err)
+	}
+	var unknown []string
+	for k := range cfg {
+		known := false
+		for _, want := range scheduleLaunchKeys {
+			known = known || k == want
+		}
+		if !known {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags", id, strings.Join(unknown, ", "))
+	}
+	lv, err := scheduleLaunchValuesFromConfig(ctx, cfg)
+	if err != nil {
+		return lv, fmt.Errorf("schedule %s: %w", id, err)
+	}
+	return lv, nil
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -81,8 +741,24 @@ func (r *resourceStackweaverAnsibleSchedule) Metadata(_ context.Context, req res
 }
 
 func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = scheduleSchema(1)
+}
+
+// scheduleSchema returns the schedule schema at the given version: 1 has the typed launch values
+// and tracking attributes, 0 (provider 0.6.x and earlier) the raw config string.
+func scheduleSchema(version int64) schema.Schema {
 	forceNewString := []planmodifier.String{stringplanmodifier.RequiresReplace()}
-	resp.Schema = schema.Schema{
+	targetForceNew := []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+		func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			var typ types.String
+			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+			resp.RequiresReplace = scheduleTargetReplaces(typ, req.Path.String(), req.StateValue, req.PlanValue)
+		},
+		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
+		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
+	)}
+	sch := schema.Schema{
+		Version:     version,
 		Description: "A declarative cron schedule that periodically triggers an Ansible target (job template, inventory-source sync, playbook sync, or workflow). The organization is taken from the provider configuration.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -91,48 +767,56 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
-				Description: "Display name of the schedule.",
+				Description: "Display name of the schedule, 1 to 255 characters (Unicode code points). An empty name fails at plan: Stackweaver refuses it on create, so a later replacement would fail after the old schedule was removed.",
 				Required:    true,
+				// The API's create binding is min=1,max=255 in code points (CreateScheduleRequest); its
+				// update does not check, so the provider refuses another length for both (R-22 F-02,
+				// R-23 F-02).
+				Validators: []validator.String{scheduleNameLength},
 			},
 			"description": schema.StringAttribute{
-				Description: "Human-readable description of the schedule.",
+				Description: "Human-readable description of the schedule. Left out, the provider does not manage it and keeps the value Stackweaver holds.",
 				Optional:    true,
 				Computed:    true,
 			},
 			"type": schema.StringAttribute{
-				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", or \"workflow\". Determines which target id is required. Changing this forces a new schedule.",
+				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
 				Required:      true,
 				PlanModifiers: forceNewString,
+				// The API's five types (CreateScheduleRequest's oneof binding); a known typo fails
+				// at plan, before a replacement can destroy the schedule (R-21 F-02).
+				Validators: []validator.String{stringvalidator.OneOf(scheduleTypes...)},
 			},
 			"job_template_id": schema.StringAttribute{
 				Description:   "Target job template (set iff type = job_template). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"inventory_source_id": schema.StringAttribute{
 				Description:   "Target inventory source (set iff type = inventory_source). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"playbook_id": schema.StringAttribute{
 				Description:   "Target playbook (set iff type = playbook_sync). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"workflow_id": schema.StringAttribute{
 				Description:   "Target workflow (set iff type = workflow). Changing this forces a new schedule.",
 				Optional:      true,
-				PlanModifiers: forceNewString,
+				PlanModifiers: targetForceNew,
 			},
 			"cron_expression": schema.StringAttribute{
 				Description: "Standard 5-field cron expression (minute hour day month weekday).",
 				Required:    true,
 			},
 			"timezone": schema.StringAttribute{
-				Description: "IANA timezone for the cron expression (e.g. America/New_York). Defaults to UTC.",
+				Description: "IANA timezone for the cron expression (e.g. America/New_York). Defaults to UTC when left out. An explicit empty value fails at plan, or at apply before any request when it is only known then.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("UTC"),
+				Validators:  []validator.String{timezoneNotEmpty},
 			},
 			"start_date_time": schema.StringAttribute{
 				Description:   "RFC3339 instant after which the schedule becomes active. Changing this forces a new schedule (not updatable in place).",
@@ -144,13 +828,8 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 				Optional:      true,
 				PlanModifiers: forceNewString,
 			},
-			"config": schema.StringAttribute{
-				Description: "Extra configuration as a JSON object string (e.g. extra_vars override for job-template schedules).",
-				Optional:    true,
-				Computed:    true,
-			},
 			"status": schema.StringAttribute{
-				Description: "Whether the schedule is enabled or disabled. Managed server-side (via the enable/disable actions); read-only here.",
+				Description: "Whether the schedule is enabled or disabled, as Stackweaver reports it. Read only: Stackweaver's enable and disable actions change it.",
 				Computed:    true,
 			},
 			"next_run_at": schema.StringAttribute{
@@ -175,18 +854,126 @@ func (r *resourceStackweaverAnsibleSchedule) Schema(_ context.Context, _ resourc
 			},
 		},
 	}
+	if version == 0 {
+		sch.Attributes["config"] = schema.StringAttribute{
+			Description: "Extra configuration as a JSON object string (e.g. extra_vars override for job-template schedules).",
+			Optional:    true,
+			Computed:    true,
+		}
+		return sch
+	}
+	sch.Attributes["inventory_id"] = schema.StringAttribute{
+		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a VCS connection, " +
+			"a repository and a path, and have synced successfully once. Changing this forces a new schedule.",
+		Optional:      true,
+		PlanModifiers: targetForceNew,
+	}
+	sch.Attributes["extra_vars"] = schema.MapAttribute{
+		Description: "Extra variables merged key by key over the job template's when the schedule launches: a key set here wins, a template key left out still applies, " +
+			"and an omitted or empty map leaves the template's variables as they are. Variable sets marked priority still win. Only a job_template schedule takes launch values. " +
+			"Values are strings; a non-string value stored by another client reads back as its JSON text.",
+		ElementType: types.StringType,
+		Optional:    true,
+	}
+	sch.Attributes["limit"] = schema.StringAttribute{
+		Description: "Host pattern the launched job is limited to, in place of the template's. \"\" runs with an empty limit. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["tags"] = schema.StringAttribute{
+		Description: "Tags the launched job runs, in place of the template's. \"\" runs with no tags. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["skip_tags"] = schema.StringAttribute{
+		Description: "Tags the launched job skips, in place of the template's. \"\" skips none. job_template schedules only.",
+		Optional:    true,
+	}
+	sch.Attributes["last_work_item_id"] = schema.StringAttribute{
+		Description: "The work item recorded for the last run, when one exists: inventory_sync, inventory_source and playbook_sync runs request a work item; job_template runs record a job (last_job_id) and workflow runs neither, so it is empty for them.",
+		Computed:    true,
+	}
+	sch.Attributes["last_run_error"] = schema.StringAttribute{
+		Description: "Why the last occurrence of an inventory_sync schedule requested no work, such as an inventory that is no longer eligible; empty when it requested work and for other schedule types. Needs Stackweaver 5.143.0 or later.",
+		Computed:    true,
+	}
+	return sch
 }
 
-// ConfigValidators enforces that exactly one target id is set.
-func (r *resourceStackweaverAnsibleSchedule) ConfigValidators(_ context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("job_template_id"),
-			path.MatchRoot("inventory_source_id"),
-			path.MatchRoot("playbook_id"),
-			path.MatchRoot("workflow_id"),
-		),
+// ValidateConfig refuses launch values on a schedule whose type is not job_template.
+func (r *resourceStackweaverAnsibleSchedule) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var typ types.String
+	var lv scheduleLaunchValues
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &typ)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("extra_vars"), &lv.ExtraVars)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("limit"), &lv.Limit)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("tags"), &lv.Tags)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("skip_tags"), &lv.SkipTags)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	if msg := scheduleLaunchValuesConfigError(typ, lv.any()); msg != "" {
+		resp.Diagnostics.AddError("Invalid launch values", msg)
+	}
+	var targets scheduleTargets
+	for name, v := range map[string]*types.String{
+		"job_template_id": &targets.JobTemplateID, "inventory_source_id": &targets.InventorySourceID,
+		"playbook_id": &targets.PlaybookID, "workflow_id": &targets.WorkflowID, "inventory_id": &targets.InventoryID,
+	} {
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), v)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleInventorySyncTargetError(typ, targets); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Invalid schedule target", msg)
+	}
+	if msg := scheduleTargetRequiredError(typ, targets); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Missing schedule target", msg)
+	}
+	if msg := scheduleExactlyOneTargetError(targets); msg != "" {
+		resp.Diagnostics.AddError("Invalid schedule targets", msg)
+	}
+	for _, e := range scheduleTargetSyntaxErrors(targets) {
+		resp.Diagnostics.AddAttributeError(path.Root(e.argument), "Invalid schedule target", e.msg)
+	}
+}
+
+// UpgradeState moves schema version 0 state, with its config string, to the typed launch values.
+func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
+	prior := scheduleSchema(0)
+	return map[int64]resource.StateUpgrader{
+		0: {
+			PriorSchema: &prior,
+			StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+				var old modelStackweaverAnsibleScheduleV0
+				resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				lv, err := upgradeScheduleConfigV0(ctx, old.ID.ValueString(), old.Config.ValueString())
+				if err != nil {
+					resp.Diagnostics.AddError("Cannot upgrade the schedule's config", err.Error())
+					return
+				}
+				resp.Diagnostics.Append(resp.State.Set(ctx, modelStackweaverAnsibleSchedule{
+					ID: old.ID, Name: old.Name, Description: old.Description, Type: old.Type,
+					JobTemplateID: old.JobTemplateID, InventorySourceID: old.InventorySourceID,
+					PlaybookID: old.PlaybookID, WorkflowID: old.WorkflowID, InventoryID: types.StringNull(),
+					CronExpression: old.CronExpression, Timezone: old.Timezone,
+					StartDateTime: old.StartDateTime, EndDateTime: old.EndDateTime,
+					ExtraVars: lv.ExtraVars, Limit: lv.Limit, Tags: lv.Tags, SkipTags: lv.SkipTags,
+					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
+					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
+					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
+					RunCount: old.RunCount,
+				})...)
+			},
+		},
+	}
+}
+
+// launchValues returns the model's launch values.
+func (m modelStackweaverAnsibleSchedule) launchValues() scheduleLaunchValues {
+	return scheduleLaunchValues{ExtraVars: m.ExtraVars, Limit: m.Limit, Tags: m.Tags, SkipTags: m.SkipTags}
 }
 
 func (r *resourceStackweaverAnsibleSchedule) client() (*stackweaver.Client, error) {
@@ -202,6 +989,22 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := scheduleRefusalsAtApply(plan); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	// Targets are ForceNew and an update never sends one, so only a create checks their syntax.
+	for _, e := range scheduleTargetSyntaxErrors(scheduleTargets{
+		JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID,
+		PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID,
+	}) {
+		resp.Diagnostics.AddAttributeError(path.Root(e.argument), "Invalid schedule target", e.msg)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	client, err := r.client()
 	if err != nil {
@@ -213,9 +1016,9 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
+	config, err := plan.launchValues().config(ctx)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return
 	}
 
@@ -228,6 +1031,7 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		InventorySourceID: plan.InventorySourceID.ValueString(),
 		PlaybookID:        plan.PlaybookID.ValueString(),
 		WorkflowID:        plan.WorkflowID.ValueString(),
+		InventoryID:       plan.InventoryID.ValueString(),
 		CronExpression:    plan.CronExpression.ValueString(),
 		Timezone:          plan.Timezone.ValueString(),
 		StartDateTime:     plan.StartDateTime.ValueString(),
@@ -273,6 +1077,23 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 		return
 	}
 
+	// An ID-only import starts with no type. The read returns no workflow target
+	// (michielvha/stackweaver#1327), so an imported workflow schedule would read without one and a
+	// matching configuration would plan its replacement, losing its status and run history: refuse
+	// the import until the API returns the workflow (R-29 F-03).
+	if state.Type.IsNull() && schedule.Type == "workflow" {
+		resp.Diagnostics.AddError("Workflow schedules cannot be imported yet",
+			fmt.Sprintf("Schedule %s is a workflow schedule. Stackweaver's read does not return a schedule's workflow, so "+
+				"after an import Terraform would see no workflow_id and plan to replace the schedule, which would lose its "+
+				"status and run history. Manage it outside Terraform until Stackweaver returns the workflow "+
+				"(michielvha/stackweaver#1327).", id))
+		return
+	}
+	// A legacy config key cannot show in state, so the refresh says so instead of looking clean
+	// (R-28 F-02).
+	if issues := scheduleConfigIssues(ctx, schedule.Config); issues != "" {
+		resp.Diagnostics.AddWarning("Schedule config holds values Terraform cannot manage", scheduleLegacyConfigDetail(id, issues))
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, state, false))...)
 }
 
@@ -280,6 +1101,12 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	var plan modelStackweaverAnsibleSchedule
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A refusal Terraform could not make at plan, because a value was unknown then, is made
+	// here before any request (R-12 F-02).
+	if d := scheduleRefusalsAtApply(plan); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 	var state modelStackweaverAnsibleSchedule
@@ -294,31 +1121,55 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
+	config, err := scheduleUpdateConfig(ctx, plan.launchValues(), state.launchValues())
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return
 	}
 
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	cron := plan.CronExpression.ValueString()
-	timezone := plan.Timezone.ValueString()
-	options := stackweaver.AnsibleScheduleUpdateOptions{
-		Name:           &name,
-		Description:    &description,
-		CronExpression: &cron,
-		Timezone:       &timezone,
-		Config:         config,
-	}
-
-	id := state.ID.ValueString()
-	tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
 	svc := stackweaver.NewAnsibleSchedulesService(client)
-	schedule, err := svc.Update(ctx, id, options)
-	if err != nil {
-		resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
-		return
+	id := state.ID.ValueString()
+
+	// A config write replaces the stored config whole, so it is refused, before any write, when the
+	// stored config holds keys the provider does not manage, rather than drop them (R-28 F-02).
+	if config != nil {
+		current, err := svc.Read(ctx, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading ansible schedule", err.Error())
+			return
+		}
+		if issues := scheduleConfigIssues(ctx, current.Config); issues != "" {
+			resp.Diagnostics.AddError("Schedule config holds values Terraform cannot manage", scheduleLegacyConfigDetail(id, issues))
+			return
+		}
+	}
+
+	// An unknown planned value is no change: it is never sent, and the response fills it, so an
+	// unconfigured description, which a plan leaves unknown, is not cleared by an edit of another
+	// attribute (R-10 F-01). With nothing known to send, the update reads the schedule instead.
+	var schedule *stackweaver.AnsibleSchedule
+	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
+		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) {
+		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
+		schedule, err = svc.Update(ctx, id, stackweaver.AnsibleScheduleUpdateOptions{
+			Name:           knownStringPtr(plan.Name),
+			Description:    knownStringPtr(plan.Description),
+			CronExpression: knownStringPtr(plan.CronExpression),
+			Timezone:       knownStringPtr(plan.Timezone),
+			Config:         config,
+		})
+		if err != nil {
+			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
+			return
+		}
+	}
+
+	if schedule == nil {
+		// Nothing to send (only computed values were planned): read the schedule as it is.
+		if schedule, err = svc.Read(ctx, id); err != nil {
+			resp.Diagnostics.AddError("Error reading ansible schedule", err.Error())
+			return
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, r.stateFromSchedule(schedule, plan, true))...)
@@ -369,6 +1220,8 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		LastRunAt:      stringOrNull(s.LastRunAt),
 		LastRunStatus:  stringOrNull(s.LastRunStatus),
 		LastJobID:      stringOrNull(s.LastJobID),
+		LastWorkItemID: stringOrNull(s.LastWorkItemID),
+		LastRunError:   stringOrNull(s.LastRunError),
 		RunCount:       types.Int64Value(int64(s.RunCount)),
 		// Target ids and the date window are ForceNew and not always echoed by the
 		// read (no workflow relationship, RFC 3339 reformatting of the window);
@@ -377,25 +1230,56 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		InventorySourceID: prior.InventorySourceID,
 		PlaybookID:        prior.PlaybookID,
 		WorkflowID:        prior.WorkflowID,
+		InventoryID:       prior.InventoryID,
 		StartDateTime:     prior.StartDateTime,
 		EndDateTime:       prior.EndDateTime,
 	}
 	if echoPlan {
-		m.Config = planJSONState(prior.Config, s.Config)
+		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
 	} else {
-		m.Config = refreshJSONState(prior.Config, s.Config)
+		// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
+		// of it (R-29 F-02).
+		lv, _ := scheduleLaunchValuesLenient(context.Background(), s.Config)
+		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
+		// The API echoes inventory-id while the inventory exists and omits it once the
+		// inventory is deleted (the foreign key clears it), so a refresh reads it: a
+		// configuration still naming the deleted inventory then plans a replacement.
+		m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
+		// The API clears a target when it is deleted and omits its relationship, so the other
+		// targets it exposes are read too: a deleted job template, inventory source or playbook
+		// then plans a replacement (R-17 F-02). A workflow target has no relationship on the read,
+		// so it is kept from state (Scope, Not handled).
+		m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
+		m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
+		m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
 		// Import begins with only an ID. Read the target and window from the
 		// service so a matching configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
-			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() {
+			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() && prior.InventoryID.IsNull() {
 			m.JobTemplateID = stringOrNull(s.JobTemplateID)
 			m.InventorySourceID = stringOrNull(s.InventorySourceID)
 			m.PlaybookID = stringOrNull(s.PlaybookID)
+			m.InventoryID = stringOrNull(s.InventoryID)
 			m.StartDateTime = stringOrNull(s.StartDateTime)
 			m.EndDateTime = stringOrNull(s.EndDateTime)
 		}
 	}
 	return m
+}
+
+// scheduleStringChanged reports whether a known planned value differs from state; an unknown one
+// is no change.
+func scheduleStringChanged(plan, state types.String) bool {
+	return !plan.IsUnknown() && !plan.Equal(state)
+}
+
+// knownStringPtr returns a pointer to a known value, or nil, which omits it from the PATCH.
+func knownStringPtr(v types.String) *string {
+	if v.IsUnknown() {
+		return nil
+	}
+	s := v.ValueString()
+	return &s
 }
 
 // stringOrNull returns a null string for "" (computed fields the server omits),
