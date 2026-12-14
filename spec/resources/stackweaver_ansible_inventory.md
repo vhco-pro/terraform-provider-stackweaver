@@ -87,6 +87,12 @@ marshalling; confirm exact keys against the handler at implement time.
 - **Envelope:** JSON:API-style wrapper with mixed snake/kebab attribute keys (see Client approach).
   Response envelope is `{"data":{...},"meta":{"pagination":{...}}}` for List. Native client owns marshalling.
 
+**Update rule (#63, #83).** An update sends only the attributes whose planned value differs from prior state, a configured, unchanged one included. After the PATCH, every attribute the plan knew keeps its planned value in state and the response supplies only planned-unknown ones, so the apply matches the plan; the next refresh shows a concurrent change to an unsent attribute as drift (`keepKnownPlanned`, `stackweaver_changed_only.go`). Proven by `TestJobTemplateUpdateSendsOnlyChanged`, `TestInventoryUpdateSendsOnlyChanged`, `TestScheduleUpdateSendsOnlyChanged` and the saved-plan acceptance tests `TestAccStackweaverAnsibleColumnScoped_*`.
+
+**`sync_schedulable` (#82).** Computed bool read from `sync-schedulable`: true exactly when an `inventory_sync`
+schedule may target the inventory; null when the API does not report it. Also on the
+[`stackweaver_ansible_inventory` data source](../data-sources/stackweaver_ansible_inventory.md).
+
 ## Acceptance criteria (these ARE the test)
 
 1. `apply` of `{organization, name, type="static"}` creates the inventory; `id`, `organization`,
