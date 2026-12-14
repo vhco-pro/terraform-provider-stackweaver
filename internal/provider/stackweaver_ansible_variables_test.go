@@ -519,14 +519,17 @@ func testAccVarsAll(v string) map[string]string {
 
 // testAccVarsStored reads the variables Stackweaver holds for tg's object, decoded with plain
 // encoding/json, so a number reads as float64 and a string as string.
-func testAccVarsStored(s *terraform.State, tg testAccVarsTarget) (map[string]any, map[string]any, error) {
+func testAccVarsStored(s *terraform.State, tg testAccVarsTarget) (map[string]any, error) {
 	rs, ok := s.RootModule().Resources[tg.addr]
 	if !ok {
-		return nil, nil, fmt.Errorf("%s not in state", tg.addr)
+		return nil, fmt.Errorf("%s not in state", tg.addr)
 	}
 	out, status, err := testAccAPIRaw(http.MethodGet, tg.path+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
-	if err != nil || status != http.StatusOK {
-		return nil, nil, fmt.Errorf("reading %s: status %d, %v", tg.addr, status, err)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", tg.addr, err)
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("reading %s: status %d", tg.addr, status)
 	}
 	var vars any
 	switch tg.key {
@@ -539,7 +542,7 @@ func testAccVarsStored(s *terraform.State, tg testAccVarsTarget) (map[string]any
 		vars = testAccAttribute(out, "variables")
 	}
 	m, _ := vars.(map[string]any)
-	return m, out, nil
+	return m, nil
 }
 
 // testAccVarsPatch replaces tg's stored variables through the API, as another client would.
@@ -554,8 +557,11 @@ func testAccVarsPatch(id string, tg testAccVarsTarget, vars map[string]any) erro
 	_, status, err := testAccAPIRaw(http.MethodPatch, tg.path+id, map[string]any{
 		"data": map[string]any{"type": tg.jsonType, "attributes": attrs},
 	}, os.Getenv("TFE_TOKEN"))
-	if err != nil || status != http.StatusOK {
-		return fmt.Errorf("changing %s's variables: status %d, %v", tg.addr, status, err)
+	if err != nil {
+		return fmt.Errorf("changing %s's variables: %w", tg.addr, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("changing %s's variables: status %d", tg.addr, status)
 	}
 	return nil
 }
@@ -564,7 +570,7 @@ func testAccVarsPatch(id string, tg testAccVarsTarget, vars map[string]any) erro
 func testAccVarsCheckStored(want map[string]any) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		for _, tg := range testAccVarsTargets {
-			got, _, err := testAccVarsStored(s, tg)
+			got, err := testAccVarsStored(s, tg)
 			if err != nil {
 				return err
 			}
@@ -624,6 +630,13 @@ func TestAccStackweaverAnsibleVariables_types(t *testing.T) {
 				}),
 			},
 			{Config: cfg, PlanOnly: true},
+		},
+	})
+	// Fresh objects without the argument: an existing object whose argument is left out keeps what
+	// Stackweaver stores, so the default needs objects created without it.
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
 			{Config: omitted, ConfigStateChecks: omittedChecks},
 			{Config: omitted, PlanOnly: true},
 		},
@@ -635,6 +648,26 @@ func TestAccStackweaverAnsibleVariables_types(t *testing.T) {
 var testAccVarsOther = map[string]any{"s": "3", "n": float64(3), "b": true, "z": nil, "obj": map[string]any{"k": []any{float64(1), "x"}}}
 
 const testAccVarsOtherHCL = `{ s = "3", n = 3, b = true, z = null, obj = { k = [1, "x"] } }`
+
+// testAccVarsImportedTyped is an import plan check: the imported object's value, the change's before
+// state, holds testAccVarsOther with each JSON type, so a number read as the string "3" fails.
+type testAccVarsImportedTyped struct{ tg testAccVarsTarget }
+
+func (c testAccVarsImportedTyped) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.tg.addr || rc.Change.Importing == nil {
+			continue
+		}
+		before, _ := rc.Change.Before.(map[string]any)
+		got, _ := before[c.tg.argument].(map[string]any)
+		want := map[string]any{"s": "3", "n": json.Number("3"), "b": true, "z": nil, "obj": map[string]any{"k": []any{json.Number("1"), "x"}}}
+		if !reflect.DeepEqual(got, want) && !reflect.DeepEqual(got, testAccVarsOther) {
+			resp.Error = fmt.Errorf("%s imported %s = %#v, want %#v", c.tg.addr, c.tg.argument, got, testAccVarsOther)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s is not imported in the plan", c.tg.addr)
+}
 
 // TestAccStackweaverAnsibleVariables_otherWriter proves AC-02: values of any JSON type another client
 // stored read into state with their type after a refresh and after an import, and a configuration
@@ -656,6 +689,9 @@ func TestAccStackweaverAnsibleVariables_otherWriter(t *testing.T) {
 				for _, tg := range testAccVarsTargets {
 					ids[tg.key] = s.RootModule().Resources[tg.addr].Primary.ID
 				}
+				for _, a := range []string{"stackweaver_project.p", "stackweaver_ansible_playbook.pb"} {
+					ids[a] = s.RootModule().Resources[a].Primary.ID
+				}
 				return nil
 			},
 		},
@@ -676,16 +712,43 @@ func TestAccStackweaverAnsibleVariables_otherWriter(t *testing.T) {
 			}),
 		},
 	}
+	// Each import step plans an import of one object from the state the earlier steps left, without
+	// applying it, and finds the imported value typed. The inventory read does not return project_id, so
+	// its import plans that update; its step configures only the project and the inventory, because the
+	// update leaves the inventory id unknown, which the other objects' references would refuse.
+	inventoryOnly := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[2]q
+  description  = "d"
+  variables    = %[3]s
+}
+`, org, name, testAccVarsOtherHCL)
 	for _, tg := range testAccVarsTargets {
-		steps = append(steps, resource.TestStep{
+		step := resource.TestStep{
 			Config:          stated,
 			ResourceName:    tg.addr,
 			ImportState:     true,
 			ImportStateKind: resource.ImportBlockWithID,
-			ImportPlanChecks: resource.ImportPlanChecks{
-				PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(tg.addr, plancheck.ResourceActionNoop)},
-			},
-		})
+			ImportPlanChecks: resource.ImportPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(tg.addr, plancheck.ResourceActionNoop), testAccVarsImportedTyped{tg},
+			}},
+		}
+		if tg.key == "inventory" {
+			step.Config, step.ExpectNonEmptyPlan = inventoryOnly, true
+			step.ImportPlanChecks.PreApply = []plancheck.PlanCheck{testAccVarsImportedTyped{tg}}
+		}
+		steps = append(steps, step)
 	}
 	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccStackweaverProviders(), Steps: steps})
 }
@@ -813,8 +876,11 @@ resource "stackweaver_ansible_host" "h" {
 				Check: func(s *terraform.State) error {
 					hostID = s.RootModule().Resources[addr].Primary.ID
 					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+hostID, nil, os.Getenv("TFE_TOKEN"))
-					if err != nil || status != http.StatusOK {
-						return fmt.Errorf("reading the host: status %d, %v", status, err)
+					if err != nil {
+						return fmt.Errorf("reading the host: %w", err)
+					}
+					if status != http.StatusOK {
+						return fmt.Errorf("reading the host: status %d", status)
 					}
 					updatedAt, _ = testAccAttribute(out, "updated-at").(string)
 					return nil
@@ -842,8 +908,11 @@ resource "stackweaver_ansible_host" "h" {
 				Config: config(`{ s = "a" }`, `"one"`),
 				Check: func(s *terraform.State) error {
 					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+hostID, nil, os.Getenv("TFE_TOKEN"))
-					if err != nil || status != http.StatusOK {
-						return fmt.Errorf("reading the host: status %d, %v", status, err)
+					if err != nil {
+						return fmt.Errorf("reading the host: %w", err)
+					}
+					if status != http.StatusOK {
+						return fmt.Errorf("reading the host: status %d", status)
 					}
 					if vars := testAccAttribute(out, "variables"); !reflect.DeepEqual(vars, map[string]any{"s": "a"}) {
 						return fmt.Errorf("host variables = %#v after the refused apply, want the stored {s = a}", vars)
@@ -921,7 +990,7 @@ func TestAccStackweaverAnsibleVariables_concurrentEdit(t *testing.T) {
 	}
 	testAccStackweaverPreCheck(t)
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
-	org, name := testAccOrganization(), testAccName("vars-concurrent")
+	org, name := testAccOrganization(), testAccName("vars-cc")
 	var targets []testAccVarsTarget
 	vars := map[string]string{}
 	for _, tg := range testAccVarsTargets {
@@ -948,7 +1017,7 @@ func TestAccStackweaverAnsibleVariables_concurrentEdit(t *testing.T) {
 				ExpectNonEmptyPlan: true,
 				Check: func(s *terraform.State) error {
 					for _, tg := range targets {
-						got, _, err := testAccVarsStored(s, tg)
+						got, err := testAccVarsStored(s, tg)
 						if err != nil {
 							return err
 						}
@@ -1113,7 +1182,7 @@ resource "stackweaver_ansible_host" "h" {
 				plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
 			}},
 			Check: func(s *terraform.State) error {
-				got, _, err := testAccVarsStored(s, testAccVarsTargets[1])
+				got, err := testAccVarsStored(s, testAccVarsTargets[1])
 				if err != nil {
 					return err
 				}
@@ -1142,7 +1211,7 @@ func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version s
 				if cfg := s.RootModule().Resources[addr].Primary.Attributes["config"]; !strings.Contains(cfg, "9007199254740993") {
 					return fmt.Errorf("old state config = %q, want the original digits", cfg)
 				}
-				got, _, err := testAccVarsStored(s, testAccVarsTargets[4])
+				got, err := testAccVarsStored(s, testAccVarsTargets[4])
 				if err != nil {
 					return err
 				}
@@ -1168,7 +1237,7 @@ func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version s
 // which 0.4.0 accepted and the current API refuses to create, stops the upgrade with an error naming the
 // schedule and the key.
 func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
-	name := testAccName("vars-up-refused")
+	name := testAccName("vars-up-ref")
 	const addr = "stackweaver_ansible_schedule.s"
 	config := testAccVarsConfig(org, name, vcs[0], vcs[1], "",
 		map[string]string{"schedule_config": `jsonencode({ extra_vars = { a = "x" } })`}, "")
