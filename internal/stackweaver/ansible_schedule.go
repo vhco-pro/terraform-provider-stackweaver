@@ -98,6 +98,10 @@ type AnsibleScheduleCreateOptions struct {
 	StartDateTime  string
 	EndDateTime    string
 	Config         map[string]interface{}
+	// Status is "enabled" or "disabled", stored in the create's own insert; "" leaves it out, so the
+	// API applies its default (enabled). An API whose list meta does not name status in
+	// schedule-create-attributes ignores it (CreateAttributes).
+	Status string
 }
 
 // AnsibleScheduleUpdateOptions are the in-place-updatable fields (a nil pointer /
@@ -134,6 +138,7 @@ type scheduleCreateAttributes struct {
 	StartDateTime     string                 `json:"start-date-time,omitempty"`
 	EndDateTime       string                 `json:"end-date-time,omitempty"`
 	Config            map[string]interface{} `json:"config,omitempty"`
+	Status            string                 `json:"status,omitempty"`
 }
 
 // scheduleUpdateAttributes are the attributes of the update document
@@ -275,6 +280,7 @@ func (s *AnsibleSchedulesService) Create(ctx context.Context, options AnsibleSch
 				StartDateTime:     options.StartDateTime,
 				EndDateTime:       options.EndDateTime,
 				Config:            options.Config,
+				Status:            options.Status,
 			},
 		},
 	})
@@ -355,4 +361,38 @@ func (s *AnsibleSchedulesService) TargetExists(ctx context.Context, path string)
 		return false, err
 	}
 	return true, nil
+}
+
+// SetEnabled enables or disables the schedule through its actions/enable or actions/disable route and
+// returns the schedule as the action answers it.
+func (s *AnsibleSchedulesService) SetEnabled(ctx context.Context, id string, enabled bool) (*AnsibleSchedule, error) {
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	path := fmt.Sprintf("/ansible/schedules/%s/actions/%s", url.PathEscape(id), action)
+	body, err := s.client.do(ctx, http.MethodPost, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.decode(body)
+}
+
+// CreateAttributes returns the optional create attributes the API accepts, from the schedule list's
+// meta schedule-create-attributes. An API that predates the member answers none.
+func (s *AnsibleSchedulesService) CreateAttributes(ctx context.Context, organization string) ([]string, error) {
+	path := fmt.Sprintf("/organizations/%s/ansible/schedules?page%%5Bsize%%5D=1", url.PathEscape(organization))
+	body, err := s.client.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Meta struct {
+			ScheduleCreateAttributes []string `json:"schedule-create-attributes"`
+		} `json:"meta"`
+	}
+	if err := s.client.plain.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Meta.ScheduleCreateAttributes, nil
 }

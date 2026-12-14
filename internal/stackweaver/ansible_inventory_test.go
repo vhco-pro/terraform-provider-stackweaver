@@ -71,3 +71,18 @@ func TestInventoryUpdateSetsClearsAndOmitsIdentityBinding(t *testing.T) {
 		t.Error("an update without a binding change sent identity-binding-id")
 	}
 }
+
+// TestInventoryReadsSyncSchedulable pins #82 at the client: sync-schedulable is read, false when absent.
+func TestInventoryReadsSyncSchedulable(t *testing.T) {
+	for doc, want := range map[string]bool{
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","sync-schedulable":true}}}`:  true,
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","sync-schedulable":false}}}`: false,
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i"}}}`:                          false,
+	} {
+		c, _ := newCaptureClient(t, doc)
+		got, err := NewAnsibleInventoriesService(c).Read(context.Background(), "inv1")
+		if err != nil || got.SyncSchedulable != want {
+			t.Errorf("%s: sync schedulable = %v, %v; want %v", doc, got.SyncSchedulable, err, want)
+		}
+	}
+}

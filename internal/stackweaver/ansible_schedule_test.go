@@ -5,7 +5,9 @@ package stackweaver
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 )
@@ -225,4 +227,65 @@ func TestAnsibleScheduleInventorySync(t *testing.T) {
 	}
 	assertRequest(t, &(*got)[1], http.MethodPatch, "/api/v2/ansible/schedules/"+testScheduleID,
 		`{"data":{"type":"schedules","attributes":{"cron-expression":"30 * * * *","config":{}}}}`)
+}
+
+// TestScheduleCreateSendsStatus pins #60 at the client: a status set on create is sent, and an empty one
+// is left out so an older API keeps its default.
+func TestScheduleCreateSendsStatus(t *testing.T) {
+	const doc = `{"data":{"id":"s1","type":"schedules","attributes":{"name":"n","schedule-type":"job_template","status":"disabled"}}}`
+	c, cs := newCaptureClient(t, doc)
+	svc := NewAnsibleSchedulesService(c)
+	got, err := svc.Create(context.Background(), AnsibleScheduleCreateOptions{Organization: "org", Name: "n", Type: "job_template", JobTemplateID: "jt", Status: "disabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.last(t)["status"] != "disabled" || got.Status != "disabled" {
+		t.Errorf("create sent status %v and read %q, want disabled both", cs.last(t)["status"], got.Status)
+	}
+	if _, err := svc.Create(context.Background(), AnsibleScheduleCreateOptions{Organization: "org", Name: "n", Type: "job_template", JobTemplateID: "jt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cs.last(t)["status"]; ok {
+		t.Errorf("an empty status was sent: %v", cs.last(t))
+	}
+}
+
+// TestScheduleSetEnabledAndCreateAttributes pins #60's enable and disable actions and the list meta
+// schedule-create-attributes, which an older API omits.
+func TestScheduleSetEnabledAndCreateAttributes(t *testing.T) {
+	var paths []string
+	meta := `"schedule-create-attributes":["status"]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[],"meta":{"pagination":{"total-count":0},`+meta+`}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"id":"s1","type":"schedules","attributes":{"status":"disabled"}}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewAnsibleSchedulesService(c)
+	if s, err := svc.SetEnabled(context.Background(), "s1", false); err != nil || s.Status != "disabled" {
+		t.Fatalf("disable: %v, %v", s, err)
+	}
+	if _, err := svc.SetEnabled(context.Background(), "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	attrs, err := svc.CreateAttributes(context.Background(), "org")
+	if err != nil || !reflect.DeepEqual(attrs, []string{"status"}) {
+		t.Fatalf("create attributes = %v, %v; want [status]", attrs, err)
+	}
+	meta = `"schedule-types":["job_template"]`
+	if attrs, err = svc.CreateAttributes(context.Background(), "org"); err != nil || len(attrs) != 0 {
+		t.Fatalf("an older API: create attributes = %v, %v; want none", attrs, err)
+	}
+	want := []string{"POST /api/v2/ansible/schedules/s1/actions/disable", "POST /api/v2/ansible/schedules/s1/actions/enable", "GET /api/v2/organizations/org/ansible/schedules", "GET /api/v2/organizations/org/ansible/schedules"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("requests = %v, want %v", paths, want)
+	}
 }
