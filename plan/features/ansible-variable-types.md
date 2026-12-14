@@ -399,6 +399,30 @@ None.
 | 2026-12-14 | R-1 | spec | `b1eff7f` | gpt-6.2-sol | procedural | 10 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-2 | spec | `30bbb62` | gpt-6.2-sol | procedural | 7 blocking, 2 should-fix; applied in the next commit, F-01 as a stated limit that replaces the R-1 replacement guard |
 | 2026-12-14 | R-3 | spec | `3e08c5f` | gpt-6.2-sol | procedural | 5 blocking, 2 should-fix; all applied in the next commit |
+| 2026-12-14 | R-4 | spec | `b01f9ce` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
+
+### R-4
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: AC-03 forbids any configured key from appearing in the diagnostic, but D4 requires `retries` in the fixed remedy. The document itself uses `retries` as a variable key. A configuration with `retries = 9007199254740993` therefore violates AC-03 even when the provider emits only the required text. Terraform can also include the original configuration line in a rendered diagnostic, including a literal key and number. [Terraform diagnostic rendering](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/command/views/json/diagnostic.go#L195-L233)
+PROPOSAL: Require the provider diagnostic to use a fixed argument path and fixed text with no data interpolated from the argument. Keep the end-to-end redaction check for the evaluated sensitive key and number, and distinguish that check from Terraform's display of literal source text.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-03
+EVIDENCE: The late case records that `PreApply` ran and accepts any later error containing the expected refusal. In `terraform-plugin-testing@v1.16.0/helper/resource/testing_new_config.go:134-149,198-213,265-294`, the harness can return that diagnostic from the post-apply plan too. If the apply leaves the host unchanged and the follow-up plan rejects the now-known `terraform_data` output, both the callback and the unchanged-host check can pass without an apply-time refusal.
+PROPOSAL: Require the late error to come from the harness's `Error running apply` path and check that the number is unknown in the saved pre-apply plan.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-05
+EVIDENCE: `plancheck.ExpectResourceAction` checks only the resource address and action in `terraform-plugin-testing@v1.16.0/plancheck/expect_resource_action.go:19-46`. The API GET proves `n` survived the write, but an update caused by another attribute or by a type conversion can satisfy the plan check even if refresh dropped `n` or read it as `"7"`.
+PROPOSAL: Check each resource's refreshed `before` value for numeric `n = 7` and its planned `after` value for the configured object without `n`.
 
 ### R-3
 
