@@ -19,6 +19,7 @@ import (
 type nameLength struct {
 	max     int
 	message string
+	title   string // the diagnostic's summary; "" means "Invalid name"
 }
 
 // scheduleNameLength is the schedule create binding's min=1,max=255 (CreateScheduleRequest).
@@ -32,7 +33,7 @@ var groupNameLength = nameLength{max: 255, message: "name must not be empty and 
 // timezoneNotEmpty refuses an explicit timezone = "": Stackweaver's create requires a timezone, while
 // its update stores "" (time.LoadLocation reads it as UTC), so a later replacement with "" would fail
 // after the old schedule was removed. Leaving timezone out keeps the UTC default (R-24 F-03).
-var timezoneNotEmpty = nameLength{message: "timezone must not be empty: leave timezone out for UTC, or set an IANA timezone such as Europe/Brussels. Stackweaver refuses an empty timezone when it creates a schedule."}
+var timezoneNotEmpty = nameLength{title: "Invalid timezone", message: "timezone must not be empty: leave timezone out for UTC, or set an IANA timezone such as Europe/Brussels. Stackweaver refuses an empty timezone when it creates a schedule."}
 
 // errorFor returns the refusal for a known name outside the limits, or "" for a valid, null or
 // unknown one, which is judged once known.
@@ -58,7 +59,11 @@ func (n nameLength) MarkdownDescription(ctx context.Context) string { return n.D
 
 func (n nameLength) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if msg := n.errorFor(req.ConfigValue); msg != "" {
-		resp.Diagnostics.AddAttributeError(req.Path, "Invalid name", msg)
+		title := n.title
+		if title == "" {
+			title = "Invalid name"
+		}
+		resp.Diagnostics.AddAttributeError(req.Path, title, msg)
 	}
 }
 

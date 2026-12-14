@@ -588,6 +588,12 @@ func TestScheduleTimezoneNotEmpty(t *testing.T) {
 	if !refused {
 		t.Error(`timezone "" accepted at plan`)
 	}
+	// The plan-time diagnostic is titled for the timezone, as the apply-time one is (R-33 F-03).
+	tzResp := &validator.StringResponse{}
+	timezoneNotEmpty.ValidateString(context.Background(), validator.StringRequest{Path: path.Root("timezone"), ConfigValue: types.StringValue("")}, tzResp)
+	if tzResp.Diagnostics.ErrorsCount() != 1 || tzResp.Diagnostics.Errors()[0].Summary() != "Invalid timezone" {
+		t.Errorf("timezone diagnostic = %v, want one titled Invalid timezone", tzResp.Diagnostics)
+	}
 	s := types.StringValue
 	r := NewAnsibleScheduleResource()
 	api := configuredRefusalResource(t, r)
