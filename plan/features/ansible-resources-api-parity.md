@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Accepted by the owner at 214fc4c on 2026-12-14 under option B (R-32 findings deferred: #73, #74, #55); provider main with G2 merged; AC-01 to AC-10 evidenced on slot 4; R-33 found AC-03 not met, fixed at beddb7e and re-evidenced at c504882; a re-check of the implementation review remains."
+status: complete
+status_description: "Complete on feat/ansible-runner-settings: all 10 criteria met in implementation review R-34; accepted under the owner's option B exception; deferred follow-ups D-01 to D-15; awaiting merge."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
