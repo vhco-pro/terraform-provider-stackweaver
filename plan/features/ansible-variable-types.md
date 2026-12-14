@@ -1,7 +1,8 @@
 ---
-status: planned
-status_description: "Accepted by the owner at 3830f22 on 2026-12-14 under the option B exception after spec review R-12; ready for tasks and implementation."
+status: in-progress
+status_description: "Implementing on feat/ansible-variable-types; accepted at 3830f22 under the owner's option B exception."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/55
+branch: feat/ansible-variable-types
 goal: "An Ansible variable set through the provider on an inventory, host or group (`variables`), or on a job template or schedule (`extra_vars`), reaches Stackweaver and comes back into state with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
 covers:
   - internal/stackweaver/ansible_inventory.go
