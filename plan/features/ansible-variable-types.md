@@ -395,6 +395,58 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-14 | R-1 | spec | `b1eff7f` | gpt-6.2-sol | procedural | 10 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-2 | spec | `30bbb62` | gpt-6.2-sol | procedural | 7 blocking, 2 should-fix; applied in the next commit, F-01 as a stated limit that replaces the R-1 replacement guard |
+| 2026-12-14 | R-3 | spec | `3e08c5f` | gpt-6.2-sol | procedural | 5 blocking, 2 should-fix; all applied in the next commit |
+
+### R-3
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revised D4 anchors the diagnostic at the argument root but copies every object and map key into its text. A key can come from a sensitive Terraform expression. HCL v2.23.0 stores the evaluated key and marks the containing object in `hclsyntax/expression.go:1232-1264`. Terraform strips those marks before calling the provider, so printing the key can expose a secret in plan diagnostics. The revised tests cover a secret number and a sibling value, leaving this path unchecked. [Terraform validation call](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_abstract_instance.go#L3656-L3694)
+PROPOSAL: Describe how the diagnostic locates the member without printing arbitrary user-supplied keys. Add a test with a key derived from a sensitive expression and check the complete diagnostic for its absence.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: D4 requires rejection of `9007199254740993` and requires that same number in the fixed diagnostic example. AC-03 says no diagnostic contains the configured value. The revision changes the test input to `9007199254740995`, so the test can pass while a required rejection still violates the criterion.
+PROPOSAL: Use a fixed string example whose numeric form passes D4, and restore `9007199254740993` as a rejection case that checks the full diagnostic.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-02
+EVIDENCE: The revised refresh proof changes the remote variables from a config step's `Check` and expects the next step to test the refresh. In `terraform-plugin-testing@v1.16.0/helper/resource/testing_new_config.go:215-239,265-409`, the first step runs another plan with refresh after `Check`. With a configured baseline that differs from the external edit, a correct Read proposes an update and fails the first step before the intended proof runs.
+PROPOSAL: Make the external edit after the fixture step's final plan checks, using `PostApplyFunc` or the next step's `PreConfig`. Check the refresh against the new configuration before applying it.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-02
+EVIDENCE: The revised import proof targets a fresh address in an `ImportBlockWithID` step. In `terraform-plugin-testing@v1.16.0/helper/resource/testing_new_import_state.go:66-95,166-179`, the harness obtains the ID from the named resource by default, copies prior state, and runs `terraform state rm` on that address before planning. A fresh address does not exist in the copied state, so even supplying an explicit ID leaves the removal failing before the no-op check.
+PROPOSAL: Run one import step for each existing fixture address. Let the harness remove it from its temporary state copy and verify that the import plan has no update.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-05
+EVIDENCE: The revised concurrent-edit step expects `PostApplyPostRefresh` to find planned updates that remove the variables added by another writer. After that check, `terraform-plugin-testing@v1.16.0/helper/resource/testing_new_config.go:383-409` fails the step on a nonempty plan unless `ExpectNonEmptyPlan` is set. The existing hostname test checks `ResourceDrift` for an unconfigured attribute and does not establish that the revised step can pass.
+PROPOSAL: Mark the step `ExpectNonEmptyPlan` and assert that the refresh plan proposes the expected update on each of the three resource addresses.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D4 and D6, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revised `ErrorCheck` accepts both sensitive cases using the same diagnostic text and a count of callbacks. It can accept two plan failures without showing that the late case reached apply. The request recorder also covers only hosts and job templates, so a missing apply-time check on inventories, groups or schedules can pass the proof. `terraform-plugin-testing@v1.16.0/helper/resource/testing_new_config.go:128-132,198-213` distinguishes plan and apply errors.
+PROPOSAL: Require the late case to pass planning and fail during apply. Exercise the before-write check through Create and Update on all five resources.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope, Design D7, Acceptance Criteria AC-06, Tasks
+EVIDENCE: D7 says the Tasks section assigns all five per-resource specs, but Tasks has no entries. `AGENTS.md:33-38` and the per-resource-spec lens require the feature's own tasks to cover those files.
+PROPOSAL: List the five spec files in Tasks and tie their updates to AC-06.
 
 ### R-2
 
