@@ -20,10 +20,10 @@ import (
 // modifyPlanAPI answers GET of the schedule with the given config and GET of known targets; any other
 // path is 404. It records each request.
 type modifyPlanAPI struct {
-	mu       sync.Mutex
-	config   string
-	targets  map[string]bool
-	bodies   map[string]string // a target path answered with this document
+	mu      sync.Mutex
+	config  string
+	targets map[string]bool
+	bodies  map[string]string // a target path answered with this document
 	// projectOrg is the organization name /projects/prj-1 answers (default acme, the provider's), and
 	// inventoryOrg the organization UUID /ansible/inventories/inv-1 answers (default acme's).
 	projectOrg, inventoryOrg string
