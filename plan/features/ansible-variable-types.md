@@ -448,6 +448,30 @@ None.
 | 2026-12-14 | R-8 | spec | `dc7c695` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (test-plan and upgrade-note points, applied in place under the orchestrator's standing instruction after R-5); all applied in the next commit |
 | 2026-12-14 | R-9 | spec | `ca29586` | gpt-6.2-sol | procedural | 1 blocking, 3 should-fix (upgrade-note and test-plan points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
 | 2026-12-14 | R-10 | spec | `1cfe9d0` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+| 2026-12-14 | R-11 | spec | `231bce5` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+
+### R-11
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, Design D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: AC-04 says all state written by the listed releases upgrades without error. D5 preserves the version 0 upgrader's refusal for unrecognized config keys (`internal/provider/resource_stackweaver_ansible_schedule.go:835-847`). Provider v0.4.0 sent arbitrary config objects and kept the configured JSON in state (`internal/provider/resource_stackweaver_ansible_schedule.go:216-246,383-386` at that tag). Stackweaver `be102f244` stored those objects (`core/services/ansible/scheduler.go:625-655`). A schedule created with an extra config key could therefore have valid legacy state that the proposed upgrader must refuse. The successful fixtures in AC-04 only use supported keys.
+PROPOSAL: Qualify the upgrade guarantee to cover legacy configs the existing upgrader accepts. Add a fixture for a valid legacy JSON object with an unrecognized key and verify that the upgrade reports the key while preserving the original state.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-04 and AC-06, Test Plan AC-04 and AC-06
+EVIDENCE: This revision adds the VCS host's file types to AC-04, but the live upgrade proof creates its host in a static inventory. Stackweaver `235b96131`, `core/services/ansible/inventory.go:463-489`, permits an equal resend on a VCS host and refuses a change of type. The static fixture and the documentation check can both pass if the upgraded provider fails to converge when a VCS host's configuration matches the file.
+PROPOSAL: Add one upgrade case for an imported VCS host whose file contains both a numeric value and a quoted numeric value. Require an empty refreshed plan with matching HCL types and verify that both types are preserved in state.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5 and D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: `README.md:115-116` and `website/docs/r/ansible_schedule.html.markdown:222-224` each say that a rounded number is an exception that plans an in-place update. The revised AC-06 procedure can pass if those sentences remain, the advice to configure the original digits is deleted, and each section links to the new example. The local text would still contradict D5's empty refreshed plan when the configuration uses the stored number.
+PROPOSAL: Require the documentation check to remove the rounded-number exception from both upgrade sections and verify that each section agrees with the linked migration example.
 
 ### R-10
 
