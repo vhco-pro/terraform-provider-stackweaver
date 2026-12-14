@@ -424,6 +424,30 @@ None.
 | 2026-12-14 | R-4 | spec | `b01f9ce` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-5 | spec | `354a98b` | gpt-6.2-sol | procedural | 3 blocking; convergence trigger fired (3 after 1); owner chose keep going (relayed by the orchestrator), all applied in the next commit |
 | 2026-12-14 | R-6 | spec | `9a96491` | gpt-6.2-sol | procedural | 2 blocking, 2 should-fix; all applied in the next commit |
+| 2026-12-14 | R-7 | spec | `447dcdc` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
+
+### R-7
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Scope, Design D1 and D4, Acceptance Criteria AC-03 and AC-08, Test Plan AC-03 and AC-08
+EVIDENCE: A first schedule create may take its `type` from a value known only during apply, as `internal/provider/resource_stackweaver_ansible_schedule.go:630-641,915` explicitly allows. If `extra_vars` already contains `9007199254740993`, revised AC-03 requires the precision error at plan. If `type` later resolves to `playbook_sync`, AC-08 requires the schedule-type refusal to come first. The provider cannot choose that refusal before it knows the type. The revised tests only overlap these checks with a known schedule type.
+PROPOSAL: Defer validation of schedule launch values when `type` is unknown, then check type, shape and precision in that order once it resolves. Prove that a first create with the same known inexact number gets the type refusal when the late type is `playbook_sync` and the precision refusal when it is `job_template`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revised AC-03 row adds a partially unknown object to `TestAnsibleVariablesExactNumbers`. Its live plan cases still use either fully known arguments or an offending number that is itself unknown. A resource's `ValidateConfig` can skip the shared validator when any member is unknown while the validator's unit test passes.
+PROPOSAL: Add a Terraform plan case with a known inexact number beside an unrelated member that is unknown until apply. Require the fixed root diagnostic during plan.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Scope, Design D5 and D7, Acceptance Criteria AC-04 and AC-06, Test Plan AC-04 and AC-06
+EVIDENCE: The revised summary says the only required configuration edit is quoting an inexact numeric literal. This upgrade also covers schedules written by versions 0.4.0 through 0.6.0, whose HCL uses `config = jsonencode(...)`. Version 0.6.0 sends that JSON value as a number, while the new schema requires the separate `extra_vars` argument. Quoting the old digits changes the stored type in this case. See `v0.6.0:internal/provider/resource_stackweaver_ansible_schedule.go:147-151,216-235` and `v0.6.0:internal/provider/stackweaver_json.go:21-32`.
+PROPOSAL: Limit the quote-to-preserve-a-string advice and its fixture to releases and arguments that used a string map. Explain in the summary and upgrade note that legacy schedule configurations must move from `config` to the launch attributes, and distinguish preserving the number Stackweaver stored from explicitly replacing it with a string.
 
 ### R-6
 
