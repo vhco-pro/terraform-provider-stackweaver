@@ -444,6 +444,30 @@ None.
 | 2026-12-14 | R-7 | spec | `447dcdc` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-8 | spec | `dc7c695` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (test-plan and upgrade-note points, applied in place under the orchestrator's standing instruction after R-5); all applied in the next commit |
 | 2026-12-14 | R-9 | spec | `ca29586` | gpt-6.2-sol | procedural | 1 blocking, 3 should-fix (upgrade-note and test-plan points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+| 2026-12-14 | R-10 | spec | `1cfe9d0` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+
+### R-10
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-04 and AC-06, Test Plan AC-04 and AC-06
+EVIDENCE: This revision uses a static inventory for the successful AC-04 test and explains the VCS refusal in D5. AC-04 still promises that `retries = 3` replaces `"3"` on every resource. On a VCS host, Stackweaver `235b96131`, `core/services/ansible/inventory.go:463-489`, refuses that update, and the static fixture can pass while the criterion remains unmet for VCS hosts. The new fixture description also implies that VCS group variables cannot be edited, although `inventory.go:582-607` permits a variables-only update.
+PROPOSAL: Limit the successful type-change criterion to editable variables, and carry the VCS host exception into the summary's first-plan example and the documentation check. Keep the static fixture and describe it as allowing both host and group creation.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: The revised schedule test checks `9007199254740993` in the old state and `9007199254740992` after refresh. An upgrader that prematurely rounds the old state through `float64` passes both checks and the separate unit case using `3`. D5 requires the upgrader to preserve the original number until refresh. The existing `TestScheduleUpgradeThenRefreshReadsStoredNumber` checks those two stages separately in `internal/provider/resource_stackweaver_ansible_schedule_read_test.go:186-205`.
+PROPOSAL: Adapt the existing test to assert the exact numeric value immediately after the schema upgrade, then assert the rounded numeric value after refresh.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5 and D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: The revised documentation check requires the new README note to explain how to preserve the stored number, but checks the existing schedule upgrade sections only for removal of the corrective-update advice. Deleting that advice from `website/docs/r/ansible_schedule.html.markdown:223-226` without replacing it would pass the check, even though D7 requires that page to describe D5's migration behavior.
+PROPOSAL: Require the schedule upgrade sections to explain that configuring the stored number preserves its type and produces no update on a refreshed plan. A direct reference to the full migration example also satisfies that check.
 
 ### R-9
 
