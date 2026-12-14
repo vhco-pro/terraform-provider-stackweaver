@@ -89,6 +89,16 @@ credentials "%s" {
 	token = "%s"
 }`, serverURL.Host, testToken)
 
+	// The cases run in map order and t.Setenv keeps a value for the rest of the test, so a case that
+	// expects no token names an empty CLI config instead of inheriting the one with credentials.
+	emptyCLIConfig, err := os.CreateTemp("", "cliconfig-empty")
+	if err != nil {
+		t.Fatalf("Failed to create empty temp CLI config: %s", err)
+	}
+	t.Cleanup(func() {
+		os.Remove(emptyCLIConfig.Name())
+	})
+
 	cases := map[string]struct {
 		env               map[string]string
 		hostname          string
@@ -122,8 +132,9 @@ credentials "%s" {
 		},
 		"token missing": {
 			env: map[string]string{
-				"TFE_HOSTNAME": "",
-				"TFE_TOKEN":    "",
+				"TFE_HOSTNAME":       "",
+				"TFE_TOKEN":          "",
+				"TF_CLI_CONFIG_FILE": emptyCLIConfig.Name(),
 			},
 			hostname:          serverURL.Host,
 			expectMissingAuth: true,
