@@ -579,21 +579,20 @@ resource "stackweaver_ansible_schedule" "upper" {
 				Check:            resource.TestCheckResourceAttrPtr(addr, "id", &scheduleID),
 			},
 			{
+				// Every replacement reads its known new inventory, so a replacement onto a static
+				// inventory fails at plan and keeps the schedule (R-18 F-02, #73).
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "static"),
-				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
 			},
 			{
-				// Eligibility (VCS, connection, applied sync) is checked only by Stackweaver's create, so
-				// the replacement onto the static inventory passed the plan: in Terraform's default order
-				// the original schedule was destroyed before the create was refused (R-18 F-02).
 				PreConfig: func() {
 					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN"))
-					if err != nil || status != http.StatusNotFound {
-						t.Fatalf("the original schedule after the refused replacement answers %d, %v; want 404", status, err)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the original schedule after the refused replacement answers %d, %v; want 200", status, err)
 					}
 				},
 				Config:      testAccScheduleInventorySyncConfig(org, vcs[0], vcs[1], "noconn"),
-				ExpectError: regexp.MustCompile(`only\s+a\s+VCS\s+inventory\s+with\s+a\s+repository\s+and\s+path`),
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
 			},
 		},
 	})
@@ -785,9 +784,9 @@ resource "stackweaver_ansible_schedule" "s" {
 
 // TestAccStackweaverAnsibleSchedule_replacementRefusal proves what R-14 F-02 states. A replacement
 // whose inputs are known and invalid fails at plan, so the schedule stays; that includes inputs from
-// a resource applied in an earlier run, which is the documented procedure. A replacement whose inputs
-// resolve only at apply cannot be protected: with create_before_destroy the refused create leaves the
-// original in Stackweaver, but Terraform keeps it as a deposed object and the next apply destroys it.
+// a resource applied in an earlier run, which is the documented procedure. A type that resolves only
+// at apply is refused at plan as well, with or without create_before_destroy, so the schedule is never
+// deposed or destroyed for it (#70).
 func TestAccStackweaverAnsibleSchedule_replacementRefusal(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -844,13 +843,6 @@ resource "stackweaver_ansible_schedule" "s" {
 	readable := func() (int, error) {
 		_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+originalID, nil, os.Getenv("TFE_TOKEN"))
 		return status, err
-	}
-	mustBeGone := func(when string) func() {
-		return func() {
-			if status, err := readable(); err != nil || status != http.StatusNotFound {
-				t.Fatalf("%s: the original schedule answers %d, %v; want 404 (destroyed before the refused create)", when, status, err)
-			}
-		}
 	}
 	mustExist := func(when string) func() {
 		return func() {
@@ -930,72 +922,22 @@ resource "stackweaver_ansible_schedule" "s" {
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},
 			{
-				// Late: terraform_data.late is created in this apply. With create_before_destroy the
-				// refused create leaves the original in Stackweaver.
+				// Late: terraform_data.late is created in this apply, so the type is unknown at plan
+				// and the replacement is refused there, with or without create_before_destroy; the
+				// schedule is never deposed or destroyed (#70).
 				PreConfig:   mustExist("after the known-input refusal"),
 				Config:      invalid("terraform_data.late.output", "lifecycle {\n    create_before_destroy = true\n  }"),
-				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+				ExpectError: regexp.MustCompile(`type\s+must\s+be\s+known\s+at\s+plan`),
 			},
 			{
-				// ... but Terraform holds it as deposed: the next apply creates a schedule and
-				// destroys the original, which is the boundary the docs state.
-				PreConfig: mustExist("after the refused create_before_destroy replacement"),
-				Config:    original,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionCreate),
-						testAccExpectDeposedDelete{addr},
-					},
-				},
-				Check: func(s *terraform.State) error {
-					status, err := readable()
-					if err != nil {
-						return fmt.Errorf("reading the deposed original: %w", err)
-					}
-					if status != http.StatusNotFound {
-						return fmt.Errorf("the deposed original answers %d, want 404 after the next apply", status)
-					}
-					if s.RootModule().Resources[addr].Primary.ID == originalID {
-						return fmt.Errorf("the schedule kept id %s, want a new one", originalID)
-					}
-					originalID = s.RootModule().Resources[addr].Primary.ID
-					return nil
-				},
-			},
-			{
-				// Late launch values in Terraform's default order: the new schedule is refused at
-				// apply before any write, but the old one was destroyed first (R-15 F-03).
+				PreConfig:   mustExist("after the late type with create_before_destroy"),
 				Config:      invalid("terraform_data.late.output", ""),
-				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
+				ExpectError: regexp.MustCompile(`type\s+must\s+be\s+known\s+at\s+plan`),
 			},
 			{
-				PreConfig: mustBeGone("after a default-order late launch value refusal"),
+				PreConfig: mustExist("after the late type in the default order"),
 				Config:    original,
-				Check: func(s *terraform.State) error {
-					originalID = s.RootModule().Resources[addr].Primary.ID
-					return nil
-				},
-			},
-			{
-				// Late target refusal in the default order: the type resolves to job_template, but the
-				// only target is inventory_source_id; refused before the create, after the destroy.
-				Config: base + fmt.Sprintf(`
-resource "terraform_data" "late" {
-  input = "job_template"
-}
-
-resource "stackweaver_ansible_schedule" "s" {
-  name                = %q
-  type                = terraform_data.late.output
-  inventory_source_id = stackweaver_ansible_inventory_source.src.id
-  cron_expression     = "0 5 * * *"
-}
-`, name),
-				ExpectError: regexp.MustCompile(`job-template-id\s+is\s+required\s+for\s+job_template\s+schedules`),
-			},
-			{
-				PreConfig: mustBeGone("after a default-order late target refusal"),
-				Config:    original,
+				PlanOnly:  true,
 			},
 		},
 	})
@@ -1160,11 +1102,12 @@ resource "stackweaver_ansible_schedule" "s" {
 				Check:     keep,
 			},
 			{
+				// A type change to a job template that does not exist fails at plan (#73).
 				Config:      schedule("job_template", `job_template_id = "5c1e0a3e-7d42-4b8f-9a10-00000000dead"`, "0 4 * * *"),
-				ExpectError: regexp.MustCompile(`job\s+template\s+not\s+found`),
+				ExpectError: regexp.MustCompile(`dead\s+does\s+not\s+exist`),
 			},
 			{
-				PreConfig: answers(http.StatusNotFound, "after the missing-target replacement"),
+				PreConfig: answers(http.StatusOK, "after the missing-target replacement"),
 				Config:    base,
 			},
 		},

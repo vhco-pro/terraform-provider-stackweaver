@@ -159,20 +159,13 @@ matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's senten
 configuration breaks one of these rules and its values are known at plan, the plan fails and the
 schedule stays.
 
-The plan checks a target's syntax only. Four cases pass the plan and are refused only when the
-provider creates the new schedule:
+Three cases pass the plan and are refused only when the provider creates the new schedule:
 
-* A value that resolves during apply, such as a `type` or a `name` taken from a resource created in
-  the same run: the provider refuses an invalid one before it creates the new schedule, but by then
-  Terraform's default order has removed the old one.
-* A target that does not exist or belongs to another organization, for every target type: Stackweaver
-  checks this only on create, for example with `job template not found` for a well-formed id that
-  names no job template. The exception is a schedule whose own target was
-  deleted, which Stackweaver cleared: then the plan reads the configured target and fails while it
-  does not exist, or, for `inventory_sync`, until it has completed its first sync.
-* An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
-  VCS inventory with a connection, a repository and a path that has synced once, with the same
-  exception for a schedule whose inventory was deleted.
+* A value other than `type` and the target that resolves during apply, such as a `name` taken from a
+  resource created in the same run: the provider refuses an invalid one before it creates the new
+  schedule, but by then Terraform's default order has removed the old one.
+* An `inventory_sync` inventory synced only before Stackweaver kept its sync record, which the plan
+  cannot tell apart (see above).
 * An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
