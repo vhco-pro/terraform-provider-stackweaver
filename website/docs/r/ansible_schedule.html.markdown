@@ -95,8 +95,7 @@ The following arguments are supported:
   the schedule launches: a key set here wins, a template key left out still applies, and leaving the
   argument out (or an empty object) launches with the template's variables. Variable sets marked
   priority still win over both. Each value keeps its JSON type: a string,
-  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a
-  number fails at plan. A value that is not an object
+  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan, or during apply, before anything is sent, when the number is only known then. A value that is not an object
   fails with Stackweaver's message, `config.extra_vars must be an object`.
 * `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
   with an empty limit.

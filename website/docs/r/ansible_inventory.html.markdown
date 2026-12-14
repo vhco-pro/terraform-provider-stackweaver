@@ -82,8 +82,7 @@ The following arguments are supported:
 * `type` - (Optional) Inventory type: `static` (default), `dynamic`, `vcs`, or
   `constructed`. Changing this forces a new inventory to be created.
 * `variables` - (Optional) Object of global inventory variables. Each value keeps its JSON type: a string,
-  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a
-  number fails at plan. May carry secret
+  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan, or during apply, before anything is sent, when the number is only known then. May carry secret
   values (not encrypted at rest).
 * `source` - (Optional) Plugin config or legacy VCS URL. Deprecated for VCS
   inventories.

@@ -163,7 +163,7 @@ first plan then shows:
 
 Stackweaver stores numbers as 64-bit floating point, so it cannot hold every integer above
 9007199254740992 or every long decimal exactly. A configuration that writes such a number fails at
-plan. The old string map stored it as a string, so keep that string by quoting a literal
+plan, or during apply, before anything is sent, when the number is only known then. The old string map stored it as a string, so keep that string by quoting a literal
 (`big = "9007199254740993"`) or wrapping an expression in `tostring(...)` (`big = tostring(var.big)`).
 
 On a host of a VCS inventory, Stackweaver refuses a change of a variable's type, because the
