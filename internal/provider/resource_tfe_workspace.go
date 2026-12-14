@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/jsonapi"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -393,6 +394,14 @@ func resourceTFEWorkspace() *schema.Resource {
 }
 
 func resourceTFEWorkspaceCreate(d *schema.ResourceData, meta interface{}) error {
+	return workspaceCreate(d, meta, false)
+}
+
+// Stackweaver delta: workspaceCreate is the upstream create. With inheritExecution it leaves out
+// the execution mode, the agent pool and the operations flag, so the request is the one go-tfe
+// sends for a workspace that inherits its execution (setting-overwrites false); see
+// workspaceCreateInheritingThenMove.
+func workspaceCreate(d *schema.ResourceData, meta interface{}, inheritExecution bool) error {
 	config := meta.(ConfiguredClient)
 
 	// Get the name and organization.
@@ -432,7 +441,7 @@ func resourceTFEWorkspaceCreate(d *schema.ResourceData, meta interface{}) error 
 		options.Description = tfe.String(v.(string))
 	}
 
-	if v, ok := d.GetOk("agent_pool_id"); ok && v.(string) != "" {
+	if v, ok := d.GetOk("agent_pool_id"); ok && v.(string) != "" && !inheritExecution {
 		options.AgentPoolID = tfe.String(v.(string))
 		options.SettingOverwrites = &tfe.WorkspaceSettingOverwritesOptions{
 			ExecutionMode: tfe.Bool(true),
@@ -452,7 +461,7 @@ func resourceTFEWorkspaceCreate(d *schema.ResourceData, meta interface{}) error 
 		options.AutoDestroyActivityDuration = jsonapi.NewNullableAttrWithValue(v.(string))
 	}
 
-	if v, ok := d.GetOk("execution_mode"); ok {
+	if v, ok := d.GetOk("execution_mode"); ok && !inheritExecution {
 		executionMode := tfe.String(v.(string))
 		options.SettingOverwrites = &tfe.WorkspaceSettingOverwritesOptions{
 			ExecutionMode: tfe.Bool(true),
@@ -461,7 +470,7 @@ func resourceTFEWorkspaceCreate(d *schema.ResourceData, meta interface{}) error 
 		options.ExecutionMode = executionMode
 	}
 
-	if v, ok := d.GetOkExists("operations"); ok {
+	if v, ok := d.GetOkExists("operations"); ok && !inheritExecution {
 		options.Operations = tfe.Bool(v.(bool))
 		options.SettingOverwrites = &tfe.WorkspaceSettingOverwritesOptions{
 			ExecutionMode: tfe.Bool(true),
@@ -1392,6 +1401,9 @@ func workspaceNativeSchema() map[string]*schema.Schema {
 // an in-place update.
 func resourceTFEWorkspaceCreateContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	if err := resourceTFEWorkspaceCreate(d, meta); err != nil {
+		if workspaceInheritedBindingRefused(d, err) {
+			return workspaceCreateInheritingThenMove(ctx, d, meta)
+		}
 		return diag.FromErr(err)
 	}
 	if d.Id() == "" {
@@ -1441,19 +1453,18 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 }
 
 // workspacePoolBindingMove sends one native PATCH carrying the execution mode, the agent pool and
-// the identity binding when an update of an agent workspace changes its pool and its binding
-// together, before the go-tfe update. The API checks the binding the workspace resolves against its
-// pool on every save that changes either (checkIdentityBindingOffered), and accepts both in one
-// request; sent apart, the pool change would be refused while the old binding is selected, or the
-// workspace would have to give up its binding first. The go-tfe update then repeats the same pool,
-// which changes nothing, so its bytes stay as they were. It reports whether it sent the binding.
+// the identity binding when an update changes the workspace's binding together with its agent pool,
+// or together with a move out of agent mode (to remote, say), before the go-tfe update. The API
+// checks the binding the workspace resolves against its pool on every save that changes either
+// (checkIdentityBindingOffered), and accepts them in one request; sent apart, the pool or mode
+// change would be refused while the old binding is selected (a customer binding without its pool,
+// #58), or the workspace would have to give up its binding first. The go-tfe update then repeats the
+// same mode and pool, which changes nothing, so its bytes stay as they were. It reports whether it
+// sent the binding.
 func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient) (bool, error) {
-	if !d.HasChange("agent_pool_id") || d.Get("execution_mode").(string) != "agent" {
-		return false, nil
-	}
 	raw := d.GetRawConfig()
-	pool, ok := levelConfigured(raw, "agent_pool_id")
-	if !ok || pool == "" {
+	attrs, ok := workspaceMoveExecution(d, raw)
+	if !ok {
 		return false, nil
 	}
 	binding, ok := levelConfigured(raw, "identity_binding_id")
@@ -1463,11 +1474,102 @@ func workspacePoolBindingMove(ctx context.Context, d *schema.ResourceData, confi
 	if old, _ := d.GetChange("identity_binding_id"); fmt.Sprint(old) == fmt.Sprint(binding) {
 		return false, nil
 	}
-	attrs := map[string]any{"execution-mode": "agent", "agent-pool-id": pool, "identity-binding-id": binding}
+	attrs["identity-binding-id"] = binding
 	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", attrs); err != nil {
-		return false, fmt.Errorf("moving workspace %s to agent pool %s with identity binding %q: %w", d.Id(), pool, binding, err)
+		return false, fmt.Errorf("moving workspace %s to %s: %w", d.Id(), workspaceMoveDescription(attrs), err)
 	}
 	return true, nil
+}
+
+// workspaceMoveExecution returns the execution attributes a move carries: the agent mode and the
+// configured pool when an agent workspace's pool changes, or the configured mode when the execution
+// mode changes to one other than agent (#58). It reports false when the update is neither.
+func workspaceMoveExecution(d *schema.ResourceData, raw cty.Value) (map[string]any, bool) {
+	if d.Get("execution_mode").(string) == "agent" {
+		if !d.HasChange("agent_pool_id") {
+			return nil, false
+		}
+		pool, ok := levelConfigured(raw, "agent_pool_id")
+		if !ok || pool == "" {
+			return nil, false
+		}
+		return map[string]any{"execution-mode": "agent", "agent-pool-id": pool}, true
+	}
+	mode, ok := levelConfigured(raw, "execution_mode")
+	if !ok || mode == "" || mode == "agent" || !d.HasChange("execution_mode") {
+		return nil, false
+	}
+	return map[string]any{"execution-mode": mode}, true
+}
+
+// workspaceMoveDescription names what a move PATCH sets, for its errors.
+func workspaceMoveDescription(attrs map[string]any) string {
+	if pool, ok := attrs["agent-pool-id"]; ok {
+		return fmt.Sprintf("agent pool %v with identity binding %q", pool, fmt.Sprint(attrs["identity-binding-id"]))
+	}
+	return fmt.Sprintf("execution mode %v with identity binding %q", attrs["execution-mode"], fmt.Sprint(attrs["identity-binding-id"]))
+}
+
+// workspaceBindingRefusal is the sentence Stackweaver answers when the identity binding a workspace
+// resolves is not offered by its pool (repository.ErrBindingNotOffered).
+const workspaceBindingRefusal = "identity binding not offered by the pool"
+
+// workspaceInheritedBindingRefused reports whether the go-tfe create was refused for the identity
+// binding while the configuration selects the workspace's own binding together with an agent pool or
+// an execution mode. The go-tfe create carries no binding, so Stackweaver checks the binding the
+// project or organization supplies against the configured pool, and refuses a binding of another
+// pool before the provider could set the workspace's own (#59).
+func workspaceInheritedBindingRefused(d *schema.ResourceData, err error) bool {
+	if d.Id() != "" || !strings.Contains(err.Error(), workspaceBindingRefusal) {
+		return false
+	}
+	raw := d.GetRawConfig()
+	if _, ok := levelConfigured(raw, "identity_binding_id"); !ok {
+		return false
+	}
+	pool, poolSet := levelConfigured(raw, "agent_pool_id")
+	_, modeSet := levelConfigured(raw, "execution_mode")
+	return (poolSet && pool != "") || modeSet
+}
+
+// workspaceCreateInheritingThenMove creates a workspace whose go-tfe create Stackweaver refused for
+// an inherited binding (workspaceInheritedBindingRefused): the go-tfe create of a workspace that
+// inherits its execution, which resolves the project's or organization's pool and binding together,
+// then one native PATCH carrying the configured execution mode, agent pool, identity binding and
+// the other native settings, which Stackweaver checks together. A refused PATCH leaves the
+// workspace inheriting; as for any native setting on create it is a warning, the workspace is saved
+// with the values read back, and the next plan shows the configured values as an in-place update.
+func workspaceCreateInheritingThenMove(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	if err := workspaceCreate(d, meta, true); err != nil {
+		return diag.FromErr(err)
+	}
+	config := meta.(ConfiguredClient)
+	raw := d.GetRawConfig()
+	attrs, keys := workspaceNativeChanges(d, true)
+	mode, modeSet := levelConfigured(raw, "execution_mode")
+	pool, poolSet := levelConfigured(raw, "agent_pool_id")
+	if poolSet && pool != "" {
+		attrs["execution-mode"], attrs["agent-pool-id"] = "agent", pool
+		keys = append(keys, "execution_mode", "agent_pool_id")
+	} else if modeSet {
+		attrs["execution-mode"] = mode
+		keys = append(keys, "execution_mode")
+	}
+	var diags diag.Diagnostics
+	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", attrs); err != nil {
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Workspace created without its execution and native settings",
+			Detail: fmt.Sprintf("Stackweaver refused the identity binding the workspace's project or organization supplies "+
+				"for the configured pool, so workspace %s was created inheriting its execution and then moved, and the move "+
+				"of %s was refused: %s. The workspace is saved with the values Stackweaver holds, and the next plan shows "+
+				"the settings as an in-place update.", d.Id(), strings.Join(keys, ", "), err),
+		})
+	}
+	if err := resourceTFEWorkspaceRead(d, meta); err != nil {
+		return append(diags, diag.FromErr(err)...)
+	}
+	return diags
 }
 
 // workspaceMoveFailed reports err, a failure of the move PATCH itself. Its outcome can be unknown:
@@ -1496,8 +1598,7 @@ func workspaceMoveFailed(d *schema.ResourceData, meta interface{}, err error) er
 // restored, so the state keeps no planned value that was not applied, and the error asks for a
 // refresh before a retry instead of claiming the state matches.
 func workspaceFailedAfterMove(d *schema.ResourceData, meta interface{}, err error) error {
-	pool, binding := workspaceMoveTarget(d)
-	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to agent pool %s with identity binding %q", d.Id(), pool, binding)
+	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to %s", d.Id(), workspaceMoveTarget(d))
 	d.Partial(false)
 	if resetErr := workspaceResetToPrior(d); resetErr != nil {
 		d.Partial(true)
@@ -1526,12 +1627,15 @@ func workspaceResetToPrior(d *schema.ResourceData) error {
 	return nil
 }
 
-// workspaceMoveTarget returns the configured pool and binding workspacePoolBindingMove sent.
-func workspaceMoveTarget(d *schema.ResourceData) (any, any) {
+// workspaceMoveTarget describes the configured move workspacePoolBindingMove sent.
+func workspaceMoveTarget(d *schema.ResourceData) string {
 	raw := d.GetRawConfig()
-	pool, _ := levelConfigured(raw, "agent_pool_id")
-	binding, _ := levelConfigured(raw, "identity_binding_id")
-	return pool, binding
+	attrs, _ := workspaceMoveExecution(d, raw)
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	attrs["identity-binding-id"], _ = levelConfigured(raw, "identity_binding_id")
+	return workspaceMoveDescription(attrs)
 }
 
 // workspaceNativeUpdate applies the native settings whose configured value changed, leaving out

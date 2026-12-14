@@ -929,3 +929,125 @@ data "stackweaver_effective_settings" "inv" {
 		},
 	})
 }
+
+// testAccBindingOrderConfig is two bindings on pools A and B, a project that runs on pool A and
+// selects binding old when projectBinding is set, and a workspace with the given lines.
+func testAccBindingOrderConfig(org, poolA, poolB, oldName, newName, projName, wsName string, projectBinding bool, workspace string) string {
+	project := ""
+	if projectBinding {
+		project = "  identity_binding_id = stackweaver_identity_binding.old.id"
+	}
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_identity_binding" "old" {
+  agent_pool_id   = %[2]q
+  name            = %[4]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-order"
+  reference       = true
+}
+
+resource "stackweaver_identity_binding" "new" {
+  agent_pool_id   = %[3]q
+  name            = %[5]q
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-order"
+  reference       = true
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[6]q
+%[8]s
+}
+
+resource "stackweaver_project_settings" "p" {
+  project_id             = stackweaver_project.p.id
+  default_execution_mode = "agent"
+  default_agent_pool_id  = %[2]q
+}
+
+resource "stackweaver_workspace" "w" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[7]q
+%[9]s
+  depends_on   = [stackweaver_project_settings.p]
+}
+
+data "stackweaver_effective_settings" "w" {
+  object = "workspace"
+  id     = stackweaver_workspace.w.id
+}
+`, org, poolA, poolB, oldName, newName, projName, wsName, project, workspace)
+}
+
+// TestAccStackweaverWorkspace_remoteClearsCustomerBinding proves #58 against a live API: an agent
+// workspace with a customer binding moves to remote and clears its binding in one apply.
+func TestAccStackweaverWorkspace_remoteClearsCustomerBinding(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	oldName, newName := testAccName("rm-old"), testAccName("rm-new")
+	projName, wsName := testAccName("rm"), testAccName("rm-ws")
+	const eff = "data.stackweaver_effective_settings.w"
+	config := func(workspace string) string {
+		return testAccBindingOrderConfig(org, poolA, poolB, oldName, newName, projName, wsName, false, workspace)
+	}
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config(fmt.Sprintf("  execution_mode      = \"agent\"\n  agent_pool_id       = %q\n  identity_binding_id = stackweaver_identity_binding.old.id", poolA)),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.old", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
+			},
+			{
+				Config: config("  execution_mode      = \"remote\"\n  identity_binding_id = \"\""),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("stackweaver_workspace.w", plancheck.ResourceActionUpdate)},
+				},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "execution_mode", "remote"),
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "identity_binding_id", ""),
+					tfresource.TestCheckResourceAttr(eff, "settings.execution_mode.value", "remote")),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverWorkspace_createOwnBindingUnderAnotherPoolsBinding proves #59 against a live API:
+// under a project that runs on pool A and selects pool A's binding, a workspace is created on pool B
+// with its own pool B binding in one apply, and resolves both at its own level.
+func TestAccStackweaverWorkspace_createOwnBindingUnderAnotherPoolsBinding(t *testing.T) {
+	testAccRunnerPreCheck(t)
+	org := testAccOrganization()
+	poolA, poolB := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	oldName, newName := testAccName("cr-old"), testAccName("cr-new")
+	projName, wsName := testAccName("cr"), testAccName("cr-ws")
+	const eff = "data.stackweaver_effective_settings.w"
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: testAccBindingOrderConfig(org, poolA, poolB, oldName, newName, projName, wsName, true,
+					fmt.Sprintf("  execution_mode      = \"agent\"\n  agent_pool_id       = %q\n  identity_binding_id = stackweaver_identity_binding.new.id", poolB)),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "execution_mode", "agent"),
+					tfresource.TestCheckResourceAttr("stackweaver_workspace.w", "agent_pool_id", poolB),
+					tfresource.TestCheckResourceAttr(eff, "settings.agent_pool_id.value", poolB),
+					tfresource.TestCheckResourceAttrPair(eff, "settings.identity_binding_id.value", "stackweaver_identity_binding.new", "id"),
+					tfresource.TestCheckResourceAttr(eff, "settings.identity_binding_id.level", "workspace")),
+			},
+		},
+	})
+}
