@@ -37,7 +37,7 @@ type resourceStackweaverAnsibleNotificationTemplate struct {
 }
 
 // modelStackweaverAnsibleNotificationTemplate maps the resource schema. config is
-// a JSON string (jsonb); secret is write-only and never read back.
+// a JSON string (jsonb); secret is kept in state and never returned by reads.
 type modelStackweaverAnsibleNotificationTemplate struct {
 	ID          types.String `tfsdk:"id"`
 	Name        types.String `tfsdk:"name"`
@@ -99,7 +99,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Computed:    true,
 			},
 			"secret": schema.StringAttribute{
-				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Write-only: it is sent on create/update but never read back from the API.",
+				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; notification template reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
@@ -188,7 +188,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Read(ctx context.Contex
 		return
 	}
 
-	// secret is write-only: preserve the prior state value (never returned).
+	// secret is never returned by reads: preserve the prior state value.
 	newState := modelStackweaverAnsibleNotificationTemplate{
 		ID:          types.StringValue(template.ID),
 		Name:        types.StringValue(template.Name),

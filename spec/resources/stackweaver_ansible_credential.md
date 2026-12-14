@@ -70,15 +70,15 @@ Provider consequences:
 | `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
-| `ssh_private_key` | string | Optional | no | - | **yes** | **write-only** - never read back |
-| `ssh_passphrase` | string | Optional | no | - | **yes** | **write-only** |
+| `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
+| `ssh_passphrase` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
 | `password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; an authorized launcher receives a `registry` credential's password through `GET /api/v2/runner/images/:id/pull-credential` (`GetPullCredential` in `backend/internal/api/v2/handlers/runner_agent_images.go` at `70610744d`) |
-| `vault_password` | string | Optional | no | - | **yes** | **write-only** |
-| `become_password` | string | Optional | no | - | **yes** | **write-only** |
-| `aws_access_key_id` | string | Optional | no | - | **yes** | **write-only** (no `has_*` echo) |
-| `aws_secret_access_key` | string | Optional | no | - | **yes** | **write-only** (no `has_*` echo) |
-| `azure_client_secret` | string | Optional | no | - | **yes** | **write-only** (no `has_*` echo) |
-| `gcp_service_account` | string | Optional | no | - | **yes** | **write-only** (no `has_*` echo) |
+| `vault_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
+| `become_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
+| `aws_access_key_id` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
+| `aws_secret_access_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
+| `azure_client_secret` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
+| `gcp_service_account` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `has_ssh_private_key` | bool | Computed | - | - | no | presence readback |
 | `has_password` | bool | Computed | - | - | no | presence readback |
 | `has_vault_password` | bool | Computed | - | - | no | presence readback |
@@ -110,10 +110,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 
 1. `apply` of `{organization, name, credential_type = "ssh", username, ssh_private_key}` creates the
    credential; `id`, `name`, `credential_type`, `username` round-trip into state.
-2. Re-`plan` after apply shows **no drift** - the write-only secret and the computed `has_*`/`ssh_port`/
+2. Re-`plan` after apply shows **no drift** - the secret, kept from state, and the computed `has_*`/`ssh_port`/
    `ssh_become_user` must not produce a perpetual diff.
-3. `ssh_private_key` (and every other secret attribute) is **write-only**: it never appears in the Read
-   response, and `has_ssh_private_key` reads `true` after it was set.
+3. `ssh_private_key` (and every other secret attribute) is kept in Terraform state as a sensitive value and
+   never appears in the Read response, and `has_ssh_private_key` reads `true` after it was set.
 4. Rotating `ssh_private_key` (new value) applies in place; changing `credential_type` or
    `organization` forces recreate.
 5. `project_id` can be set/changed in place without recreate.
@@ -131,7 +131,7 @@ supplied secret. Config-with-real-effect, not dead CRUD.
 ## Docs + example
 
 - Provider docs page: `docs/resources/ansible_credential.md` - document the type matrix, which secret
-  attribute applies to which `credential_type`, and the write-only behavior (values are never read
+  attribute applies to which `credential_type`, and the secret behavior (values are kept in state and never read
   back; use `has_*` to confirm presence).
 - Example: `examples/resources/stackweaver_ansible_credential/resource.tf` - a minimal `ssh`
   credential feeding `var.ssh_private_key`, plus a commented `aws` variant.

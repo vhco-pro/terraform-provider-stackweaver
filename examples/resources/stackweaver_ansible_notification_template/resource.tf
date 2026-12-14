@@ -20,6 +20,6 @@ resource "stackweaver_ansible_notification_template" "webhook" {
     skip_tls_verify = false
   })
 
-  # Write-only: sent on create/update, never read back from the API.
+  # Sensitive: kept in Terraform state, never returned by the API.
   secret = var.webhook_password
 }

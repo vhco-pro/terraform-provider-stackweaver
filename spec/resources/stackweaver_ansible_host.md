@@ -42,7 +42,7 @@ Wire contract lists the exact keys.
 | `port` | int | Optional+Computed | no | `22` | no | SSH port |
 | `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | host-specific variables; may carry secret values (not encrypted at rest) |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled hosts are skipped at run time |
-| `source_id` | string (uuid) | Computed | - | - | no | dynamic-source owner (null = manual); server/sync-set, **not** in create body |
+| `source_id` | string (uuid) | Computed | - | - | no | always null: the API omits source ownership from the host response, so Read sets null for every host, a source-owned one included (#71); **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
 
 ## Wire contract
@@ -87,8 +87,8 @@ Wire contract lists the exact keys.
    (`22`/`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
 3. Updating `name`/`description`/`hostname`/`port`/`variables`/`enabled` applies **in place**.
 4. Changing `inventory_id` forces **recreate** (ForceNew).
-5. `source_id` is server/sync-owned: a manually-created host reads back `source_id = null` and it never
-   appears in the create request nor causes drift.
+5. `source_id` always reads back null, since the API returns no source ownership, and it never appears in
+   the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.
 
 ## Runtime criterion
@@ -106,6 +106,6 @@ inventory, and confirm the host appears in the rendered inventory with its port/
 
 ## Divergences from upstream / TFE
 
-Native resource - no TFE equivalent. `source_id` is a read-only sync-ownership marker (dynamic-source
-provenance) with no Terraform analogue - never user-writable, hence Computed. Wire uses the
+Native resource - no TFE equivalent. `source_id` is Computed and always null: the API does not return
+source ownership, so it carries no dynamic-source provenance (#71). Wire uses the
 JSON:API envelope with kebab-case keys and inventory scoping via the URL path.

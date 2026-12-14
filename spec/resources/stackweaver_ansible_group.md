@@ -40,7 +40,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `description` | string | Optional | no | `""` | no | |
 | `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | group-specific variables; may carry secret values (not encrypted at rest) |
 | `parent_id` | string (uuid) | Optional | no | - | no | `relationships.parent`; nested-group parent; changing it to another group applies in place, but not to the group itself or one of its descendants: Stackweaver's `checkParentGroup` checks only existence and inventory, so it accepts that and the rendered inventory gets a cycle; the provider cannot see the parent chain without reading the API, so the docs warn instead (Scope, michielvha/stackweaver#1332, R-26 F-03); on an in-place update, removing it from an existing group fails at plan, because the API cannot detach a parent (its update passes `clearParent=false`), and the group stays under its parent; a known `inventory_id` naming a different inventory UUID replaces the group (a move), so that refusal does not apply and an omitted parent creates a top-level group in the new inventory (`ModifyPlan`, `groupReplaced`, R-20 F-02); an existing group's `inventory_id` unknown at plan fails at plan before this rule is reached, and a first create may resolve it at apply (see `inventory_id`, R-26 F-01, R-27 F-02); the move succeeds when the destination accepts manual groups (static or dynamic; VCS and constructed refuse, `checkHandMadeWrite` and `checkParentGroup` in `core/services/ansible/inventory.go:302-318,508-551` at `70610744d`), any parent belongs to it, and the name is not taken there (`DuplicateNameError`, "a group named ... already exists in this inventory", `inventory.go:508-535`, R-22 F-01); the plan checks none of these, so a refused move deletes the old group first in the default order, and operators check the destination's type, the parent and the name first (R-21 F-01); a successful move deletes the source group as well, so its host memberships and its children's parent links go and the destination group has none; operators record them and add them again for the destination (R-23 F-04); `""` names no group and fails on every create and update, at plan and, when late, in Create and Update before any request, top-level groups included (R-24 F-06); a known malformed value fails at plan, and a late one in Create and Update before any request, with the API's "Invalid parent group ID" (`groupParentIDSyntax`, R-25 F-02); the configured spelling of the parent's UUID is kept, and an update sends the parent only when its UUID changes (`groupUpdateOptions`, R-25 F-04); when a replacement's `parent_id` resolves to `""` only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused, so make `parent_id` known at plan; with `create_before_destroy` the failed apply leaves the old group deposed with its memberships and links, and the next plan deletes it, which removes them, so check that plan for the deletion (R-19 F-02, R-20 F-04); to make it top-level in the same inventory, remove the block and apply (the delete removes its host memberships and sets its child groups' parent to null, `fk_ansible_inventory_host_groups_ansible_inventory_group` CASCADE and `fk_ansible_inventory_groups_children` SET NULL in `core/models/fk_delete_rules.go` at `70610744d`), then add it back without `parent_id` and apply |
-| `source_id` | string (uuid) | Computed | - | - | no | dynamic-source owner (null = manual); server/sync-set, **not** in create body |
+| `source_id` | string (uuid) | Computed | - | - | no | always null: the API omits source ownership from the group response, so Read sets null for every group, a source-owned one included (#71); **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
 
 ## Wire contract
@@ -91,8 +91,8 @@ marshalling; confirm exact keys against the handler at implement time.
    Moving an attached group to another inventory with `parent_id` left out replaces it with a
    top-level group there. With `create_before_destroy`, a refused replacement keeps the old group,
    deposed, with its membership and its child's parent link, until the next apply deletes it.
-6. `source_id` is server/sync-owned: a manually-created group reads back `source_id = null`, never
-   appears in the create request, and never causes drift.
+6. `source_id` always reads back null, since the API returns no source ownership, never appears in the
+   create request, and never causes drift (#71).
 7. `destroy` removes it; a subsequent `GET /ansible/groups/:id` returns 404.
 
 ## Runtime criterion
@@ -112,5 +112,5 @@ and its group-vars appear in the rendered inventory.
 
 Native resource - no TFE equivalent. Host↔group membership (the `ansible_inventory_host_groups`
 many-to-many) is **not** managed by this resource - it is out of scope here (no membership endpoint on
-the group CRUD routes; assignment happens elsewhere). `source_id` is a read-only sync-ownership marker
-with no Terraform analogue. Wire uses the JSON:API envelope with `parent` as a relationship.
+the group CRUD routes; assignment happens elsewhere). `source_id` is Computed and always null: the API does
+not return source ownership (#71). Wire uses the JSON:API envelope with `parent` as a relationship.

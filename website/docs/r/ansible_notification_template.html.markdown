@@ -11,8 +11,8 @@ description: |-
 Provides an Ansible notification template - an org-scoped notification channel (AWX-style) that can be
 attached to job templates and workflows through a `stackweaver_ansible_notification_attachment`. The
 delivery channel is a `webhook`, `email`, or `teams` channel; channel-specific non-secret settings live in
-`config`, and the single sensitive value (webhook basic-auth password / SMTP password) is a **write-only**
-`secret`.
+`config`, and the single sensitive value (webhook basic-auth password / SMTP password) is the sensitive
+`secret`, which Terraform keeps in state and notification template reads never return.
 
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent. The organization is
 taken from the provider configuration; it is not an argument on this resource.
@@ -42,7 +42,7 @@ resource "stackweaver_ansible_notification_template" "webhook" {
     skip_tls_verify = false
   })
 
-  # Write-only: sent on create/update, never read back from the API.
+  # Sensitive: kept in Terraform state, never returned by the API.
   secret = var.webhook_password
 }
 ```
@@ -62,9 +62,9 @@ The following arguments are supported:
     * `email` - `host`, `port`, `username`, `from`, `to` (list), `use_tls` (the SMTP password goes in
       `secret`).
     * `teams` - `url`.
-* `secret` - (Optional, Write-only) The channel's single sensitive value (webhook basic-auth password /
-  SMTP password). It is encrypted at rest and sent on create/update, but is **never read back** from the
-  API, so it does not appear in state refreshed from the server and Terraform will not report drift on it.
+* `secret` - (Optional, Sensitive) The channel's single sensitive value (webhook basic-auth password /
+  SMTP password). Terraform keeps it in state; Stackweaver stores it encrypted, and notification template
+  reads never return it, so a refresh keeps the value from state and Terraform does not report drift on it.
 
 ## Attributes Reference
 
@@ -77,7 +77,7 @@ In addition to all arguments above, the following attributes are exported:
 Stackweaver has no GET-by-id endpoint for notification templates: the resource `Read` resolves the
 template by listing the organization's templates and filtering client-side by `id`. A template deleted
 out-of-band disappears from the list and is dropped from state on the next refresh. Import by ID still
-works, but note that the write-only `secret` cannot be recovered on import and must be re-supplied in
+works, but note that the `secret` cannot be recovered on import and must be re-supplied in
 configuration.
 
 Ansible notification templates can be imported using their ID. For example:

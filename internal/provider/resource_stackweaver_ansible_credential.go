@@ -21,9 +21,9 @@ import (
 // internal/stackweaver client and registered only under its primary
 // "stackweaver_ansible_credential" name (native resources get NO tfe_ alias).
 //
-// Secret material is write-only: the API accepts it on write but never echoes
-// it, so Read never overwrites the secret attributes (they are kept from prior
-// state), and presence is tracked via the computed has_* booleans.
+// Secret material is accepted on write and never echoed by credential reads, so
+// Read never overwrites the secret attributes: Terraform keeps them in state as
+// sensitive values, and presence is tracked via the computed has_* booleans.
 var (
 	_ resource.Resource                = &resourceStackweaverAnsibleCredential{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleCredential{}
@@ -53,7 +53,7 @@ type modelStackweaverAnsibleCredential struct {
 	SSHPort        types.Int64  `tfsdk:"ssh_port"`
 	SSHBecomeUser  types.String `tfsdk:"ssh_become_user"`
 
-	// Write-only secrets - never read back from the API.
+	// Secrets kept in state as sensitive values; credential reads never return them.
 	SSHPrivateKey      types.String `tfsdk:"ssh_private_key"`
 	SSHPassphrase      types.String `tfsdk:"ssh_passphrase"`
 	Password           types.String `tfsdk:"password"`
@@ -72,7 +72,7 @@ type modelStackweaverAnsibleCredential struct {
 }
 
 // applyReadable overlays the server-returned readable fields onto the model,
-// leaving the write-only secrets, organization, and project_id untouched (the
+// leaving the secrets, organization, and project_id untouched (the
 // API cannot return those).
 func (m *modelStackweaverAnsibleCredential) applyReadable(c *stackweaver.AnsibleCredential) {
 	m.ID = types.StringValue(c.ID)
@@ -114,7 +114,7 @@ func (r *resourceStackweaverAnsibleCredential) Metadata(_ context.Context, req r
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages an Ansible credential: a named, typed secret bundle scoped to an organization (optionally a project) for host access, SCM access, vault decryption, or cloud-inventory auth. Secret material is write-only - accepted on write and never read back.",
+		Description: "Manages an Ansible credential: a named, typed secret bundle scoped to an organization (optionally a project) for host access, SCM access, vault decryption, or cloud-inventory auth. Secret material is accepted on write and never returned by credential reads; Terraform keeps it in state as sensitive values.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "Service-generated identifier for the credential.",
@@ -176,12 +176,12 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Computed:    true,
 			},
 			"ssh_private_key": schema.StringAttribute{
-				Description: "SSH private key (write-only - never read back).",
+				Description: "SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"ssh_passphrase": schema.StringAttribute{
-				Description: "Passphrase for the SSH private key (write-only).",
+				Description: "Passphrase for the SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
@@ -191,32 +191,32 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Sensitive:   true,
 			},
 			"vault_password": schema.StringAttribute{
-				Description: "Ansible Vault password (write-only).",
+				Description: "Ansible Vault password. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"become_password": schema.StringAttribute{
-				Description: "Privilege-escalation (sudo) password (write-only).",
+				Description: "Privilege-escalation (sudo) password. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"aws_access_key_id": schema.StringAttribute{
-				Description: "AWS access key ID (write-only - no presence readback).",
+				Description: "AWS access key ID. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it. It has no presence attribute.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"aws_secret_access_key": schema.StringAttribute{
-				Description: "AWS secret access key (write-only - no presence readback).",
+				Description: "AWS secret access key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it. It has no presence attribute.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"azure_client_secret": schema.StringAttribute{
-				Description: "Azure client secret (write-only - no presence readback).",
+				Description: "Azure client secret. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it. It has no presence attribute.",
 				Optional:    true,
 				Sensitive:   true,
 			},
 			"gcp_service_account": schema.StringAttribute{
-				Description: "GCP service account JSON (write-only - no presence readback).",
+				Description: "GCP service account JSON. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it. It has no presence attribute.",
 				Optional:    true,
 				Sensitive:   true,
 			},
