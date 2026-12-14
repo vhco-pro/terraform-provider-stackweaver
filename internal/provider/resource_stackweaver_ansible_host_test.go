@@ -273,6 +273,7 @@ func TestAccStackweaverAnsibleHost_inventoryIDKept(t *testing.T) {
 	org := testAccOrganization()
 	addr := "stackweaver_ansible_host.h"
 	token := os.Getenv("TFE_TOKEN")
+	inv := testAccName("host-inv")
 	config := func(inventory, extra string) string {
 		return fmt.Sprintf(`
 provider "stackweaver" {
@@ -293,7 +294,7 @@ resource "stackweaver_ansible_host" "h" {
   inventory_id = %[3]s
   name         = "web1"
 }
-`, org, testAccName("host-inv"), inventory, extra)
+`, org, inv, inventory, extra)
 	}
 	var hostID, groupID string
 	member := func(when string) error {
