@@ -226,7 +226,7 @@ func TestAccStackweaverAnsibleColumnScoped_savedPlan(t *testing.T) {
 					} {
 						out, status, err := testAccAPIRaw(http.MethodGet, want[0]+s.RootModule().Resources[addr].Primary.ID, nil, token)
 						if err != nil || status != http.StatusOK {
-							return fmt.Errorf("reading %s: status %d: %v", addr, status, err)
+							return fmt.Errorf("reading %s: status %d: %w", addr, status, err)
 						}
 						k, v, _ := strings.Cut(want[1], "=")
 						if got := testAccAttribute(out, k); got != v {
@@ -260,7 +260,7 @@ func TestAccStackweaverAnsibleColumnScoped_enabled(t *testing.T) {
 		return func(s *terraform.State) error {
 			out, code, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+s.RootModule().Resources["stackweaver_ansible_schedule.s"].Primary.ID, nil, os.Getenv("TFE_TOKEN"))
 			if err != nil || code != http.StatusOK {
-				return fmt.Errorf("reading the schedule: status %d: %v", code, err)
+				return fmt.Errorf("reading the schedule: status %d: %w", code, err)
 			}
 			if got := testAccAttribute(out, "status"); got != want {
 				return fmt.Errorf("schedule status = %v, want %s", got, want)
@@ -392,7 +392,7 @@ resource "stackweaver_ansible_schedule" "s" {
 						return fmt.Errorf("schedule id %s, want the old %s kept", got, scheduleID)
 					}
 					if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, os.Getenv("TFE_TOKEN")); err != nil || status != http.StatusOK {
-						return fmt.Errorf("reading the old schedule: status %d: %v", status, err)
+						return fmt.Errorf("reading the old schedule: status %d: %w", status, err)
 					}
 					return nil
 				},
