@@ -32,6 +32,9 @@ resource "stackweaver_ansible_host" "web" {
   port         = 22
   variables = {
     ansible_user = "deploy"
+    ansible_port = 2222
+    roles        = ["web", "cache"]
+    tuning       = { workers = 4, keepalive = true }
   }
 }
 ```
@@ -66,8 +69,13 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the host.
 * `hostname` - (Optional) Actual hostname or IP if different from `name`.
 * `port` - (Optional) SSH port. Defaults to `22`.
-* `variables` - (Optional) Map of host-specific variables. May carry secret
-  values (not encrypted at rest).
+* `variables` - (Optional) Object of host-specific variables. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
+  floating point value, the form Stackweaver stores it in; write a larger integer, such as
+  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number fails at plan. On a host of a VCS
+  inventory, write each variable with the type its repository file gives it: Stackweaver refuses a
+  change of type there. May carry secret values (not encrypted at rest).
 * `enabled` - (Optional) Whether the host is included at run time. Defaults to
   `true`.
 

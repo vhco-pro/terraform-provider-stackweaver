@@ -58,6 +58,9 @@ resource "stackweaver_ansible_job_template" "deploy" {
 
   extra_vars = {
     app_version = "1.2.3"
+    replicas    = 3
+    regions     = ["eu-west-1", "eu-central-1"]
+    feature     = { name = "checkout", enabled = true }
   }
 }
 ```
@@ -81,7 +84,12 @@ The following arguments are supported:
   pool the template runs on must offer it, or the API refuses it. Leave it unset to inherit the binding of
   the project, organization or deployment; removing it returns the template to inheriting. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
 * `description` - (Optional) Human-readable description of the job template.
-* `extra_vars` - (Optional) A map of extra variables passed to the playbook run. Defaults to an empty map.
+* `extra_vars` - (Optional) Object of extra variables passed to the playbook run. Defaults to an empty
+  object. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
+  floating point value, the form Stackweaver stores it in; write a larger integer, such as
+  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number fails at plan.
 * `limit` - (Optional) Host pattern limit (`--limit`).
 * `tags` - (Optional) Only run plays and tasks tagged with these values (`--tags`).
 * `skip_tags` - (Optional) Skip plays and tasks tagged with these values (`--skip-tags`).

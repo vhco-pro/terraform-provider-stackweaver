@@ -29,7 +29,9 @@ resource "stackweaver_ansible_group" "webservers" {
   name         = "webservers"
   description  = "Front-end web tier"
   variables = {
-    http_port = "8080"
+    http_port = 8080
+    vhosts    = ["www.example.com", "api.example.com"]
+    tls       = { enabled = true, min_version = "1.2" }
   }
 }
 ```
@@ -90,7 +92,11 @@ The following arguments are supported:
   the create or update, but in a move Terraform's default order has already
   destroyed the source group by then.
 * `description` - (Optional) Human-readable description of the group.
-* `variables` - (Optional) Map of group-specific variables. May carry secret
+* `variables` - (Optional) Object of group-specific variables. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
+  floating point value, the form Stackweaver stores it in; write a larger integer, such as
+  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number fails at plan. May carry secret
   values (not encrypted at rest).
 * `parent_id` - (Optional) ID of the parent group for nested groups. Changing it
   moves the group under the other parent in place. Never choose the group itself

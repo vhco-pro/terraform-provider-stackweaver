@@ -25,6 +25,13 @@ resource "stackweaver_ansible_inventory" "production" {
   organization = "my-org"
   name         = "production"
   type         = "static"
+
+  variables = {
+    ansible_user    = "deploy"
+    ntp_servers     = ["0.pool.ntp.org", "1.pool.ntp.org"]
+    max_connections = 200
+    proxy           = { host = "proxy.internal", port = 3128 }
+  }
 }
 ```
 
@@ -74,7 +81,11 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the inventory.
 * `type` - (Optional) Inventory type: `static` (default), `dynamic`, `vcs`, or
   `constructed`. Changing this forces a new inventory to be created.
-* `variables` - (Optional) Map of global inventory variables. May carry secret
+* `variables` - (Optional) Object of global inventory variables. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
+  floating point value, the form Stackweaver stores it in; write a larger integer, such as
+  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number fails at plan. May carry secret
   values (not encrypted at rest).
 * `source` - (Optional) Plugin config or legacy VCS URL. Deprecated for VCS
   inventories.

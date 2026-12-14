@@ -36,6 +36,9 @@ resource "stackweaver_ansible_schedule" "nightly" {
 
   extra_vars = {
     environment = "staging"
+    batch_size  = 5
+    services    = ["api", "worker"]
+    rollout     = { canary = true, pause_seconds = 30 }
   }
   limit     = "webservers"
   skip_tags = "slow"
@@ -88,11 +91,15 @@ The following arguments are supported:
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
   schedule (not updatable in place).
-* `extra_vars` - (Optional) Map of extra variables merged over the job template's, key by key, when the
-  schedule launches: a key set here wins, a template key left out still applies, and leaving the
-  argument out (or an empty map) launches with the template's variables. Variable sets marked
-  priority still win over both. Values are strings; a non-string value stored by another client reads
-  back as its JSON text.
+* `extra_vars` - (Optional) Object of extra variables merged over the job template's, key by key, when
+  the schedule launches: a key set here wins, a template key left out still applies, and leaving the
+  argument out (or an empty object) launches with the template's variables. Variable sets marked
+  priority still win over both. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
+  floating point value, the form Stackweaver stores it in; write a larger integer, such as
+  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number fails at plan. A value that is not an object
+  fails with Stackweaver's message, `config.extra_vars must be an object`.
 * `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
@@ -220,10 +227,14 @@ limit      = "webservers"
 ```
 
 The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches, except for a rounded number described
-below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
-its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
+stored as a JSON number may have been rounded, for example 9007199254740993 stored as
+9007199254740992. The next refresh reads the number Stackweaver stores. To keep that number, write it
+as Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
+digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
+string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
