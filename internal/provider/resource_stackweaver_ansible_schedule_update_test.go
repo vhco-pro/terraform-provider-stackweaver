@@ -29,16 +29,21 @@ type scheduleUpdateAPI struct {
 	description string
 	cron        string
 	config      string // the stored config JSON; "" means {}
+	playbook    bool   // a playbook_sync schedule on pb-1 instead of a job_template one
 	requests    []string
 	bodies      []map[string]any
 }
 
 func (a *scheduleUpdateAPI) doc() string {
+	typ, rel := "job_template", `"job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}`
+	if a.playbook {
+		typ, rel = "playbook_sync", `"playbook":{"data":{"id":"pb-1","type":"ansible-playbooks"}}`
+	}
 	return fmt.Sprintf(`{"data":{"id":"sch-1","type":"schedules","attributes":{
-	  "name":"nightly","schedule-type":"job_template","cron-expression":%q,
+	  "name":"nightly","schedule-type":%q,"cron-expression":%q,
 	  "timezone":"UTC","status":"enabled","description":%q,"config":%s},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
-	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, a.cron, a.description, cmp.Or(a.config, "{}"))
+	  %s}}}`, typ, a.cron, a.description, cmp.Or(a.config, "{}"), rel)
 }
 
 func (a *scheduleUpdateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +66,10 @@ func (a *scheduleUpdateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if c, ok := in.Data.Attributes["cron-expression"].(string); ok {
 			a.cron = c
+		}
+		if cfg, ok := in.Data.Attributes["config"]; ok {
+			b, _ := json.Marshal(cfg)
+			a.config = string(b)
 		}
 	case http.MethodGet:
 	default:
@@ -161,7 +170,9 @@ func TestScheduleUpdateClearsObsoleteLaunchValues(t *testing.T) {
 	if old.Limit.ValueString() != "web" {
 		t.Fatalf("upgraded limit = %v, want web", old.Limit)
 	}
-	api := &scheduleUpdateAPI{cron: "0 4 * * *"}
+	// The API holds the same playbook_sync schedule with the obsolete value the state upgraded from
+	// (R-33 F-02), so the pre-write read sees what the update clears.
+	api := &scheduleUpdateAPI{cron: "0 4 * * *", playbook: true, config: `{"limit":"web"}`}
 	r := newScheduleUpdateResource(t, api)
 	old.Description = types.StringValue("")
 	plan := old
@@ -177,6 +188,9 @@ func TestScheduleUpdateClearsObsoleteLaunchValues(t *testing.T) {
 	}
 	if cfg, ok := api.bodies[1]["config"].(map[string]any); !ok || len(cfg) != 0 {
 		t.Errorf("PATCH config = %v, want {}", api.bodies[1]["config"])
+	}
+	if api.config != "{}" {
+		t.Errorf("the API's config after the update = %s, want {}", api.config)
 	}
 	if got.ID.ValueString() != "sch-1" || !got.Limit.IsNull() {
 		t.Errorf("state id %v, limit %v; want sch-1 and null", got.ID, got.Limit)
