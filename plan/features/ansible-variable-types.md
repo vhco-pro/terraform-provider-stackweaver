@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Implementing on feat/ansible-variable-types; R-13 findings fixed at 3dff75e; waits for implementation re-review."
+status_description: "Implementing on feat/ansible-variable-types; every criterion met in R-16 except AC-02, residualised on provider #84 by the owner; waits for the final review pass."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/55
 branch: feat/ansible-variable-types
 goal: "An Ansible variable set through the provider on an inventory, host or group (`variables`), or on a job template or schedule (`extra_vars`), reaches Stackweaver and comes back into state with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
@@ -388,6 +388,7 @@ release instead. When Tasks is written, a task updates
 - [ ] AC-02: A variable value of any JSON type that another client stored on any of the five objects reads
       into Terraform state with that JSON type after a refresh and after an import, never as text; a
       configuration stating the same values plans no change.
+      Residual: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/84
 - [x] AC-03: A configured number Stackweaver cannot store exactly, at any depth of any of the five
       arguments, is refused with a provider diagnostic whose text is fixed apart from the argument's name
       and tells the user to write the value as a string, so a number or key that reaches the argument
@@ -481,6 +482,12 @@ accepted as an owner exception, as G1's option B was. The owner accepted this fe
 orchestrating session). Option B is an owner exception to the rule that only a spec review with no
 blocking finding is accepted: R-12's one blocking finding, a test fixture the API refuses to create, and
 its two should-fix findings were applied in `3830f22` without a further review.
+
+On 2026-12-14 the owner decided AC-02's residual, in their words: "#55 AC-02 residual on provider #84"
+(relayed by the orchestrating session). Every variable type reads correctly on refresh and import; what
+stays open is that importing a project-scoped inventory whose configuration sets `project_id` plans a
+replacement, because the inventory read returns no project. That gap predates this feature and is tracked
+in provider #84 and michielvha/stackweaver#1340.
 
 ## Review Log
 
