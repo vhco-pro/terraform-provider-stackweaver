@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "Implementing on feat/ansible-variable-types; every criterion met in R-16 except AC-02, residualised on provider #84 by the owner; waits for the final review pass."
+status: complete
+status_description: "Complete on feat/ansible-variable-types: every criterion met in implementation review R-18 except AC-02, residualised on provider #84 by the owner; accepted under the owner's option B exception; awaiting merge."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/55
 branch: feat/ansible-variable-types
 goal: "An Ansible variable set through the provider on an inventory, host or group (`variables`), or on a job template or schedule (`extra_vars`), reaches Stackweaver and comes back into state with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
@@ -419,11 +419,12 @@ release instead. When Tasks is written, a task updates
       schedule's `extra_vars` between plan and an apply that changes only another attribute leaves that
       apply successful, is kept in Stackweaver, and shows on the next refresh.
       Evidence: unit TestHostUpdateOptionsChangedOnly, TestGroupUpdateOptionsChangedOnly, TestScheduleUpdateConfig, the three StateAfterUpdateKeepsPlan tests and TestScheduleTypedNullExtraVarsSettles pass at 1b464c3 (the last failed before 76c9cf6: a typed-null extra_vars resent config {} and refreshed to null); TestAccStackweaverAnsibleVariables_concurrentEdit passes on slot 4 at 3dff75e and in R-15 at 434c3ca (another writer's n = 7 kept on the host, group and schedule, the apply succeeds, the refreshed plan proposes the update); rungs at 1b464c3 pass. To rerun on the slot: from a checkout of the commit, `/home/m/code/provider-acc/acc-env-fu.sh go test ./internal/provider/ -run '<test>' -count=1 -v` (slot 4: Stackweaver 235b96131 behind https://localhost:9404, fixtures in provider-acc/state-fu, a lock serializing runs).
-- [ ] AC-06: The registry pages of the five resources describe the argument as an object of any JSON
+- [x] AC-06: The registry pages of the five resources describe the argument as an object of any JSON
       values with an example holding a number, a list and a nested object and with the number limit; the
       five per-resource specs give its type as dynamic with the number limit and the upgrade; no page,
       spec or README section still says the values are strings; and the README carries the upgrade note
       of D7.
+      Evidence: manual procedure at db9b4f6: the five registry pages state that values keep their JSON type, show a number, list and nested object, and give the limit as Stackweaver's 64-bit round trip (3 and 0.1 come back unchanged; some integers above 9007199254740992, such as 9007199254740993, do not) with the late refusal at apply before the request that would send it; the five specs give the type as dynamic with that limit and the upgrade; grep for "values are strings", "becomes a string", "its JSON text" and "exactly representable" over the pages, specs, schema description and README finds nothing about these arguments; the README note covers both first-plan directions, the per-object typed-map resend, quoting and tostring(...), the VCS host's file types, the playbook-visible change and saving state before the first apply. Implementation review R-18 at db9b4f6 read the same files and found it met.
 - [x] AC-08: The schedule refuses launch values of any shape on a type other than `job_template` with its
       existing message, and on a `job_template` schedule refuses an `extra_vars` that is not an object
       with a message starting "config.extra_vars must be an object"; both refusals take precedence over
