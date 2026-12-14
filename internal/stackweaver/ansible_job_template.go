@@ -147,30 +147,30 @@ type jobTemplateResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name              string         `json:"name"`
-		Description       string         `json:"description"`
-		ExtraVars         map[string]any `json:"extra-vars"`
-		Limit             string         `json:"limit"`
-		Tags              string         `json:"tags"`
-		SkipTags          string         `json:"skip-tags"`
-		Verbosity         int            `json:"verbosity"`
-		Forks             int            `json:"forks"`
-		BecomeEnabled     bool           `json:"become-enabled"`
-		DiffMode          bool           `json:"diff-mode"`
-		ScheduleEnabled   bool           `json:"schedule-enabled"`
-		ScheduleCron      string         `json:"schedule-cron"`
-		Enabled           bool           `json:"enabled"`
-		TimeoutSeconds    int            `json:"timeout-seconds"`
-		AllowSimultaneous bool           `json:"allow-simultaneous"`
-		RetentionDays     *int           `json:"retention-days"`
-		JobSliceCount     int            `json:"job-slice-count"`
-		AllowCallbacks    bool           `json:"allow-callbacks"`
-		LaunchOnWebhook   bool           `json:"launch-on-webhook"`
-		HostConfigKey     string         `json:"host-config-key"`
-		RunImageID        *string        `json:"run-image-id"`
-		IdentityBindingID *string        `json:"identity-binding-id"`
-		CreatedAt         string         `json:"created-at"`
-		UpdatedAt         string         `json:"updated-at"`
+		Name              string        `json:"name"`
+		Description       string        `json:"description"`
+		ExtraVars         jsonVariables `json:"extra-vars"`
+		Limit             string        `json:"limit"`
+		Tags              string        `json:"tags"`
+		SkipTags          string        `json:"skip-tags"`
+		Verbosity         int           `json:"verbosity"`
+		Forks             int           `json:"forks"`
+		BecomeEnabled     bool          `json:"become-enabled"`
+		DiffMode          bool          `json:"diff-mode"`
+		ScheduleEnabled   bool          `json:"schedule-enabled"`
+		ScheduleCron      string        `json:"schedule-cron"`
+		Enabled           bool          `json:"enabled"`
+		TimeoutSeconds    int           `json:"timeout-seconds"`
+		AllowSimultaneous bool          `json:"allow-simultaneous"`
+		RetentionDays     *int          `json:"retention-days"`
+		JobSliceCount     int           `json:"job-slice-count"`
+		AllowCallbacks    bool          `json:"allow-callbacks"`
+		LaunchOnWebhook   bool          `json:"launch-on-webhook"`
+		HostConfigKey     string        `json:"host-config-key"`
+		RunImageID        *string       `json:"run-image-id"`
+		IdentityBindingID *string       `json:"identity-binding-id"`
+		CreatedAt         string        `json:"created-at"`
+		UpdatedAt         string        `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
 		Project   jsonAPIRelationship `json:"project"`
