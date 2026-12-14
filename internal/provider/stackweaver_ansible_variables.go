@@ -14,8 +14,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 // Ansible variables (an inventory's, host's or group's variables, a job template's or schedule's
@@ -346,4 +349,94 @@ func ansibleVarsEqualArray(elems []attr.Value, raw any) bool {
 		}
 	}
 	return true
+}
+
+// ansibleVarsAttribute is the schema of a variables argument: an Optional and Computed dynamic value that
+// must be an object. A caller whose argument is not computed (the schedule's extra_vars) clears Computed.
+func ansibleVarsAttribute(description string) schema.DynamicAttribute {
+	return schema.DynamicAttribute{
+		Description: description + " Values may be of any JSON type: a string, number, boolean, null, list or object. " +
+			"A number must be exactly representable as a 64-bit floating point value, the form Stackweaver stores it in; " +
+			"write a larger integer or a longer decimal as a string. May carry secret values (not encrypted at rest).",
+		Optional: true,
+		Computed: true,
+	}
+}
+
+// ansibleVarsPriorSchema is the schema version 0 state of a resource whose current schema is current: the
+// same attributes, with argument as the string map every release up to 0.7.2 declared.
+func ansibleVarsPriorSchema(current schema.Schema, argument string) schema.Schema {
+	prior := current
+	prior.Version = 0
+	prior.Attributes = make(map[string]schema.Attribute, len(current.Attributes))
+	for k, v := range current.Attributes {
+		prior.Attributes[k] = v
+	}
+	prior.Attributes[argument] = schema.MapAttribute{ElementType: types.StringType, Optional: true, Computed: true}
+	return prior
+}
+
+// ansibleVarsStringMapUpgrader upgrades state whose argument is a string map: the argument becomes an
+// object whose members are the stored strings, unchanged (a null map stays null), and every other
+// attribute is copied. It cannot know whether "3" was meant as a string, so it keeps the string; the
+// refresh after the upgrade reads the type Stackweaver holds (D5).
+func ansibleVarsStringMapUpgrader(prior schema.Schema, argument string) resource.StateUpgrader {
+	return resource.StateUpgrader{
+		PriorSchema: &prior,
+		StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+			raw, err := ansibleVarsUpgradeRaw(req.State.Raw, resp.State.Schema.Type().TerraformType(ctx), argument)
+			if err != nil {
+				resp.Diagnostics.AddError("Cannot upgrade "+argument, err.Error())
+				return
+			}
+			resp.State.Raw = raw
+		},
+	}
+}
+
+// ansibleVarsUpgradeRaw rewrites argument in the prior state value as ansibleVarsStringMapUpgrader
+// describes and returns a value of the current schema's type.
+func ansibleVarsUpgradeRaw(prior tftypes.Value, current tftypes.Type, argument string) (tftypes.Value, error) {
+	objType, ok := current.(tftypes.Object)
+	if !ok {
+		return tftypes.Value{}, fmt.Errorf("the current schema is not an object")
+	}
+	var attrs map[string]tftypes.Value
+	if err := prior.As(&attrs); err != nil {
+		return tftypes.Value{}, fmt.Errorf("reading the prior state: %w", err)
+	}
+	var stored map[string]tftypes.Value
+	upgraded := tftypes.NewValue(tftypes.DynamicPseudoType, nil)
+	if v, ok := attrs[argument]; ok && !v.IsNull() {
+		if err := v.As(&stored); err != nil {
+			return tftypes.Value{}, fmt.Errorf("reading %s: %w", argument, err)
+		}
+		typs := make(map[string]tftypes.Type, len(stored))
+		for k := range stored {
+			typs[k] = tftypes.String
+		}
+		upgraded = tftypes.NewValue(tftypes.Object{AttributeTypes: typs}, stored)
+	}
+	vals := make(map[string]tftypes.Value, len(objType.AttributeTypes))
+	for name, typ := range objType.AttributeTypes {
+		switch v, ok := attrs[name]; {
+		case name == argument:
+			vals[name] = upgraded
+		case ok:
+			vals[name] = v
+		default:
+			vals[name] = tftypes.NewValue(typ, nil)
+		}
+	}
+	return tftypes.NewValue(objType, vals), nil
+}
+
+// ansibleVarsAfterWrite is the state value of a variables argument after a create or update (D3): the
+// known planned value, whether or not the request sent it, or, when the plan left it unknown, the value
+// Stackweaver answered.
+func ansibleVarsAfterWrite(planned types.Dynamic, answered map[string]any) (types.Dynamic, error) {
+	if !planned.IsUnknown() {
+		return planned, nil
+	}
+	return ansibleVarsFromJSON(answered, types.DynamicNull())
 }

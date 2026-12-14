@@ -562,7 +562,7 @@ func TestGroupInventorySpelling(t *testing.T) {
 		t.Error("another or an unknown inventory does not count as a move")
 	}
 	plan := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: upper, Name: types.StringValue("web"),
-		Description: types.StringValue(""), Variables: types.MapNull(types.StringType), ParentID: types.StringNull(),
+		Description: types.StringValue(""), Variables: types.DynamicNull(), ParentID: types.StringNull(),
 		SourceID: types.StringNull(), CreatedAt: types.StringValue("c"), UpdatedAt: types.StringUnknown()}
 	response := plan
 	response.InventoryID = lower
@@ -650,7 +650,7 @@ func TestGroupIDSyntax(t *testing.T) {
 // spelling sends no parent relationship, so it cannot move a group another writer moved back.
 func TestGroupUpdateParentSpelling(t *testing.T) {
 	state := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
-		Description: types.StringValue(""), Variables: types.MapNull(types.StringType),
+		Description: types.StringValue(""), Variables: types.DynamicNull(),
 		ParentID: types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002"), SourceID: types.StringNull(),
 		CreatedAt: types.StringValue("c"), UpdatedAt: types.StringValue("u")}
 	plan := state

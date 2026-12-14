@@ -24,10 +24,12 @@ import (
 // its primary "stackweaver_ansible_group" name (native resources get NO tfe_
 // alias).
 var (
-	_ resource.Resource                = &resourceStackweaverAnsibleGroup{}
-	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleGroup{}
-	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleGroup{}
-	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleGroup{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleGroup{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleGroup{}
 )
 
 // NewAnsibleGroupResource is the factory registered in frameworkResources.
@@ -41,23 +43,27 @@ type resourceStackweaverAnsibleGroup struct {
 
 // modelStackweaverAnsibleGroup maps the resource schema to a struct.
 type modelStackweaverAnsibleGroup struct {
-	ID          types.String `tfsdk:"id"`
-	InventoryID types.String `tfsdk:"inventory_id"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	Variables   types.Map    `tfsdk:"variables"`
-	ParentID    types.String `tfsdk:"parent_id"`
-	SourceID    types.String `tfsdk:"source_id"`
-	CreatedAt   types.String `tfsdk:"created_at"`
-	UpdatedAt   types.String `tfsdk:"updated_at"`
+	ID          types.String  `tfsdk:"id"`
+	InventoryID types.String  `tfsdk:"inventory_id"`
+	Name        types.String  `tfsdk:"name"`
+	Description types.String  `tfsdk:"description"`
+	Variables   types.Dynamic `tfsdk:"variables"`
+	ParentID    types.String  `tfsdk:"parent_id"`
+	SourceID    types.String  `tfsdk:"source_id"`
+	CreatedAt   types.String  `tfsdk:"created_at"`
+	UpdatedAt   types.String  `tfsdk:"updated_at"`
 }
 
 // modelFromGroup maps a native group into the resource model. source_id is never
 // echoed by the backend (dynamic-source provenance), so it always reads back null
 // for a Terraform-managed group; parent_id reads back null when the group is
-// top-level.
-func modelFromGroup(ctx context.Context, g *stackweaver.AnsibleGroup) (modelStackweaverAnsibleGroup, diag.Diagnostics) {
-	vars, diags := types.MapValueFrom(ctx, types.StringType, g.Variables)
+// top-level. A variables value equal to prior as JSON keeps prior's type (D3).
+func modelFromGroup(_ context.Context, g *stackweaver.AnsibleGroup, prior types.Dynamic) (modelStackweaverAnsibleGroup, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	vars, err := ansibleVarsFromJSON(g.Variables, prior)
+	if err != nil {
+		diags.AddError("Error reading the group's variables", err.Error())
+	}
 	m := modelStackweaverAnsibleGroup{
 		ID:          types.StringValue(g.ID),
 		InventoryID: types.StringValue(g.InventoryID),
@@ -99,6 +105,8 @@ func (r *resourceStackweaverAnsibleGroup) Metadata(_ context.Context, req resour
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		// Version 1: variables became a dynamic value (plan/features/ansible-variable-types.md, D5).
+		Version:     1,
 		Description: "Manages a group within a stackweaver_ansible_inventory: a named grouping of hosts with group-level variables, optionally nested under a parent group. On a VCS inventory the API refuses creating a group, renaming it and changing its parent_id; a constructed inventory refuses creating one or changing its parent_id. Groups of a VCS inventory belong in its repository file, not in Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -137,12 +145,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
-			"variables": schema.MapAttribute{
-				Description: "Group-specific variables. May carry secret values (not encrypted at rest).",
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-			},
+			"variables": ansibleVarsAttribute("Group-specific variables, as an object of variable names to values."),
 			"parent_id": schema.StringAttribute{
 				Description: "ID of the parent group for nested groups. Changing it moves the group in place; never choose the group itself or one of its descendants: Stackweaver accepts that and the rendered inventory gets a cycle (michielvha/stackweaver#1332). On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these; the API refuses during apply: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. A malformed value fails at plan with Stackweaver's \"Invalid parent group ID\". State keeps the configured spelling of the parent's UUID, and a spelling-only change sends no parent, so it cannot move back a group another writer moved. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
 				Validators:  []validator.String{groupParentNotEmpty{}, groupParentIDSyntax},
@@ -201,6 +204,11 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Empty parent group", groupParentEmptyMessage+groupParentDetachMessage)
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -208,9 +216,9 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
+	vars, err := ansibleVarsToRequest(plan.Variables)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
 		return
 	}
 
@@ -229,9 +237,13 @@ func (r *resourceStackweaverAnsibleGroup) Create(ctx context.Context, req resour
 		return
 	}
 
-	model, d := modelFromGroup(ctx, group)
+	model, d := modelFromGroup(ctx, group, plan.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if model.Variables, err = ansibleVarsAfterWrite(plan.Variables, group.Variables); err != nil {
+		resp.Diagnostics.AddError("Error reading the group's variables", err.Error())
 		return
 	}
 	// The API answers canonical ids; a configured spelling of the same UUID stays (R-24 F-02).
@@ -267,7 +279,7 @@ func (r *resourceStackweaverAnsibleGroup) Read(ctx context.Context, req resource
 		return
 	}
 
-	model, d := modelFromGroup(ctx, group)
+	model, d := modelFromGroup(ctx, group, state.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -282,6 +294,11 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	var plan modelStackweaverAnsibleGroup
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 	// A parent removal Terraform could not see at plan, because parent_id was unknown then, is
@@ -335,7 +352,7 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 		return
 	}
 
-	model, d := modelFromGroup(ctx, group)
+	model, d := modelFromGroup(ctx, group, plan.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -454,10 +471,12 @@ func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsible
 		opts.ParentID = changedString(plan.ParentID, state.ParentID)
 	}
 	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
-		vars, d := mapVariables(ctx, plan.Variables)
-		diags.Append(d...)
+		vars, err := ansibleVarsToRequest(plan.Variables)
+		if err != nil {
+			diags.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
+		}
 		if vars == nil {
-			vars = map[string]string{}
+			vars = map[string]any{}
 		}
 		opts.Variables = vars
 	}
@@ -506,6 +525,24 @@ func (r *resourceStackweaverAnsibleGroup) Delete(ctx context.Context, req resour
 		resp.Diagnostics.AddError("Error deleting ansible group", err.Error())
 		return
 	}
+}
+
+// ValidateConfig refuses variables that are not an object, and a known number in them that Stackweaver
+// cannot store exactly (D4).
+func (r *resourceStackweaverAnsibleGroup) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var vars types.Dynamic
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("variables"), &vars)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(ansibleVarsValidate("variables", vars)...)
+}
+
+// UpgradeState upgrades schema version 0 state, whose variables are a string map (D5).
+func (r *resourceStackweaverAnsibleGroup) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	var sr resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sr)
+	return map[int64]resource.StateUpgrader{0: ansibleVarsStringMapUpgrader(ansibleVarsPriorSchema(sr.Schema, "variables"), "variables")}
 }
 
 // ImportState implements resource.ResourceWithImportState (import by id).

@@ -25,10 +25,12 @@ import (
 // its primary "stackweaver_ansible_host" name (native resources get NO tfe_
 // alias).
 var (
-	_ resource.Resource                = &resourceStackweaverAnsibleHost{}
-	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleHost{}
-	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleHost{}
-	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleHost{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleHost{}
 )
 
 // NewAnsibleHostResource is the factory registered in frameworkResources.
@@ -42,24 +44,29 @@ type resourceStackweaverAnsibleHost struct {
 
 // modelStackweaverAnsibleHost maps the resource schema to a struct.
 type modelStackweaverAnsibleHost struct {
-	ID          types.String `tfsdk:"id"`
-	InventoryID types.String `tfsdk:"inventory_id"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	Hostname    types.String `tfsdk:"hostname"`
-	Port        types.Int64  `tfsdk:"port"`
-	Variables   types.Map    `tfsdk:"variables"`
-	Enabled     types.Bool   `tfsdk:"enabled"`
-	SourceID    types.String `tfsdk:"source_id"`
-	CreatedAt   types.String `tfsdk:"created_at"`
-	UpdatedAt   types.String `tfsdk:"updated_at"`
+	ID          types.String  `tfsdk:"id"`
+	InventoryID types.String  `tfsdk:"inventory_id"`
+	Name        types.String  `tfsdk:"name"`
+	Description types.String  `tfsdk:"description"`
+	Hostname    types.String  `tfsdk:"hostname"`
+	Port        types.Int64   `tfsdk:"port"`
+	Variables   types.Dynamic `tfsdk:"variables"`
+	Enabled     types.Bool    `tfsdk:"enabled"`
+	SourceID    types.String  `tfsdk:"source_id"`
+	CreatedAt   types.String  `tfsdk:"created_at"`
+	UpdatedAt   types.String  `tfsdk:"updated_at"`
 }
 
 // modelFromHost maps a native host into the resource model. source_id is never
 // echoed by the backend (it marks dynamic-source provenance), so it always reads
-// back null for a Terraform-managed host.
-func modelFromHost(ctx context.Context, h *stackweaver.AnsibleHost) (modelStackweaverAnsibleHost, diag.Diagnostics) {
-	vars, diags := types.MapValueFrom(ctx, types.StringType, h.Variables)
+// back null for a Terraform-managed host. A variables value equal to prior as JSON
+// keeps prior's type (D3).
+func modelFromHost(_ context.Context, h *stackweaver.AnsibleHost, prior types.Dynamic) (modelStackweaverAnsibleHost, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	vars, err := ansibleVarsFromJSON(h.Variables, prior)
+	if err != nil {
+		diags.AddError("Error reading the host's variables", err.Error())
+	}
 	return modelStackweaverAnsibleHost{
 		ID:          types.StringValue(h.ID),
 		InventoryID: types.StringValue(h.InventoryID),
@@ -99,6 +106,8 @@ func (r *resourceStackweaverAnsibleHost) Metadata(_ context.Context, req resourc
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		// Version 1: variables became a dynamic value (plan/features/ansible-variable-types.md, D5).
+		Version:     1,
 		Description: "Manages a single host within a stackweaver_ansible_inventory: a named target with an optional distinct hostname/IP, SSH port, per-host variables, and an enabled flag. On a VCS inventory the API refuses creating a host, renaming it and changing its hostname or variables; a constructed inventory refuses creating one. Hosts of a VCS inventory belong in its repository file, not in Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -151,12 +160,7 @@ func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.Sc
 					int64planmodifier.UseStateForUnknown(),
 				},
 			},
-			"variables": schema.MapAttribute{
-				Description: "Host-specific variables. May carry secret values (not encrypted at rest).",
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-			},
+			"variables": ansibleVarsAttribute("Host-specific variables, as an object of variable names to values."),
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the host is included at run time. Defaults to true.",
 				Optional:    true,
@@ -197,6 +201,11 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -204,9 +213,9 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
+	vars, err := ansibleVarsToRequest(plan.Variables)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
 		return
 	}
 
@@ -227,9 +236,13 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 		return
 	}
 
-	model, d := modelFromHost(ctx, host)
+	model, d := modelFromHost(ctx, host, plan.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if model.Variables, err = ansibleVarsAfterWrite(plan.Variables, host.Variables); err != nil {
+		resp.Diagnostics.AddError("Error reading the host's variables", err.Error())
 		return
 	}
 	// The API answers canonical ids; a configured spelling of the same UUID stays (#69).
@@ -264,7 +277,7 @@ func (r *resourceStackweaverAnsibleHost) Read(ctx context.Context, req resource.
 		return
 	}
 
-	model, d := modelFromHost(ctx, host)
+	model, d := modelFromHost(ctx, host, state.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -278,6 +291,11 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 	var plan modelStackweaverAnsibleHost
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 
@@ -307,7 +325,7 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 		return
 	}
 
-	model, d := modelFromHost(ctx, host)
+	model, d := modelFromHost(ctx, host, plan.Variables)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -331,10 +349,12 @@ func hostUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleH
 		opts.Enabled = boolPointer(plan.Enabled)
 	}
 	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
-		vars, d := mapVariables(ctx, plan.Variables)
-		diags.Append(d...)
+		vars, err := ansibleVarsToRequest(plan.Variables)
+		if err != nil {
+			diags.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
+		}
 		if vars == nil {
-			vars = map[string]string{}
+			vars = map[string]any{}
 		}
 		opts.Variables = vars
 	}
@@ -432,6 +452,24 @@ func (r *resourceStackweaverAnsibleHost) ModifyPlan(ctx context.Context, req res
 	if msg := hostUnknownInventoryError(state, plan); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
 	}
+}
+
+// ValidateConfig refuses variables that are not an object, and a known number in them that Stackweaver
+// cannot store exactly (D4).
+func (r *resourceStackweaverAnsibleHost) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var vars types.Dynamic
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("variables"), &vars)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(ansibleVarsValidate("variables", vars)...)
+}
+
+// UpgradeState upgrades schema version 0 state, whose variables are a string map (D5).
+func (r *resourceStackweaverAnsibleHost) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	var sr resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sr)
+	return map[int64]resource.StateUpgrader{0: ansibleVarsStringMapUpgrader(ansibleVarsPriorSchema(sr.Schema, "variables"), "variables")}
 }
 
 // ImportState implements resource.ResourceWithImportState (import by id).

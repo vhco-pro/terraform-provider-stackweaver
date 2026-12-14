@@ -44,7 +44,7 @@ type AnsibleHost struct {
 	Description string
 	Hostname    string
 	Port        int64
-	Variables   map[string]string
+	Variables   map[string]any
 	Enabled     bool
 	CreatedAt   string
 	UpdatedAt   string
@@ -58,7 +58,7 @@ type AnsibleHostCreateOptions struct {
 	Description string
 	Hostname    string
 	Port        int64
-	Variables   map[string]string
+	Variables   map[string]any
 	// Enabled is a pointer so an omitted value defers to the server default
 	// (true) rather than forcing false.
 	Enabled *bool
@@ -71,7 +71,7 @@ type AnsibleHostUpdateOptions struct {
 	Description *string
 	Hostname    *string
 	Port        *int64
-	Variables   map[string]string
+	Variables   map[string]any
 	Enabled     *bool
 }
 
@@ -80,14 +80,14 @@ type hostResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name        string                 `json:"name"`
-		Description string                 `json:"description"`
-		Hostname    string                 `json:"hostname"`
-		Port        int64                  `json:"port"`
-		Variables   map[string]interface{} `json:"variables"`
-		Enabled     bool                   `json:"enabled"`
-		CreatedAt   string                 `json:"created-at"`
-		UpdatedAt   string                 `json:"updated-at"`
+		Name        string        `json:"name"`
+		Description string        `json:"description"`
+		Hostname    string        `json:"hostname"`
+		Port        int64         `json:"port"`
+		Variables   jsonVariables `json:"variables"`
+		Enabled     bool          `json:"enabled"`
+		CreatedAt   string        `json:"created-at"`
+		UpdatedAt   string        `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
 		Inventory jsonAPIRelationship `json:"inventory"`
@@ -102,7 +102,7 @@ func (r *hostResource) toModel() *AnsibleHost {
 		Description: r.Attributes.Description,
 		Hostname:    r.Attributes.Hostname,
 		Port:        r.Attributes.Port,
-		Variables:   stringifyVars(r.Attributes.Variables),
+		Variables:   r.Attributes.Variables,
 		Enabled:     r.Attributes.Enabled,
 		CreatedAt:   r.Attributes.CreatedAt,
 		UpdatedAt:   r.Attributes.UpdatedAt,
