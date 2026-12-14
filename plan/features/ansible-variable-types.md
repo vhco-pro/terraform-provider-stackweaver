@@ -1,281 +1,316 @@
 ---
 status: draft
-status_description: "Draft; waits for the owner's answers to Q1 (attribute shape) and Q2 (scope), then one spec review."
+status_description: "Owner answered Q1 (dynamic value) and Q2 (all five resources) on 2026-12-14; waits for its advisory spec review and the owner's acceptance."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/55
-goal: "A variable set on a Stackweaver Ansible inventory, host or group through the provider reaches Stackweaver, and comes back into state, with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
+goal: "An Ansible variable set through the provider on an inventory, host or group (`variables`), or on a job template or schedule (`extra_vars`), reaches Stackweaver and comes back into state with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
 covers:
   - internal/stackweaver/ansible_inventory.go
   - internal/stackweaver/ansible_host.go
   - internal/stackweaver/ansible_group.go
+  - internal/stackweaver/ansible_job_template.go
+  - internal/stackweaver/ansible_schedule.go
   - internal/stackweaver/ansible_inventory_test.go
   - internal/stackweaver/ansible_host_test.go
   - internal/stackweaver/ansible_group_test.go
+  - internal/stackweaver/ansible_job_template_test.go
+  - internal/stackweaver/ansible_schedule_test.go
   - internal/provider/resource_stackweaver_ansible_inventory.go
   - internal/provider/resource_stackweaver_ansible_host.go
   - internal/provider/resource_stackweaver_ansible_group.go
+  - internal/provider/resource_stackweaver_ansible_job_template.go
+  - internal/provider/resource_stackweaver_ansible_schedule.go
   - internal/provider/resource_stackweaver_ansible_inventory_test.go
   - internal/provider/resource_stackweaver_ansible_host_test.go
   - internal/provider/resource_stackweaver_ansible_group_test.go
+  - internal/provider/resource_stackweaver_ansible_job_template_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_read_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_launch_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_update_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_modifyplan_test.go
   - internal/provider/stackweaver_ansible_variables.go
   - internal/provider/stackweaver_ansible_variables_test.go
   - internal/provider/acceptance_helpers_test.go
   - website/docs/r/ansible_inventory.html.markdown
   - website/docs/r/ansible_host.html.markdown
   - website/docs/r/ansible_group.html.markdown
+  - website/docs/r/ansible_job_template.html.markdown
+  - website/docs/r/ansible_schedule.html.markdown
   - spec/resources/stackweaver_ansible_inventory.md
   - spec/resources/stackweaver_ansible_host.md
   - spec/resources/stackweaver_ansible_group.md
+  - spec/resources/stackweaver_ansible_job_template.md
+  - spec/resources/stackweaver_ansible_schedule.md
   - README.md
 ---
 
 # Plan: Ansible variables keep their JSON type
 
-The `variables` argument of `stackweaver_ansible_inventory`, `stackweaver_ansible_host` and
-`stackweaver_ansible_group` becomes a value of any JSON type, so `retries = 3` reaches Stackweaver
-as the number 3 and a nested object as an object. Existing state upgrades without losing a value.
+`variables` on `stackweaver_ansible_inventory`, `stackweaver_ansible_host` and
+`stackweaver_ansible_group`, and `extra_vars` on `stackweaver_ansible_job_template` and
+`stackweaver_ansible_schedule`, become values of any JSON type. `retries = 3` reaches Stackweaver as
+the number 3, a nested object as an object, and existing state upgrades without losing a value.
 
 ## Context
 
 ### Owner summary
 
-Today the three resources model `variables` as a map of strings. Terraform turns `retries = 3`
-into `"3"` before the provider sees it, the provider sends it as a JSON string, and Stackweaver
-stores a string. A playbook that compares `retries` with an integer, or reads a nested object,
-gets the wrong type. A number or object that another writer stored comes back into state as text.
+Today all five arguments are maps of strings. Terraform turns `retries = 3` into `"3"` before the
+provider sees it, the provider sends a JSON string, and Stackweaver stores a string, so a playbook
+comparing `retries` with an integer gets the wrong type and no list or object can be set. Reads are
+worse: the inventory, host, group and schedule turn a typed value another client stored into its JSON
+text, and the job template turns it into Go's own notation, so an object reads back as `map[a:1]` and a
+null as an empty string. Re-applying such a value would overwrite the real one.
 
-The fix changes `variables` on all three resources to a dynamic value. Configurations keep their
-current syntax: `variables = { ansible_user = "deploy", retries = 3, tags = ["web"] }` now sends a
-string, a number and a list. A value read from Stackweaver keeps its JSON type in state. Leaving
-`variables` out still settles to an empty object.
+The owner decided both open questions on 2026-12-14: "fix it everywhere and ofoucrse A". All five
+arguments become dynamic values and keep today's syntax: `{ ansible_user = "deploy", retries = 3,
+tags = ["web"] }` now sends a string, a number and a list. No configuration has to be rewritten. A
+value read from Stackweaver keeps its JSON type in state. Leaving the argument out behaves as now.
 
-Stackweaver stores every variable number as a 64-bit float, so it cannot hold an integer such as
-9007199254740993 exactly. The provider refuses such a number at plan, naming the variable and
-telling the user to write it as a string, instead of storing a rounded value and planning a change
-on every run.
+Stackweaver stores variable numbers as 64-bit floats, so it cannot hold an integer such as
+9007199254740993 exactly. The provider refuses such a number at plan, naming the variable and telling
+the user to write it as a string, instead of storing a rounded value and planning a change every run.
 
-All three resources move from schema version 0 to 1. The upgrade cannot know whether a stored
-`"3"` was meant as a string, so it keeps every stored value as the string it is, and the refresh
-that follows reads the type Stackweaver holds. A configuration of string values plans no change.
-A configuration with `retries = 3` plans one in-place update that sends the number; after that
-apply the plan is empty. A playbook that compared such a value with a string sees a number after
-that apply, and the upgrade note says so. The reverse also shows up once: a value the configuration
-writes as a string while Stackweaver holds a number plans an update to the string, which Stackweaver
-refuses on a host of a VCS inventory until the configuration uses the file's type. A 0.7.x provider cannot read upgraded state, so rolling
-back needs the state backup from before the upgrade.
+Each resource moves up one schema version: inventory, host, group and job template from 0 to 1, the
+schedule from 1 to 2 (and from 0, its 0.6.x and earlier state, straight to 2). An upgrade cannot know
+whether a stored `"3"` was meant as a string, so it keeps every stored value as the string state holds,
+and the refresh after it reads the type Stackweaver holds. A configuration of strings plans nothing. A
+configuration with `retries = 3` plans one in-place update that sends the number, after which the
+plan is empty and playbooks see a number. A value written as a string where Stackweaver holds a
+number plans an update to the string, which Stackweaver refuses on a host of a VCS inventory until the
+configuration uses the file's type. A 0.7.x provider cannot read upgraded state, so rolling back needs
+the state backup from before the upgrade.
 
-Two decisions are open for the owner: the shape of the attribute (Q1, recommended: a dynamic value
-with the current syntax) and whether job template and schedule `extra_vars` join this feature
-(Q2, recommended: their own issue, keeping this scope frozen).
-
-Planned proof: unit tests that fail first on the current code, a live acceptance test on each
-resource that reads the stored JSON type back through the API, a refusal test for inexact numbers,
-and an upgrade test from every released provider version, 0.4.0 to 0.7.2. None of it has run yet,
-and no spec review has run. Acceptance authorizes the tasks and the implementation on a feature
-branch; the PR merge stays with the orchestrator.
+Planned proof: unit tests that fail first on the current code, live acceptance tests that read each
+stored JSON type back through the API, a refusal test for inexact numbers, and upgrade tests from every
+released provider version from 0.4.0 to 0.7.2. None of it has run yet. The advisory spec review is
+pending. Acceptance authorizes the tasks and the implementation on a feature branch; the PR merge stays
+with the orchestrator.
 
 ### Background
 
-Harm: a number, boolean, list or object an Ansible variable holds is stored as a string when
-Terraform writes it, so playbooks get the wrong type, and a typed value another writer stored reads
-back as JSON text. The simplest alternative without machinery is to keep the string map and document
-that values are strings (the issue allows it), but users would still have to cast in every playbook
-and could not set a list or object at all. The design below changes one attribute type and adds one
-conversion helper and a state upgrader per resource, which is in proportion to fixing the type for
-every variable.
+Harm: a number, boolean, list or object an Ansible variable holds is stored as a string when Terraform
+writes it, and a typed value another writer stored reads back as text, or on a job template as Go
+notation that a later apply writes back over the real value. The simplest alternative without machinery
+is to keep the string maps and document that values are strings, which the issue allows; it leaves
+every playbook casting, forbids lists and objects, and leaves the job template's corrupting read. The
+design changes five attribute types, adds one shared conversion helper and adds a state upgrader per
+resource, which is in proportion to fixing every Ansible variable.
 
-Current state, at provider `origin/main` `a87593c`:
+Current state, at provider `origin/main` `6114368`:
 
-- All three resources declare `variables` as `schema.MapAttribute{ElementType: types.StringType,
-  Optional, Computed}` (`internal/provider/resource_stackweaver_ansible_inventory.go:289-294`,
-  `resource_stackweaver_ansible_host.go:154-158`, `resource_stackweaver_ansible_group.go:140-144`)
-  and set no schema `Version`, so they are at version 0.
-- `mapVariables` reads the map into `map[string]string`
-  (`resource_stackweaver_ansible_inventory.go:405-414`), and the native option structs carry
+- The inventory, host and group declare `variables` as `schema.MapAttribute{ElementType:
+  types.StringType, Optional, Computed}` (`internal/provider/resource_stackweaver_ansible_inventory.go:289-294`,
+  `resource_stackweaver_ansible_host.go:154-158`, `resource_stackweaver_ansible_group.go:140-144`) and
+  set no schema `Version`. `mapVariables` reads the map into `map[string]string`
+  (`resource_stackweaver_ansible_inventory.go:405-414`), the native option structs carry
   `Variables map[string]string` (`internal/stackweaver/ansible_inventory.go:54,87,108`,
-  `ansible_host.go:47,61,74`, `ansible_group.go:48,60,69`), so every value is sent as a JSON string.
-- On read the response attributes decode into `map[string]interface{}` and `stringifyVars` turns
-  every non-string value into its JSON text (`internal/stackweaver/ansible_inventory.go:190-205`,
-  used at `:163`, `ansible_host.go:105` and `ansible_group.go:96`). The JSON:API codec decodes with
-  plain `json.Unmarshal` (`internal/stackweaver/codec.go`, `jsonAPICodec.Unmarshal`), so numbers
-  pass through `float64`.
-- Host and group updates send `variables` only when the planned value is known and differs from
-  state, and the state after an update keeps every known planned value (`hostUpdateOptions` and
-  `hostStateAfterUpdate`, `resource_stackweaver_ansible_host.go:320,349`; `groupUpdateOptions` and
+  `ansible_host.go:47,61,74`, `ansible_group.go:48,60,69`), and `stringifyVars` turns every non-string
+  value read into its JSON text (`internal/stackweaver/ansible_inventory.go:190-205`, used at `:163`,
+  `ansible_host.go:105` and `ansible_group.go:96`).
+- The job template declares `extra_vars` the same way (`resource_stackweaver_ansible_job_template.go:280-285`)
+  at schema version 0. `mapToExtraVars` sends each value as a string (`:183-198`), and `extraVarsToMap`
+  reads a non-string value with `fmt.Sprintf("%v", v)` and a null as `""` (`:160-178`); the native
+  response decodes `extra-vars` with plain `json.Unmarshal` into `map[string]any`
+  (`internal/stackweaver/ansible_job_template.go:152,189`). An update sends `extra_vars` whenever its
+  planned value is known (`resource_stackweaver_ansible_job_template.go:572,616-617`).
+- The schedule is at schema version 1 (`scheduleSchema`, `resource_stackweaver_ansible_schedule.go:881-893`)
+  with `extra_vars` an Optional string map (`:1003-1009`) inside `scheduleLaunchValues` (`:109-114`).
+  Its read keeps a non-string value as JSON text (`scheduleLaunchValuesFromConfig`, `:150-189`), its
+  config decodes with `UseNumber` (`internal/stackweaver/ansible_schedule.go`, `scheduleConfig.UnmarshalJSON`),
+  an update sends the config only when a launch value changed (`scheduleUpdateConfig`, `:273-283`), and
+  the version 0 upgrader turns a 0.6.x `config` string into launch values, stringifying non-string
+  `extra_vars` values (`UpgradeState`, `:1072-1104`; `upgradeScheduleConfigV0`, `:815`).
+- Host and group updates send `variables` only when the planned value is known and differs from state,
+  and keep every known planned value in the state they write (`hostUpdateOptions`,
+  `hostStateAfterUpdate`, `resource_stackweaver_ansible_host.go:320,349`; `groupUpdateOptions`,
   `groupStateAfterUpdate`, `resource_stackweaver_ansible_group.go:446,469`), the D9 rule of
   `plan/features/ansible-resources-api-parity.md`, which deferred this gap as D-03.
-- Every released provider from v0.1.0 to v0.7.2 declares the same string map at schema version 0 on
-  all three resources: `git show <tag>:internal/provider/resource_stackweaver_ansible_<r>.go` for each
-  tag, checked for `Version:` and `ElementType: types.StringType` in this run.
-- The Terraform Registry lists 0.1.0, 0.2.0, 0.3.0, 0.4.0 and 0.4.1
-  (`curl https://registry.terraform.io/v1/providers/vhco-pro/stackweaver/versions`), while GitHub
-  releases v0.5.0 to v0.7.2 each carry a `linux_amd64.zip` and a `SHA256SUMS`
-  (`gh release view <tag> --json assets`).
-- The provider already serves Terraform protocol 6 through the framework (`main.go`,
-  `providerserver.NewProtocol6` and `tf6muxserver`) on terraform-plugin-framework v1.19.0 (`go.mod`)
-  and uses `schema.DynamicAttribute` in `internal/provider/data_source_outputs.go`. That data
-  source's JSON conversion is upstream code that reads numbers as `float64` and arrays as lists, so
-  this feature does not reuse it.
+- Every release from v0.4.0 to v0.7.2 declares the same string maps: the inventory, host, group and job
+  template at version 0 in all of them, the schedule at version 0 with a `config` string up to v0.6.0
+  and at version 1 with `extra_vars` from v0.7.0 (`git show <tag>:internal/provider/resource_stackweaver_ansible_<r>.go`
+  for each tag, checked for `Version:`, `ElementType: types.StringType` and `"config": schema` in this run).
+- The Terraform Registry lists 0.1.0 to 0.4.1 only
+  (`curl https://registry.terraform.io/v1/providers/vhco-pro/stackweaver/versions`); GitHub releases
+  v0.5.0 to v0.7.2 each carry a `linux_amd64.zip` and a `SHA256SUMS` (`gh release view <tag> --json assets`).
+- The provider serves protocol 6 through the framework (`main.go`, `providerserver.NewProtocol6`,
+  `tf6muxserver`) on terraform-plugin-framework v1.19.0 (`go.mod`) and already uses
+  `schema.DynamicAttribute` (`internal/provider/data_source_outputs.go`). That data source's JSON
+  conversion is upstream code that reads numbers as `float64` and arrays as lists, so it is not reused.
 
 Stackweaver side, at commit `235b96131` (the API slot 4 runs):
 
-- Variables are `InventoryVariables map[string]interface{}` in a `jsonb` column
-  (`core/models/ansible_inventory.go:25`), scanned back with `json.Unmarshal` (`:34-43`).
-- The create and update handlers bind `variables` with gin's `ShouldBindJSON`
-  (`backend/internal/api/v2/handlers/ansible/hosts.go:84,99,146,212`, `groups.go:79,99,153,217`,
-  `inventories.go:145,182,297,596`), and no API decoder enables `UseNumber` (`grep -rn UseNumber
-  backend core` finds only three unrelated files). A JSON number is therefore held as a `float64`:
+- Inventory, host and group variables are `InventoryVariables map[string]interface{}` in `jsonb`
+  (`core/models/ansible_inventory.go:25`), scanned with `json.Unmarshal` (`:34-43`); the job template's
+  `ExtraVars` uses the same type (`core/models/ansible_playbook.go:106`), and a schedule's config is
+  `ScheduleConfig map[string]interface{}` (`core/models/ansible_schedule.go:35,91`).
+- Every create and update handler binds with gin's `ShouldBindJSON` (`backend/internal/api/v2/handlers/ansible/hosts.go:146,212`,
+  `groups.go:153,217`, `inventories.go:297,596`, `playbooks.go:1028,1260` for job templates,
+  `schedules.go:140`), and no API decoder for these routes enables `UseNumber` (`grep -rn UseNumber
+  backend core` finds three unrelated files). A JSON number is held as a `float64`, so
   9007199254740993 is stored as 9007199254740992.
-- An update that carries `variables` replaces the whole object (`core/services/ansible/inventory.go:183-184`
-  for inventories; the host and group update paths assign `*variables` the same way).
+- An update carrying `variables` or `extra-vars` replaces the whole object
+  (`core/services/ansible/inventory.go:183-184,441-442,606-607`; `playbooks.go:1281-1282`). On a VCS
+  inventory a host update is refused unless its variables equal the stored ones after a `float64`
+  round trip (`checkVCSHostEdit`, `core/services/ansible/inventory.go:463-490`).
 
 ## Scope
 
-In scope:
+In scope, for `variables` on the inventory, host and group and `extra_vars` on the job template and
+schedule:
 
-- `variables` on `stackweaver_ansible_inventory`, `stackweaver_ansible_host` and
-  `stackweaver_ansible_group`: write, read, import, changed-only update and plan-time validation.
-- The native client structs and decoders for those three objects in `internal/stackweaver/`.
-- A state upgrader from schema version 0 to 1 on each of the three resources, proven from every
-  released provider version from 0.4.0 to 0.7.2.
-- The registry pages, the per-resource specs and a README upgrade note for the three resources.
+- Write, read, import and plan-time validation with JSON types.
+- The update rules they have today: changed-only `variables` on hosts and groups, changed-only config on
+  schedules, and the inventory and job template sending the argument whenever it is known.
+- The native client structs and decoders for those five objects in `internal/stackweaver/`.
+- A state upgrader on each resource, proven from every released provider version from 0.4.0 to 0.7.2.
+- The five registry pages, the five per-resource specs and the README upgrade notes.
 
 Out of scope:
 
-- `extra_vars` on `stackweaver_ansible_job_template` and `stackweaver_ansible_schedule`, pending Q2.
-- Marking `variables` sensitive or encrypting it; its description keeps saying values are not
+- Marking the arguments sensitive or encrypting them; their descriptions keep saying values are not
   encrypted at rest.
 - Any Stackweaver API change, including storing numbers beyond `float64` precision.
+- `stackweaver_ansible_job_template_variable`, which manages survey variables, not `extra_vars`.
 
-Not handled: after an import, a configuration that builds `variables` with a typed collection
-(`tomap`, `tolist`, `toset` or a module variable typed `map(...)`) plans one in-place update that
-sends the same content, because import has no configuration to take the type from; after that
-apply the plan is empty.
+Not handled: after an import, a configuration that builds one of these arguments with a typed collection
+(`tomap`, `tolist`, `toset` or a module variable typed `map(...)`) plans one in-place update that sends
+the same content, because import has no configuration to take the type from; after that apply the plan
+is empty.
 
 ## Design
 
-### D1. Attribute shape
+### D1. Attribute shape (owner decision Q1, option A)
 
-Pending Q1. The design below assumes the recommended option A, a `schema.DynamicAttribute` that is
-Optional and Computed, keeping the name `variables`. The configuration's value must be an object or
-a map; any other top-level value (a string, number, list or null element at the top) fails at plan
-with "variables must be an object of variable names to values". Its description reads "Variables as
-an object of names to values of any JSON type. Numbers must be exactly representable as a 64-bit
-floating point value. May carry secret values (not encrypted at rest)."
+Owner decision 2026-12-14, relayed by the orchestrator: "fix it everywhere and ofoucrse A". Each of the
+five arguments becomes a `schema.DynamicAttribute` with its current name and its current Optional and
+Computed flags: `variables` and the job template's `extra_vars` Optional and Computed, the schedule's
+`extra_vars` Optional. A configured value must be an object or a map at the top level; any other value
+fails at plan with "<argument> must be an object of variable names to values". Descriptions say the
+values may be of any JSON type, state the D4 number limit, and keep the existing not-encrypted-at-rest
+and merge wording.
 
 ### D2. Writing
 
-A shared helper in `internal/provider/stackweaver_ansible_variables.go` converts the planned value to
-a `map[string]any` for the request: string, bool and null keep their type, a number becomes the
-`float64` it equals (D4 guarantees it is exact), a list, set or tuple becomes a JSON array in its
-element order, and a map or object becomes a JSON object. The native option structs change to
-`Variables map[string]any`; create sends the object when the planned value is known, as now, and a
-host or group update keeps the D9 rule: `variables` is sent, whole, only when its planned value is
-known and not equal to state. The inventory update sends `variables` as it does today. `mapVariables`
-and `stringifyVars` are removed.
+A shared helper in `internal/provider/stackweaver_ansible_variables.go` converts a known value to a
+`map[string]any` for the request: strings, booleans and nulls keep their type, a number becomes the
+`float64` it equals (D4 makes that exact), a list, set or tuple becomes a JSON array in its element
+order, and a map or object becomes a JSON object. The inventory, host and group option structs change to
+`Variables map[string]any`; the job template and schedule already send `map[string]any`. `mapVariables`,
+`stringifyVars`, `mapToExtraVars` and `extraVarsToMap` are removed, and the schedule's `config` builder
+takes `extra_vars` through the helper. When each argument is sent is unchanged (Scope).
 
 ### D3. Reading
 
-The three response structs keep `variables` as `json.RawMessage` and decode it with `UseNumber`, so
-the native models carry `Variables map[string]any` holding `json.Number`, string, bool, nil,
-`[]any` and `map[string]any`. The helper builds the state value from it: a JSON object becomes an
-object value, an array a tuple, a number a `types.Number` parsed from its exact text, and null a
-dynamic null, which is how Terraform types the same literal written in HCL. An absent or null
-`variables` member reads as an empty object, as today.
+The inventory, host, group and job template responses keep the argument as `json.RawMessage` and decode
+it with `UseNumber`; the schedule config already does. The helper builds the state value from the
+decoded JSON: an object becomes an object value, an array a tuple, a number a `types.Number` parsed from
+its exact text, and null a dynamic null, which is how Terraform types the same literal written in HCL.
+An absent or null member reads as it does today: an empty object for `variables` and the job template's
+`extra_vars`, null for the schedule's `extra_vars`. The schedule keeps reading each launch key on its
+own, so an `extra_vars` that is not an object still reads as unset with Read's warning.
 
-Before replacing the state's value, read compares the two as JSON values: objects by key set and
-member, arrays by order, numbers by numeric value, strings and booleans exactly. When they are equal
-the prior value is kept with its type, so a configuration that uses `tomap()` or a module's
-`map(string)` variable does not drift on every refresh. Create and update apply the same comparison
-against the planned value, so the state they write always equals the plan when Stackweaver stored
-what was sent.
+Before replacing a value in state, read compares the state's value with the one read as JSON values:
+objects by key set and members, arrays by order, numbers by numeric value, strings and booleans exactly.
+When they are equal the state's value is kept with its type, so a configuration that uses `tomap()` or a
+module's `map(string)` variable does not drift. Create and update compare the response with the planned
+value the same way, so the state they write equals the plan whenever Stackweaver stored what was sent.
 
 ### D4. Numbers Stackweaver cannot store exactly
 
-Terraform holds numbers at arbitrary precision; Stackweaver stores a `float64`. A number in
-`variables`, at any depth, is accepted only when converting it to the nearest `float64` and back
-gives the same value. Otherwise `ValidateConfig` fails with an attribute error on that path:
-"variables.<path> is <n>, which Stackweaver cannot store exactly because it keeps numbers as 64-bit
-floating point. Write it as a string, for example \"<n>\"." Examples that pass: `3`, `-2.5e-3`,
-`0.1`, `9007199254740992`. Examples that fail: `9007199254740993`, `1e400`. A value unknown at plan is
-checked in Create and Update before any request, with the same message, as G1 does for its late
-references (`levelReferencesAtApply`).
+Terraform holds numbers at arbitrary precision; Stackweaver stores a `float64`. A number anywhere in one
+of the five arguments is accepted only when converting it to the nearest `float64` and back gives the
+same value. Otherwise `ValidateConfig` fails with an attribute error on that path: "<argument>.<path> is
+<n>, which Stackweaver cannot store exactly because it keeps numbers as 64-bit floating point. Write it
+as a string, for example \"<n>\"." Must pass: `3`, `-2.5e-3`, `0.1`, `9007199254740992`. Must fail:
+`9007199254740993`, `1e400`. A value unknown at plan is checked in Create and Update before any request,
+with the same message, as G1 does for late references (`levelReferencesAtApply`).
 
-### D5. State upgrade from version 0
+### D5. State upgrades
 
-Each resource sets schema version 1 and gains an upgrader for version 0 whose `PriorSchema` is the
-current schema with `variables` as the old string map. The framework reads older state with
-undefined attributes ignored and missing attributes set to null
+The inventory, host, group and job template set schema version 1, and the schedule version 2. Each gains
+an upgrader from every earlier version whose `PriorSchema` is that version's schema. The framework reads
+older state with undefined attributes ignored and missing attributes set to null
 (`terraform-plugin-framework@v1.19.0/internal/fwserver/server_upgraderesourcestate.go:60-64`,
-`terraform-plugin-go@v0.31.0/tftypes/value_json.go:475-510`), so one prior schema serves every
-release from 0.4.0 to 0.7.2. The upgrader writes `variables` as an object whose members are the
-stored strings, unchanged; a null map stays null and an empty map becomes an empty object. Every other
-attribute is copied. No value is dropped or reinterpreted.
+`terraform-plugin-go@v0.31.0/tftypes/value_json.go:475-510`), so one prior schema per version serves
+every release that wrote it.
 
-The next refresh then reads the types Stackweaver holds (D3). Where Stackweaver holds the string
-`"3"` and the configuration says `retries = 3`, the first plan is one in-place update that sends the
-number. A configuration whose values are strings plans nothing where Stackweaver holds strings.
-`-refresh=false` gives the same plan, because the upgraded state holds the stored strings.
+- Inventory, host, group and job template, version 0 to 1: the argument becomes an object whose members
+  are the stored strings, unchanged; a null map stays null and an empty map becomes an empty object.
+  Every other attribute is copied.
+- Schedule, version 1 to 2: `extra_vars` converts the same way; every other attribute is copied.
+- Schedule, version 0 to 2: the existing version 0 upgrade runs unchanged, including its errors for a
+  config it cannot read, and its `extra_vars` then converts as above.
 
-The reverse case also becomes visible. Where Stackweaver holds a number that another writer stored and
-the configuration writes it as a string (`retries = "3"`, which the string map forced before), the first
-plan updates it to the string. On a host of a VCS inventory, Stackweaver refuses that update with its
-409, because its variables come from the repository file and only a resend of equal values is accepted
-(`checkVCSHostEdit`, `core/services/ansible/inventory.go:463-490` at `235b96131`); the user writes the
-value with its file type (`retries = 3`). The README note says both.
+No upgrade drops or reinterprets a value. The refresh that follows reads the types Stackweaver holds
+(D3). Where Stackweaver holds `"3"` and the configuration says `retries = 3`, the first plan is one
+in-place update that sends the number. A configuration of strings plans nothing where Stackweaver holds
+strings, and `-refresh=false` gives the same plan.
 
-Rollback: Terraform refuses state whose schema version is newer than the provider's, so a 0.7.x
-provider cannot read upgraded state. The README note tells operators to keep the state backup Terraform
-writes before upgrading.
+Where Stackweaver holds a number that another writer stored and the configuration writes it as a string,
+the first plan updates it to the string. On a host of a VCS inventory Stackweaver answers that update
+with its 409, because only a resend of equal values is accepted there; the user writes the value with
+its file type (`retries = 3`). A schedule config holding an integer beyond `float64` precision, which the
+G1 upgrade kept as the text state held, now reads as the number Stackweaver stored; a configuration
+holding the original digits as a number fails D4 at plan and is written as a string instead.
+
+Rollback: Terraform refuses state whose schema version is newer than the provider's, so a 0.7.x provider
+cannot read upgraded state. The README note tells operators to keep the state backup from before the
+upgrade.
 
 ### D6. Concurrency, failure and retry
 
-An update that sends `variables` replaces Stackweaver's whole object, as it does today; D9 limits that to
-updates whose `variables` changed, and this feature keeps that rule. A refused request (a 409 on a VCS
-inventory's host, a 4xx validation error) leaves state unchanged, as today. A retry after a failed apply
-sends the same typed object, so replay is idempotent. Nothing in this feature adds a request.
+An update that sends one of these arguments replaces Stackweaver's whole object, as today, and the
+changed-only rules of Scope still limit when that happens. A refused request (a 409 on a VCS inventory's
+host, a 4xx validation error) leaves state unchanged, as today. A retry after a failed apply sends the
+same typed object, so replay is idempotent. The feature adds no request.
 
 ### D7. Documentation
 
-The registry pages `website/docs/r/ansible_{inventory,host,group}.html.markdown` describe `variables` as
-an object of any JSON values, with an example holding a number, a list and a nested object, and the
-number limit of D4. The per-resource specs change the `variables` row to `dynamic / jsonb` and add the
-D4 refusal and the upgrade to their criteria. The README gains "Upgrading from 0.7.x and earlier:
-Ansible variables keep their type", covering D5's first plan in both directions, the VCS host case, the
-playbook-visible change and rollback.
-If a release ships before this feature, the heading names that release instead.
+The five registry pages describe the argument as an object of any JSON values, with an example holding a
+number, a list and a nested object, and state the D4 limit. The five per-resource specs change the
+argument's type to `dynamic / jsonb`, add the D4 refusal and the upgrade to their criteria, and the
+schedule spec and page replace "Values are strings" and the string conversion of the 0.6.x upgrade with
+D5's behavior. The README gains "Upgrading from 0.7.x and earlier: Ansible variables keep their type",
+covering D5's first plan in both directions, the VCS host case, the playbook-visible type change and
+rollback, and its existing schedule section stops saying `extra_vars` values become strings. If a release
+ships before this feature, the heading names that release instead.
 
 ## Acceptance Criteria
 
 - [ ] AC-01: A number, boolean, null, list and nested object set in `variables` on an inventory, a host
-      and a group are stored by Stackweaver with those JSON types, as the object's `GET` route shows,
-      and the plan after apply is empty. A resource that leaves `variables` out settles to an empty
-      object with an empty plan.
-- [ ] AC-02: A variable value of any JSON type that another client stored on an inventory, host or group
-      reads into state with that JSON type; a configuration stating the same values plans no change, and
-      an import of the object reads the same values.
-- [ ] AC-03: A configured number Stackweaver cannot store exactly, at any depth of `variables`, fails at
-      plan with an error naming its path and telling the user to write it as a string, or, when unknown
-      at plan, fails at apply before any request, leaving the stored object unchanged.
+      and a group, and in `extra_vars` on a job template and a `job_template` schedule, are stored by
+      Stackweaver with those JSON types, as each object's `GET` route shows, and the plan after apply is
+      empty. A resource that leaves the argument out settles as it does today (an empty object for
+      `variables` and the job template, null for the schedule) with an empty plan.
+- [ ] AC-02: A variable value of any JSON type that another client stored on any of the five objects reads
+      into state with that JSON type, never as text; a configuration stating the same values plans no
+      change, and an import of the object reads the same values.
+- [ ] AC-03: A configured number Stackweaver cannot store exactly, at any depth of any of the five
+      arguments, fails at plan with an error naming its path and telling the user to write it as a
+      string, or, when unknown at plan, fails at apply before any request, leaving the stored object
+      unchanged.
 - [ ] AC-04: State that each released provider version 0.4.0, 0.4.1, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1
-      and 0.7.2 wrote for an inventory, a host and a group upgrades without error and without losing a
+      and 0.7.2 wrote for each of the five resources upgrades without error and without losing a
       variable. A configuration whose values are strings then plans no change; a configuration with
       `retries = 3` plans one in-place update per resource, after which Stackweaver stores a number and
       the next plan is empty.
-- [ ] AC-05: A host or group update that does not change `variables` sends no `variables` member, and one
-      that changes it sends the whole typed object.
-- [ ] AC-06: The registry pages and per-resource specs of the three resources describe `variables` as an
+- [ ] AC-05: A host or group update that does not change `variables`, and a schedule update that does not
+      change a launch value, send no `variables` member or `config`; one that changes it sends the whole
+      typed object.
+- [ ] AC-06: The registry pages and per-resource specs of the five resources describe the argument as an
       object of any JSON values with the number limit, and the README carries the upgrade note of D7.
 
 ## Test Plan
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Unit `TestAnsibleVariablesRequestBody` in `internal/stackweaver/ansible_{inventory,host,group}_test.go`: an `httptest` server captures create and update bodies; `variables` must decode to `retries` a JSON number 3, `enabled` true, `nothing` null, `list` `["a",1]` and `obj` `{"a":{"b":1.5}}`. Fails first on the current string structs. Acceptance `TestAccStackweaverAnsibleVariables_types`: one configuration with all three resources holding those values; a check reads each object with `testAccAPIRaw` `GET` and asserts the JSON types; a `PlanOnly` step expects an empty plan; a fourth host without `variables` checks state `variables = {}` and an empty plan. |
-| AC-02 | Unit `TestAnsibleVariablesFromJSON` in `internal/provider/stackweaver_ansible_variables_test.go`: each JSON type converts to the expected value, `9007199254740993` in a response keeps every digit, and a prior `map(string)` value equal as JSON is kept with its type. Fails first because the helper does not exist and `stringifyVars` returns text. Acceptance `TestAccStackweaverAnsibleVariables_otherWriter`: a check `PATCH`es each object's `variables` to `{"retries":3,"obj":{"k":[1,"x"]}}` through the API; the next step, with a configuration stating those values, expects an empty plan; an import step with `ImportStateVerify` covers `variables`. |
-| AC-03 | Unit `TestAnsibleVariablesExactNumbers`: must pass `3`, `-2.5e-3`, `0.1`, `9007199254740992`; must fail `9007199254740993` and `1e400`, at top level and nested in an object and a list, with the path in the message. Acceptance `TestAccStackweaverAnsibleVariables_inexactNumber`: a plan with `big = 9007199254740993` on a host expects the error; a step whose number comes from a `terraform_data` output unknown at plan expects the same error at apply, and a check `GET`s the host and finds its variables unchanged. |
-| AC-04 | Acceptance `TestAccStackweaverAnsibleVariables_upgrade`, one subtest per version: step 1 creates an inventory, host and group with `{ user = "deploy", retries = 3 }` through `ExternalProviders` at that version; step 2 switches to this build with the same configuration and expects, through `ConfigPlanChecks`, exactly one update per resource with `retries` a known number, applies, and `GET`s each object to find `retries` a JSON number; step 3 expects an empty plan. A second subtest per version uses only string values and expects an empty plan right after the switch. 0.4.0 and 0.4.1 come from the Registry; 0.5.0 to 0.7.2 come from a filesystem mirror a test helper builds from the GitHub release zips, each checked against its `SHA256SUMS`, through a `TF_CLI_CONFIG_FILE` the helper writes. Unit `TestAnsibleVariablesUpgradeV0`: the upgrader turns a version 0 map into an object of the same strings, keeps null and empty, and copies every other attribute. |
-| AC-05 | Unit `TestHostUpdateOptionsChangedOnly` and `TestGroupUpdateOptionsChangedOnly`, extended: equal typed values give no `Variables`; a changed number gives the whole typed object. Acceptance `TestAccStackweaverAnsibleHost_changedOnly` and `TestAccStackweaverAnsibleGroup_changedOnly` pass unchanged. |
-| AC-06 | Manual procedure at the feature head: read the three registry pages, the three per-resource specs and the README; each page and spec states that `variables` takes any JSON values, shows an example with a number, a list and a nested object and states the D4 limit; the README holds the D7 note with the first-plan update in both directions, the VCS host case, the playbook-visible type change and the rollback instruction. |
+| AC-01 | Unit `TestAnsibleVariablesRequestBody` in `internal/stackweaver/ansible_{inventory,host,group,job_template,schedule}_test.go`: an `httptest` server captures create and update bodies; the argument must decode to `retries` a JSON number 3, `enabled` true, `nothing` null, `list` `["a",1]` and `obj` `{"a":{"b":1.5}}`. Fails first on the inventory, host and group string structs; on the job template and schedule it fails first through the provider-side unit `TestAnsibleVariablesToRequest` in `internal/provider/stackweaver_ansible_variables_test.go`, which converts the planned value. Acceptance `TestAccStackweaverAnsibleVariables_types`: one configuration with all five resources holding those values; a check reads each object with `testAccAPIRaw` `GET` and asserts the JSON types; a `PlanOnly` step expects an empty plan; a host and a job template without the argument check state `{}`, a schedule without it checks null, and the plan stays empty. |
+| AC-02 | Unit `TestAnsibleVariablesFromJSON` in `internal/provider/stackweaver_ansible_variables_test.go`: each JSON type converts to the expected value, `9007199254740993` in a response keeps every digit, and a prior `map(string)` value equal as JSON is kept with its type. Unit `TestJobTemplateExtraVarsRead`: a response holding `{"obj":{"a":1},"n":null}` reads as an object and a null, not `map[a:1]` and `""`. Both fail first. Acceptance `TestAccStackweaverAnsibleVariables_otherWriter`: a check `PATCH`es each of the five objects through the API to `{"retries":3,"obj":{"k":[1,"x"]}}` (the schedule through its `config.extra_vars`); the next step, with a configuration stating those values, expects an empty plan; an import step with `ImportStateVerify` covers the argument. |
+| AC-03 | Unit `TestAnsibleVariablesExactNumbers`: must pass `3`, `-2.5e-3`, `0.1`, `9007199254740992`; must fail `9007199254740993` and `1e400`, at top level and nested in an object and a list, with the argument and path in the message. Acceptance `TestAccStackweaverAnsibleVariables_inexactNumber`: a plan with `big = 9007199254740993` on each of the five resources expects the error; a step whose number comes from a `terraform_data` output unknown at plan expects the same error at apply on a host and a job template, and a check `GET`s them and finds the argument unchanged. |
+| AC-04 | Acceptance `TestAccStackweaverAnsibleVariables_upgrade`, one subtest per version: step 1 creates an inventory, host, group, job template and `job_template` schedule with `{ user = "deploy", retries = 3 }` through `ExternalProviders` at that version (the schedule as `config = jsonencode({extra_vars = {...}})` for 0.4.0 to 0.6.0); step 2 switches to this build with the same values (the schedule as `extra_vars`) and expects, through `ConfigPlanChecks`, exactly one update per resource with `retries` a known number, applies, and `GET`s each object to find `retries` a JSON number; step 3 expects an empty plan. A second subtest per version uses only string values and expects an empty plan right after the switch. 0.4.0 and 0.4.1 come from the Registry; 0.5.0 to 0.7.2 come from a filesystem mirror a test helper in `acceptance_helpers_test.go` builds from the GitHub release zips, each checked against its `SHA256SUMS`, through a `TF_CLI_CONFIG_FILE` it writes. Unit `TestAnsibleVariablesUpgrade`: each upgrader turns a stored string map into an object of the same strings, keeps null and empty, copies every other attribute, and the schedule's version 0 path still fails on an unreadable config. |
+| AC-05 | Unit `TestHostUpdateOptionsChangedOnly`, `TestGroupUpdateOptionsChangedOnly` and the schedule's `scheduleUpdateConfig` test in `resource_stackweaver_ansible_schedule_launch_test.go`, extended: equal typed values send nothing; a changed number sends the whole typed object. Acceptance `TestAccStackweaverAnsibleHost_changedOnly` and `TestAccStackweaverAnsibleGroup_changedOnly` pass unchanged. |
+| AC-06 | Manual procedure at the feature head: read the five registry pages, the five per-resource specs and the README; each page and spec states that the argument takes any JSON values, shows an example with a number, a list and a nested object and states the D4 limit; no page, spec or README section still says the values are strings; the README holds the D7 note with the first-plan update in both directions, the VCS host case, the playbook-visible type change and the rollback instruction. |
 
 ## Tasks
 
@@ -283,30 +318,7 @@ None yet; written once the document is planned.
 
 ## Open Questions
 
-### Q1: How should `variables` take typed values?
-
-**Recommendation:** A. Dynamic value. Configurations keep today's syntax and gain numbers, lists and
-objects, with no rewrite.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Dynamic value** (`variables = { retries = 3, tags = ["web"] }`) | Current configurations keep working unchanged; values keep their HCL type; plan output shows each variable | A conversion helper with JSON-equality on read, and the one-update import limit in Scope |
-| **B. JSON string** (`variables = jsonencode({ retries = 3 })`) | Familiar pattern (like policy documents elsewhere); normalized JSON comparison is simple | Every existing configuration must be rewritten to `jsonencode(...)`; plan output shows one JSON string |
-
-**Why this is yours:** both meet the goal, but they set different public syntax for three resources,
-and B forces every user to edit their configuration.
-
-### Q2: Should job template and schedule `extra_vars` get the same fix in this feature?
-
-**Recommendation:** A. Their own issue. The schedule's `extra_vars` upgrade shipped only in 0.7.x, and
-keeping this feature to the three resources the issue names keeps its scope frozen.
-
-| Option | You get | It costs |
-| --- | --- | --- |
-| **A. Own issue** | This feature stays at three resources; `extra_vars` gets its own spec, upgrade and tests | `extra_vars` keeps the string conversion until that issue ships |
-| **B. Join this feature** | One release fixes every Ansible variable type and carries one upgrade note | Two more resources, a second schedule upgrade (version 1 to 2) and more upgrade tests in this feature |
-
-**Why this is yours:** scope. Both meet this issue's goal; the choice decides what ships together.
+None.
 
 ## Review Log
 
