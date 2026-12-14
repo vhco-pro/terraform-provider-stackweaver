@@ -66,6 +66,7 @@ type modelStackweaverAnsibleInventory struct {
 	CreatedAt               types.String `tfsdk:"created_at"`
 	UpdatedAt               types.String `tfsdk:"updated_at"`
 	IdentityBindingID       types.String `tfsdk:"identity_binding_id"`
+	SyncSchedulable         types.Bool   `tfsdk:"sync_schedulable"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
@@ -102,6 +103,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 		LastSyncLog:             types.StringValue(inv.LastSyncLog),
 		CreatedAt:               types.StringValue(inv.CreatedAt),
 		UpdatedAt:               types.StringValue(inv.UpdatedAt),
+		SyncSchedulable:         types.BoolValue(inv.SyncSchedulable),
 	}
 
 	// The backend reports input-inventories only for constructed inventories
@@ -285,6 +287,10 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 					stringplanmodifier.RequiresReplace(),
 					stringplanmodifier.UseStateForUnknown(),
 				},
+			},
+			"sync_schedulable": schema.BoolAttribute{
+				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. False on a Stackweaver API that does not report it.",
+				Computed:    true,
 			},
 			"variables": schema.MapAttribute{
 				Description: "Global inventory variables. May carry secret values (not encrypted at rest).",
