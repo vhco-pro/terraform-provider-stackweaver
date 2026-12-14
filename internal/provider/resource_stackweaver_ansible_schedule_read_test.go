@@ -210,7 +210,7 @@ func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 		ExtraVars: testDyn(t, map[string]attr.Value{"big": types.StringValue("9007199254740993")}),
 		Limit:     types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
 	}
-	cfg, err := configured.config(context.Background())
+	cfg, err := configured.config()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -339,7 +339,7 @@ func (r *resourceStackweaverAnsibleGroup) Update(ctx context.Context, req resour
 	}
 
 	id := state.ID.ValueString()
-	options, d := groupUpdateOptions(ctx, plan, state)
+	options, d := groupUpdateOptions(plan, state)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -460,7 +460,7 @@ func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req re
 // groupUpdateOptions sends only the attributes whose known planned value differs from the state
 // (D9). A removed parent never reaches here: ModifyPlan refuses it, because the API has no way to
 // detach a group.
-func groupUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
+func groupUpdateOptions(plan, state modelStackweaverAnsibleGroup) (stackweaver.AnsibleGroupUpdateOptions, diag.Diagnostics) {
 	var opts stackweaver.AnsibleGroupUpdateOptions
 	var diags diag.Diagnostics
 	opts.Name = changedString(plan.Name, state.Name)

@@ -312,7 +312,7 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 	}
 
 	id := state.ID.ValueString()
-	options, d := hostUpdateOptions(ctx, plan, state)
+	options, d := hostUpdateOptions(plan, state)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -335,7 +335,7 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 
 // hostUpdateOptions sends only the attributes whose known planned value differs from the state
 // (D9), so an update never overwrites a value another writer, such as a sync, stored since.
-func hostUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleHost) (stackweaver.AnsibleHostUpdateOptions, diag.Diagnostics) {
+func hostUpdateOptions(plan, state modelStackweaverAnsibleHost) (stackweaver.AnsibleHostUpdateOptions, diag.Diagnostics) {
 	var opts stackweaver.AnsibleHostUpdateOptions
 	var diags diag.Diagnostics
 	opts.Name = changedString(plan.Name, state.Name)

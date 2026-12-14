@@ -656,7 +656,7 @@ func TestGroupUpdateParentSpelling(t *testing.T) {
 	plan := state
 	plan.ParentID = types.StringValue("5C1E0A3E-7D42-4B8F-9A10-000000000002")
 	plan.Description = types.StringValue("changed")
-	opts, d := groupUpdateOptions(context.Background(), plan, state)
+	opts, d := groupUpdateOptions(plan, state)
 	if d.HasError() {
 		t.Fatal(d)
 	}
@@ -664,7 +664,7 @@ func TestGroupUpdateParentSpelling(t *testing.T) {
 		t.Errorf("a spelling-only parent change sends parent %q, want none", *opts.ParentID)
 	}
 	plan.ParentID = types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000003")
-	if opts, _ := groupUpdateOptions(context.Background(), plan, state); opts.ParentID == nil {
+	if opts, _ := groupUpdateOptions(plan, state); opts.ParentID == nil {
 		t.Error("another parent sends nothing, want the new parent")
 	}
 }

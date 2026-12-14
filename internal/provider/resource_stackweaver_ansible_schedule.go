@@ -135,7 +135,7 @@ func (lv scheduleLaunchValues) any() bool {
 
 // config builds the config object: an empty, non-nil map when no value is set, so an update
 // always replaces the stored config.
-func (lv scheduleLaunchValues) config(ctx context.Context) (map[string]any, error) {
+func (lv scheduleLaunchValues) config() (map[string]any, error) {
 	out := map[string]any{}
 	if !lv.ExtraVars.IsNull() && !lv.ExtraVars.IsUnknown() && !lv.ExtraVars.IsUnderlyingValueNull() {
 		vars, err := ansibleVarsToRequest(lv.ExtraVars)
@@ -292,12 +292,12 @@ func scheduleExtraVarsErrors(typ types.String, extra types.Dynamic) diag.Diagnos
 // launch values match state, so values the API holds stay as stored (a number in extra_vars is not
 // rewritten as a string); otherwise the full object, {} when no value is left, so removing a value
 // removes it on the server.
-func scheduleUpdateConfig(ctx context.Context, plan, state scheduleLaunchValues) (map[string]any, error) {
+func scheduleUpdateConfig(plan, state scheduleLaunchValues) (map[string]any, error) {
 	if scheduleExtraVarsSame(plan.ExtraVars, state.ExtraVars) && plan.Limit.Equal(state.Limit) &&
 		plan.Tags.Equal(state.Tags) && plan.SkipTags.Equal(state.SkipTags) {
 		return nil, nil
 	}
-	return plan.config(ctx)
+	return plan.config()
 }
 
 // scheduleExtraVarsSame reports whether two extra_vars values are the same launch value: equal, or both
@@ -1186,7 +1186,7 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		return
 	}
 
-	config, err := plan.launchValues().config(ctx)
+	config, err := plan.launchValues().config()
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return
@@ -1293,7 +1293,7 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		return
 	}
 
-	config, err := scheduleUpdateConfig(ctx, plan.launchValues(), state.launchValues())
+	config, err := scheduleUpdateConfig(plan.launchValues(), state.launchValues())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
 		return

@@ -38,10 +38,9 @@ func testHostModel(description, hostname string) modelStackweaverAnsibleHost {
 // TestHostUpdateOptionsChangedOnly pins D9: only attributes whose known planned value differs from
 // state are sent.
 func TestHostUpdateOptionsChangedOnly(t *testing.T) {
-	ctx := context.Background()
 	state := testHostModel("old", "10.0.0.1")
 	plan := testHostModel("new", "10.0.0.1")
-	opts, diags := hostUpdateOptions(ctx, plan, state)
+	opts, diags := hostUpdateOptions(plan, state)
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
@@ -53,7 +52,7 @@ func TestHostUpdateOptionsChangedOnly(t *testing.T) {
 	}
 
 	plan.Variables = types.DynamicUnknown()
-	opts, _ = hostUpdateOptions(ctx, plan, state)
+	opts, _ = hostUpdateOptions(plan, state)
 	if opts.Variables != nil {
 		t.Errorf("an unknown planned variables value was sent: %v", opts.Variables)
 	}
@@ -63,11 +62,11 @@ func TestHostUpdateOptionsChangedOnly(t *testing.T) {
 		return types.DynamicValue(testObject(t, map[string]attr.Value{"retries": testNumber(t, n), "user": types.StringValue("deploy")}))
 	}
 	state.Variables, plan.Variables = typed("3"), typed("3")
-	if opts, _ = hostUpdateOptions(ctx, plan, state); opts.Variables != nil {
+	if opts, _ = hostUpdateOptions(plan, state); opts.Variables != nil {
 		t.Errorf("equal typed variables were sent: %v", opts.Variables)
 	}
 	plan.Variables = typed("4")
-	opts, _ = hostUpdateOptions(ctx, plan, state)
+	opts, _ = hostUpdateOptions(plan, state)
 	if want := map[string]any{"retries": float64(4), "user": "deploy"}; !reflect.DeepEqual(opts.Variables, want) {
 		t.Errorf("changed typed variables sent %#v, want %#v", opts.Variables, want)
 	}
@@ -104,7 +103,6 @@ func TestHostStateAfterUpdateKeepsPlan(t *testing.T) {
 
 // TestGroupUpdateOptionsChangedOnly pins D9 for groups.
 func TestGroupUpdateOptionsChangedOnly(t *testing.T) {
-	ctx := context.Background()
 	vars := types.DynamicValue(types.ObjectValueMust(map[string]attr.Type{}, map[string]attr.Value{}))
 	state := modelStackweaverAnsibleGroup{
 		ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
@@ -113,7 +111,7 @@ func TestGroupUpdateOptionsChangedOnly(t *testing.T) {
 	}
 	plan := state
 	plan.Description = types.StringValue("new")
-	opts, diags := groupUpdateOptions(ctx, plan, state)
+	opts, diags := groupUpdateOptions(plan, state)
 	if diags.HasError() {
 		t.Fatal(diags)
 	}
@@ -121,7 +119,7 @@ func TestGroupUpdateOptionsChangedOnly(t *testing.T) {
 		t.Errorf("options = %+v, want only description", opts)
 	}
 	plan.ParentID = types.StringNull()
-	opts, _ = groupUpdateOptions(ctx, plan, state)
+	opts, _ = groupUpdateOptions(plan, state)
 	if opts.ParentID == nil || *opts.ParentID != "" {
 		t.Errorf("removed parent: parent_id = %v, want \"\"", opts.ParentID)
 	}
@@ -132,11 +130,11 @@ func TestGroupUpdateOptionsChangedOnly(t *testing.T) {
 		return types.DynamicValue(testObject(t, map[string]attr.Value{"retries": testNumber(t, n), "tags": testTuple(t, types.StringValue("web"))}))
 	}
 	state.Variables, plan.Variables = typed("3"), typed("3")
-	if opts, _ = groupUpdateOptions(ctx, plan, state); opts.Variables != nil {
+	if opts, _ = groupUpdateOptions(plan, state); opts.Variables != nil {
 		t.Errorf("equal typed variables were sent: %v", opts.Variables)
 	}
 	plan.Variables = typed("4")
-	opts, _ = groupUpdateOptions(ctx, plan, state)
+	opts, _ = groupUpdateOptions(plan, state)
 	if want := map[string]any{"retries": float64(4), "tags": []any{"web"}}; !reflect.DeepEqual(opts.Variables, want) {
 		t.Errorf("changed typed variables sent %#v, want %#v", opts.Variables, want)
 	}

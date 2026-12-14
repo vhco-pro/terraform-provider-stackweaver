@@ -20,12 +20,11 @@ import (
 )
 
 func TestScheduleLaunchConfig(t *testing.T) {
-	ctx := context.Background()
 	none := scheduleLaunchValues{
 		ExtraVars: types.DynamicNull(), Limit: types.StringNull(),
 		Tags: types.StringNull(), SkipTags: types.StringNull(),
 	}
-	got, err := none.config(ctx)
+	got, err := none.config()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +37,7 @@ func TestScheduleLaunchConfig(t *testing.T) {
 		ExtraVars: vars, Limit: types.StringValue("web"),
 		Tags: types.StringValue("deploy"), SkipTags: types.StringValue(""),
 	}
-	got, err = all.config(ctx)
+	got, err = all.config()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +138,6 @@ func TestScheduleInventorySyncTargetRule(t *testing.T) {
 // so the stored values, numbers included, stay as the API holds them; a changed value sends the full
 // object, and removing the last value sends an empty one.
 func TestScheduleUpdateConfig(t *testing.T) {
-	ctx := context.Background()
 	vars := func(v string) types.Dynamic {
 		return testDyn(t, map[string]attr.Value{"retries": testNumber(t, v)})
 	}
@@ -153,20 +151,20 @@ func TestScheduleUpdateConfig(t *testing.T) {
 		return lv
 	}
 
-	got, err := scheduleUpdateConfig(ctx, withVars("3"), withVars("3"))
+	got, err := scheduleUpdateConfig(withVars("3"), withVars("3"))
 	if err != nil || got != nil {
 		t.Errorf("unchanged launch values: config = %#v, %v, want nil (omitted)", got, err)
 	}
-	got, err = scheduleUpdateConfig(ctx, none, none)
+	got, err = scheduleUpdateConfig(none, none)
 	if err != nil || got != nil {
 		t.Errorf("no launch values before or after: config = %#v, %v, want nil (omitted)", got, err)
 	}
-	got, err = scheduleUpdateConfig(ctx, withVars("4"), withVars("3"))
+	got, err = scheduleUpdateConfig(withVars("4"), withVars("3"))
 	want := map[string]any{"extra_vars": map[string]any{"retries": float64(4)}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("changed value: config = %#v, %v, want %#v", got, err, want)
 	}
-	got, err = scheduleUpdateConfig(ctx, none, withVars("3"))
+	got, err = scheduleUpdateConfig(none, withVars("3"))
 	if err != nil || got == nil || len(got) != 0 {
 		t.Errorf("last value removed: config = %#v, %v, want an empty, non-nil map", got, err)
 	}
@@ -494,7 +492,7 @@ func TestScheduleTypedNullExtraVarsIsOmitted(t *testing.T) {
 		t.Errorf("playbook_sync with extra_vars = tomap(null): %v, want no refusal", d)
 	}
 	lv := scheduleLaunchValues{ExtraVars: typedNull, Limit: types.StringValue("web"), Tags: types.StringNull(), SkipTags: types.StringNull()}
-	cfg, err := lv.config(context.Background())
+	cfg, err := lv.config()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +512,7 @@ func TestScheduleTypedNullExtraVarsSettles(t *testing.T) {
 	none := scheduleLaunchValues{ExtraVars: types.DynamicNull(), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull()}
 	planned := none
 	planned.ExtraVars = typedNull
-	if cfg, err := scheduleUpdateConfig(context.Background(), planned, none); err != nil || cfg != nil {
+	if cfg, err := scheduleUpdateConfig(planned, none); err != nil || cfg != nil {
 		t.Errorf("typed null against null: config = %#v, %v; want nothing sent", cfg, err)
 	}
 	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
