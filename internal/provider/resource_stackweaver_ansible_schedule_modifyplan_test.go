@@ -85,7 +85,7 @@ func scheduleModifyPlan(t *testing.T, api *modifyPlanAPI, state, plan modelStack
 	r := &resourceStackweaverAnsibleSchedule{}
 	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &resource.ConfigureResponse{})
 	ctx := context.Background()
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	p, s := tfsdk.Plan{Schema: sch}, tfsdk.State{Schema: sch}
 	if d := p.Set(ctx, plan); d.HasError() {
 		t.Fatal(d)

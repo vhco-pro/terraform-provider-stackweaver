@@ -211,7 +211,7 @@ func TestSyncTimeoutRefusedAtPlan(t *testing.T) {
 // plan; at apply, a value that resolved to null passes and one that resolved to a value is refused
 // before any write.
 func TestScheduleLaunchValueUnknownAtPlan(t *testing.T) {
-	unknown := scheduleLaunchValues{ExtraVars: types.MapNull(types.StringType), Limit: types.StringUnknown(), Tags: types.StringNull(), SkipTags: types.StringNull()}
+	unknown := scheduleLaunchValues{ExtraVars: types.DynamicNull(), Limit: types.StringUnknown(), Tags: types.StringNull(), SkipTags: types.StringNull()}
 	if msg := scheduleLaunchValuesConfigError(types.StringValue("playbook_sync"), unknown.any()); msg != "" {
 		t.Errorf("an unknown limit on a playbook_sync schedule refused at plan: %q", msg)
 	}
@@ -390,7 +390,7 @@ func TestScheduleTargetSyntax(t *testing.T) {
 // TestScheduleTypeOneOf pins R-21 F-02: a known type other than the API's five fails at plan, so a
 // typo in a replacement keeps the schedule.
 func TestScheduleTypeOneOf(t *testing.T) {
-	typeAttr, ok := scheduleSchema(1).Attributes["type"].(rschema.StringAttribute)
+	typeAttr, ok := scheduleSchema(2).Attributes["type"].(rschema.StringAttribute)
 	if !ok {
 		t.Fatal("type is missing")
 	}
@@ -452,7 +452,7 @@ func TestScheduleOnlyMatchingTargetReplaces(t *testing.T) {
 // TestScheduleNameNotEmpty pins R-22 F-02: a known empty name fails at plan, so neither a create nor
 // an in-place update can store one, and no later replacement meets the API's create-time refusal.
 func TestScheduleNameNotEmpty(t *testing.T) {
-	nameAttr, ok := scheduleSchema(1).Attributes["name"].(rschema.StringAttribute)
+	nameAttr, ok := scheduleSchema(2).Attributes["name"].(rschema.StringAttribute)
 	if !ok {
 		t.Fatal("name is missing")
 	}
@@ -492,7 +492,7 @@ func TestNameLengthCountsCodePoints(t *testing.T) {
 		}
 		return true
 	}
-	sched := scheduleSchema(1).Attributes
+	sched := scheduleSchema(2).Attributes
 	var gresp resource.SchemaResponse
 	NewAnsibleGroupResource().Schema(context.Background(), resource.SchemaRequest{}, &gresp)
 	group := gresp.Schema.Attributes
@@ -562,7 +562,7 @@ func TestGroupInventorySpelling(t *testing.T) {
 		t.Error("another or an unknown inventory does not count as a move")
 	}
 	plan := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: upper, Name: types.StringValue("web"),
-		Description: types.StringValue(""), Variables: types.MapNull(types.StringType), ParentID: types.StringNull(),
+		Description: types.StringValue(""), Variables: types.DynamicNull(), ParentID: types.StringNull(),
 		SourceID: types.StringNull(), CreatedAt: types.StringValue("c"), UpdatedAt: types.StringUnknown()}
 	response := plan
 	response.InventoryID = lower
@@ -575,7 +575,7 @@ func TestGroupInventorySpelling(t *testing.T) {
 // resolves only at apply, before any request on create and update; Stackweaver's update would store ""
 // and its create refuses it. Leaving timezone out keeps the UTC default.
 func TestScheduleTimezoneNotEmpty(t *testing.T) {
-	tz, ok := scheduleSchema(1).Attributes["timezone"].(rschema.StringAttribute)
+	tz, ok := scheduleSchema(2).Attributes["timezone"].(rschema.StringAttribute)
 	if !ok {
 		t.Fatal("timezone is missing")
 	}
@@ -650,13 +650,13 @@ func TestGroupIDSyntax(t *testing.T) {
 // spelling sends no parent relationship, so it cannot move a group another writer moved back.
 func TestGroupUpdateParentSpelling(t *testing.T) {
 	state := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
-		Description: types.StringValue(""), Variables: types.MapNull(types.StringType),
+		Description: types.StringValue(""), Variables: types.DynamicNull(),
 		ParentID: types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002"), SourceID: types.StringNull(),
 		CreatedAt: types.StringValue("c"), UpdatedAt: types.StringValue("u")}
 	plan := state
 	plan.ParentID = types.StringValue("5C1E0A3E-7D42-4B8F-9A10-000000000002")
 	plan.Description = types.StringValue("changed")
-	opts, d := groupUpdateOptions(context.Background(), plan, state)
+	opts, d := groupUpdateOptions(plan, state)
 	if d.HasError() {
 		t.Fatal(d)
 	}
@@ -664,7 +664,7 @@ func TestGroupUpdateParentSpelling(t *testing.T) {
 		t.Errorf("a spelling-only parent change sends parent %q, want none", *opts.ParentID)
 	}
 	plan.ParentID = types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000003")
-	if opts, _ := groupUpdateOptions(context.Background(), plan, state); opts.ParentID == nil {
+	if opts, _ := groupUpdateOptions(plan, state); opts.ParentID == nil {
 		t.Error("another parent sends nothing, want the new parent")
 	}
 }

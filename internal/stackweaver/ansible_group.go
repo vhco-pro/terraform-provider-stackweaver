@@ -45,7 +45,7 @@ type AnsibleGroup struct {
 	ParentID    string
 	Name        string
 	Description string
-	Variables   map[string]string
+	Variables   map[string]any
 	CreatedAt   string
 	UpdatedAt   string
 }
@@ -57,7 +57,7 @@ type AnsibleGroupCreateOptions struct {
 	InventoryID string
 	Name        string
 	Description string
-	Variables   map[string]string
+	Variables   map[string]any
 	ParentID    string
 }
 
@@ -66,7 +66,7 @@ type AnsibleGroupCreateOptions struct {
 type AnsibleGroupUpdateOptions struct {
 	Name        *string
 	Description *string
-	Variables   map[string]string
+	Variables   map[string]any
 	ParentID    *string
 }
 
@@ -75,11 +75,11 @@ type groupResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name        string                 `json:"name"`
-		Description string                 `json:"description"`
-		Variables   map[string]interface{} `json:"variables"`
-		CreatedAt   string                 `json:"created-at"`
-		UpdatedAt   string                 `json:"updated-at"`
+		Name        string        `json:"name"`
+		Description string        `json:"description"`
+		Variables   jsonVariables `json:"variables"`
+		CreatedAt   string        `json:"created-at"`
+		UpdatedAt   string        `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
 		Inventory jsonAPIRelationship `json:"inventory"`
@@ -93,7 +93,7 @@ func (r *groupResource) toModel() *AnsibleGroup {
 		ID:          r.ID,
 		Name:        r.Attributes.Name,
 		Description: r.Attributes.Description,
-		Variables:   stringifyVars(r.Attributes.Variables),
+		Variables:   r.Attributes.Variables,
 		CreatedAt:   r.Attributes.CreatedAt,
 		UpdatedAt:   r.Attributes.UpdatedAt,
 	}

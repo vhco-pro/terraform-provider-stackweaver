@@ -46,7 +46,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `name` | string | Required | no | - | no | not-null; unique within org; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `type` | string | Optional+Computed | **yes** | `static` | no | `static` \| `dynamic` \| `vcs` \| `constructed`; **not in update body → ForceNew** |
-| `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | global inventory variables; may carry secret values (not encrypted at rest) |
+| `variables` | dynamic / jsonb | Optional+Computed | no | `{}` | no | global inventory variables, an object; values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or, when it is unknown at plan, at apply before the request that would send it (in a destroy-first replacement Terraform may already have deleted the old object), with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4); may carry secret values (not encrypted at rest) |
 | `source` | string | Optional | no | `""` | no | deprecated for VCS inventories; plugin config / legacy VCS URL |
 | `vcs_connection_id` | string (uuid) | Optional | no | - | no | `relationships.vcs_connection`; GitHub-App VCS connection |
 | `vcs_repository` | string | Optional | no | `""` | no | `"owner/repo"` (type `vcs`) |
@@ -101,6 +101,7 @@ marshalling; confirm exact keys against the handler at implement time.
    (`project_id` unset) is null-scoped and both re-`plan` clean.
 6. For `type="constructed"`, `input_inventory_ids` round-trips as an ordered set of inventory ids.
 7. `destroy` removes it; a subsequent `GET /ansible/inventories/:id` returns 404.
+8. `variables` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `variables = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
 
 ## Runtime criterion
 

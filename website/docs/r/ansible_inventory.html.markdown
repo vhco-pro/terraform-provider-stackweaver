@@ -25,6 +25,13 @@ resource "stackweaver_ansible_inventory" "production" {
   organization = "my-org"
   name         = "production"
   type         = "static"
+
+  variables = {
+    ansible_user    = "deploy"
+    ntp_servers     = ["0.pool.ntp.org", "1.pool.ntp.org"]
+    max_connections = 200
+    proxy           = { host = "proxy.internal", port = 3128 }
+  }
 }
 ```
 
@@ -74,7 +81,8 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the inventory.
 * `type` - (Optional) Inventory type: `static` (default), `dynamic`, `vcs`, or
   `constructed`. Changing this forces a new inventory to be created.
-* `variables` - (Optional) Map of global inventory variables. May carry secret
+* `variables` - (Optional) Object of global inventory variables. Each value keeps its JSON type: a string,
+  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan or, when the number is only known during apply, at apply before the request that would send it; in a destroy-first replacement Terraform may already have deleted the old object by then. May carry secret
   values (not encrypted at rest).
 * `source` - (Optional) Plugin config or legacy VCS URL. Deprecated for VCS
   inventories.

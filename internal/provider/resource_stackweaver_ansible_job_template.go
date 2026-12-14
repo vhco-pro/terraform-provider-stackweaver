@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -24,9 +23,11 @@ import (
 // internal/stackweaver client, registered only under its primary
 // "stackweaver_ansible_job_template" name (native resources get NO tfe_ alias).
 var (
-	_ resource.Resource                = &resourceStackweaverAnsibleJobTemplate{}
-	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleJobTemplate{}
-	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleJobTemplate{}
 )
 
 // NewAnsibleJobTemplateResource is the factory registered in frameworkResources.
@@ -40,42 +41,43 @@ type resourceStackweaverAnsibleJobTemplate struct {
 
 // modelStackweaverAnsibleJobTemplate maps the resource schema to a struct.
 type modelStackweaverAnsibleJobTemplate struct {
-	ID                types.String `tfsdk:"id"`
-	Organization      types.String `tfsdk:"organization"`
-	ProjectID         types.String `tfsdk:"project_id"`
-	PlaybookID        types.String `tfsdk:"playbook_id"`
-	InventoryID       types.String `tfsdk:"inventory_id"`
-	AgentPoolID       types.String `tfsdk:"agent_pool_id"`
-	Name              types.String `tfsdk:"name"`
-	Description       types.String `tfsdk:"description"`
-	ExtraVars         types.Map    `tfsdk:"extra_vars"`
-	Limit             types.String `tfsdk:"limit"`
-	Tags              types.String `tfsdk:"tags"`
-	SkipTags          types.String `tfsdk:"skip_tags"`
-	Verbosity         types.Int64  `tfsdk:"verbosity"`
-	Forks             types.Int64  `tfsdk:"forks"`
-	BecomeEnabled     types.Bool   `tfsdk:"become_enabled"`
-	DiffMode          types.Bool   `tfsdk:"diff_mode"`
-	Enabled           types.Bool   `tfsdk:"enabled"`
-	TimeoutSeconds    types.Int64  `tfsdk:"timeout_seconds"`
-	AllowSimultaneous types.Bool   `tfsdk:"allow_simultaneous"`
-	RetentionDays     types.Int64  `tfsdk:"retention_days"`
-	JobSliceCount     types.Int64  `tfsdk:"job_slice_count"`
-	ScheduleEnabled   types.Bool   `tfsdk:"schedule_enabled"`
-	ScheduleCron      types.String `tfsdk:"schedule_cron"`
-	AllowCallbacks    types.Bool   `tfsdk:"allow_callbacks"`
-	LaunchOnWebhook   types.Bool   `tfsdk:"launch_on_webhook"`
-	HostConfigKey     types.String `tfsdk:"host_config_key"`
-	CreatedAt         types.String `tfsdk:"created_at"`
-	UpdatedAt         types.String `tfsdk:"updated_at"`
-	RunImageID        types.String `tfsdk:"run_image_id"`
-	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
+	ID                types.String  `tfsdk:"id"`
+	Organization      types.String  `tfsdk:"organization"`
+	ProjectID         types.String  `tfsdk:"project_id"`
+	PlaybookID        types.String  `tfsdk:"playbook_id"`
+	InventoryID       types.String  `tfsdk:"inventory_id"`
+	AgentPoolID       types.String  `tfsdk:"agent_pool_id"`
+	Name              types.String  `tfsdk:"name"`
+	Description       types.String  `tfsdk:"description"`
+	ExtraVars         types.Dynamic `tfsdk:"extra_vars"`
+	Limit             types.String  `tfsdk:"limit"`
+	Tags              types.String  `tfsdk:"tags"`
+	SkipTags          types.String  `tfsdk:"skip_tags"`
+	Verbosity         types.Int64   `tfsdk:"verbosity"`
+	Forks             types.Int64   `tfsdk:"forks"`
+	BecomeEnabled     types.Bool    `tfsdk:"become_enabled"`
+	DiffMode          types.Bool    `tfsdk:"diff_mode"`
+	Enabled           types.Bool    `tfsdk:"enabled"`
+	TimeoutSeconds    types.Int64   `tfsdk:"timeout_seconds"`
+	AllowSimultaneous types.Bool    `tfsdk:"allow_simultaneous"`
+	RetentionDays     types.Int64   `tfsdk:"retention_days"`
+	JobSliceCount     types.Int64   `tfsdk:"job_slice_count"`
+	ScheduleEnabled   types.Bool    `tfsdk:"schedule_enabled"`
+	ScheduleCron      types.String  `tfsdk:"schedule_cron"`
+	AllowCallbacks    types.Bool    `tfsdk:"allow_callbacks"`
+	LaunchOnWebhook   types.Bool    `tfsdk:"launch_on_webhook"`
+	HostConfigKey     types.String  `tfsdk:"host_config_key"`
+	CreatedAt         types.String  `tfsdk:"created_at"`
+	UpdatedAt         types.String  `tfsdk:"updated_at"`
+	RunImageID        types.String  `tfsdk:"run_image_id"`
+	IdentityBindingID types.String  `tfsdk:"identity_binding_id"`
 }
 
 // modelFromJobTemplate maps a native job template into the resource model. The
-// organization is carried from the caller because the API does not echo it.
-func modelFromJobTemplate(t *stackweaver.AnsibleJobTemplate, organization string) (modelStackweaverAnsibleJobTemplate, error) {
-	extraVars, err := extraVarsToMap(t.ExtraVars)
+// organization is carried from the caller because the API does not echo it. An extra_vars value equal
+// to prior as JSON keeps prior's type (D3).
+func modelFromJobTemplate(t *stackweaver.AnsibleJobTemplate, organization string, prior types.Dynamic) (modelStackweaverAnsibleJobTemplate, error) {
+	extraVars, err := ansibleVarsFromJSON(t.ExtraVars, prior)
 	if err != nil {
 		return modelStackweaverAnsibleJobTemplate{}, err
 	}
@@ -154,47 +156,6 @@ func levelRefForUpdate(plan, state types.String) *string {
 	return nil
 }
 
-// extraVarsToMap converts the native extra-vars map into a Terraform string map,
-// stringifying non-string scalar values. A nil/empty map becomes an empty (not
-// null) map so an omitted, server-defaulted "{}" settles without drift.
-func extraVarsToMap(raw map[string]any) (types.Map, error) {
-	elems := make(map[string]attr.Value, len(raw))
-	for k, v := range raw {
-		if v == nil {
-			elems[k] = types.StringValue("")
-			continue
-		}
-		if s, ok := v.(string); ok {
-			elems[k] = types.StringValue(s)
-			continue
-		}
-		elems[k] = types.StringValue(fmt.Sprintf("%v", v))
-	}
-	m, diags := types.MapValue(types.StringType, elems)
-	if diags.HasError() {
-		return types.MapNull(types.StringType), fmt.Errorf("failed to build extra_vars map: %v", diags)
-	}
-	return m, nil
-}
-
-// mapToExtraVars converts a Terraform string map into the native extra-vars map.
-// A null/unknown map yields nil so create/update omit the attribute and let the
-// server apply its "{}" default.
-func mapToExtraVars(ctx context.Context, m types.Map) (map[string]any, error) {
-	if m.IsNull() || m.IsUnknown() {
-		return nil, nil
-	}
-	strs := make(map[string]string, len(m.Elements()))
-	if diags := m.ElementsAs(ctx, &strs, false); diags.HasError() {
-		return nil, fmt.Errorf("failed to read extra_vars map: %v", diags)
-	}
-	out := make(map[string]any, len(strs))
-	for k, v := range strs {
-		out[k] = v
-	}
-	return out, nil
-}
-
 // Configure implements resource.ResourceWithConfigure.
 func (r *resourceStackweaverAnsibleJobTemplate) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
@@ -219,6 +180,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Metadata(_ context.Context, req 
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		// Version 1: extra_vars became a dynamic value (plan/features/ansible-variable-types.md, D5).
+		Version:     1,
 		Description: "Registers an Ansible job template: the central, AWX-style reusable run configuration binding a playbook, inventory, and (optionally) a credential together with the execution knobs and launch triggers a launched job inherits.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -277,12 +240,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Optional:    true,
 				Computed:    true,
 			},
-			"extra_vars": schema.MapAttribute{
-				Description: "Extra variables passed to the playbook run.",
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-			},
+			"extra_vars": ansibleVarsAttribute("Extra variables passed to the playbook run, as an object of variable names to values."),
 			"limit": schema.StringAttribute{
 				Description: "Host pattern limit (--limit).",
 				Optional:    true,
@@ -424,6 +382,11 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("extra_vars", plan.ExtraVars); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -431,9 +394,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		return
 	}
 
-	extraVars, err := mapToExtraVars(ctx, plan.ExtraVars)
+	extraVars, err := ansibleVarsToRequest(plan.ExtraVars)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
+		resp.Diagnostics.AddAttributeError(path.Root("extra_vars"), "Invalid extra_vars", err.Error())
 		return
 	}
 
@@ -487,8 +450,12 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		}
 	}
 
-	model, err := modelFromJobTemplate(template, plan.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, plan.Organization.ValueString(), plan.ExtraVars)
 	if err != nil {
+		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
+		return
+	}
+	if model.ExtraVars, err = ansibleVarsAfterWrite(plan.ExtraVars, template.ExtraVars); err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
@@ -526,7 +493,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Read(ctx context.Context, req re
 	}
 
 	// The API does not echo the organization; carry it from prior state.
-	model, err := modelFromJobTemplate(template, state.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, state.Organization.ValueString(), state.ExtraVars)
 	if err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
@@ -554,6 +521,11 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		resp.Diagnostics.AddAttributeError(path.Root("retention_days"), "Invalid retention_days", msg)
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("extra_vars", plan.ExtraVars); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	var state modelStackweaverAnsibleJobTemplate
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -569,9 +541,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		return
 	}
 
-	extraVars, err := mapToExtraVars(ctx, plan.ExtraVars)
+	extraVars, err := ansibleVarsToRequest(plan.ExtraVars)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid extra_vars", err.Error())
+		resp.Diagnostics.AddAttributeError(path.Root("extra_vars"), "Invalid extra_vars", err.Error())
 		return
 	}
 
@@ -625,8 +597,12 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		return
 	}
 
-	model, err := modelFromJobTemplate(template, plan.Organization.ValueString())
+	model, err := modelFromJobTemplate(template, plan.Organization.ValueString(), plan.ExtraVars)
 	if err != nil {
+		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
+		return
+	}
+	if model.ExtraVars, err = ansibleVarsAfterWrite(plan.ExtraVars, template.ExtraVars); err != nil {
 		resp.Diagnostics.AddError("Error mapping ansible job template", err.Error())
 		return
 	}
@@ -657,6 +633,24 @@ func (r *resourceStackweaverAnsibleJobTemplate) Delete(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error deleting ansible job template", err.Error())
 		return
 	}
+}
+
+// ValidateConfig refuses extra_vars that are not an object, and a known number in them that Stackweaver
+// cannot store exactly (D4).
+func (r *resourceStackweaverAnsibleJobTemplate) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var vars types.Dynamic
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("extra_vars"), &vars)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(ansibleVarsValidate("extra_vars", vars)...)
+}
+
+// UpgradeState upgrades schema version 0 state, whose extra_vars are a string map (D5).
+func (r *resourceStackweaverAnsibleJobTemplate) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	var sr resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sr)
+	return map[int64]resource.StateUpgrader{0: ansibleVarsStringMapUpgrader(ansibleVarsPriorSchema(sr.Schema, "extra_vars"), "extra_vars")}
 }
 
 // ImportState implements resource.ResourceWithImportState (import by id).
