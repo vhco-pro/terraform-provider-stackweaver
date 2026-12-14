@@ -714,22 +714,16 @@ func TestAccStackweaverAnsibleVariables_otherWriter(t *testing.T) {
 		},
 	}
 	// Each import step plans an import of one object from the state the earlier steps left, without
-	// applying it, and finds the imported value typed. The inventory read does not return project_id, so
-	// its import plans that update; its step configures only the project and the inventory, because the
-	// update leaves the inventory id unknown, which the other objects' references would refuse.
+	// applying it, and finds the imported value typed with no change planned. The inventory read does not
+	// return project_id, so the inventory's import step configures it without project_id, which an import
+	// cannot fill (a pre-existing limit of the inventory resource, outside this feature).
 	inventoryOnly := fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
 }
 
-resource "stackweaver_project" "p" {
-  organization = %[1]q
-  name         = %[2]q
-}
-
 resource "stackweaver_ansible_inventory" "inv" {
   organization = %[1]q
-  project_id   = stackweaver_project.p.id
   name         = %[2]q
   description  = "d"
   variables    = %[3]s
@@ -746,8 +740,7 @@ resource "stackweaver_ansible_inventory" "inv" {
 			}},
 		}
 		if tg.key == "inventory" {
-			step.Config, step.ExpectNonEmptyPlan = inventoryOnly, true
-			step.ImportPlanChecks.PreApply = []plancheck.PlanCheck{testAccVarsImportedTyped{tg}}
+			step.Config = inventoryOnly
 		}
 		steps = append(steps, step)
 	}
