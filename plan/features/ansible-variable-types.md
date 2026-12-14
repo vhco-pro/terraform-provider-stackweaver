@@ -455,6 +455,30 @@ None.
 | 2026-12-14 | R-9 | spec | `ca29586` | gpt-6.2-sol | procedural | 1 blocking, 3 should-fix (upgrade-note and test-plan points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
 | 2026-12-14 | R-10 | spec | `1cfe9d0` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
 | 2026-12-14 | R-11 | spec | `231bce5` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+| 2026-12-14 | R-12 | spec | `ff7041d` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix, all test fixtures or wording; applied in place in the next commit; review capped here by the orchestrator, acceptance requested as an owner exception (G1 option B) |
+
+### R-12
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-04, refused schedule subtest
+EVIDENCE: The new subtest creates a schedule with `config.other` through provider 0.4.0. On the specified acceptance slot, Stackweaver `235b96131` calls `scheduleLaunchOverrides` before storing the schedule (`core/services/ansible/scheduler.go:1099-1108`). That validator rejects `other` (`core/services/ansible/schedule_config.go:77-86`), so the test stops before the provider switch. The final refreshed plan also cannot establish that the state file was preserved, because 0.4.0 can reconstruct `config` from the API on read (`internal/provider/resource_stackweaver_ansible_schedule.go:383-386` at `v0.4.0`).
+PROPOSAL: Create a supported schedule in the isolated slot, seed the legacy config on that row, and import it with 0.4.0 into the state the upgrade will use. Verify that the failed plan reports the schedule ID and `other`, then compare the state file before and after the failure.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: The revised upgrade description lists unreadable config and unknown keys. The existing upgrader also refuses valid JSON objects whose supported keys have the wrong shape, such as `{"limit":3}` or `{"extra_vars":[]}` (`internal/provider/resource_stackweaver_ansible_schedule.go:160-164,183-188,849-851`). Provider 0.4.0 accepted and sent those objects to older Stackweaver (`internal/provider/resource_stackweaver_ansible_schedule.go:216-246` at `v0.4.0`, and `core/services/ansible/scheduler.go:625-655` at `be102f244`). The new proof covers unreadable JSON and unknown keys, so it could pass if the new upgrader silently discarded a recognized key with an invalid value.
+PROPOSAL: Name this refusal in D5 and AC-04, and mention the legacy configs that can stop an upgrade in the owner summary. Test a non-object `extra_vars` and a non-string launch field through the registered version 0 upgrader, asserting that each error names the schedule and the field.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan AC-04, VCS host subtest
+EVIDENCE: The new subtest writes the host variables through SQL on a VCS inventory. Stackweaver `235b96131` queues an initial sync when a VCS inventory has a connection, repository and path (`backend/internal/api/v2/handlers/ansible/inventories.go:435-458`), and the file sync owns the host variables (`core/services/ansible/inventory.go:463-466`). The proposed setup leaves the SQL values open to being overwritten before the old provider imports the host or the new provider refreshes it.
+PROPOSAL: Use a fixture file containing both `n: 3` and `s: "3"`, wait for the sync to finish, and verify both types through the API. Assert that the old provider's import is persisted with both values as strings before switching providers.
 
 ### R-11
 
