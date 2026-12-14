@@ -123,6 +123,55 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   error. An identity binding must be one the workspace's agent pool offers, or the API refuses it.
 - **JSON:API type:** `workspaces`. No sensitive/write-only fields on this resource. `resource_count`
   reads back `0`; `operations` reads back `true`.
+- **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`. The
+  API checks a non-empty `agent-pool-id` against the resulting mode, the stored one when the request
+  omits `execution-mode` (`applyPoolAssignment`, `workspaces.go:124-132` at `70610744d`), and refuses
+  it for a mode other than `agent` with 422 "agent-pool-id needs execution-mode agent". The provider
+  checks only a configured `execution_mode` (`validateAgentExecution`): a configuration that sets
+  `execution_mode` other than `agent` together with an `agent_pool_id` fails at plan with
+  "execution_mode must be set to 'agent' to assign agent_pool_id". A configuration that leaves
+  `execution_mode` out and sets only `agent_pool_id` reaches the API, which moves an existing agent
+  workspace's pool and refuses a pool for a remote one. A workspace moved from
+  `agent` to `remote` without a pool reaches the API and reads back no pool. The resource's requests
+  are unchanged; `internal/provider/resource_tfe_workspace_pool_test.go` guards both cases.
+- **Pool and identity binding together:** the API checks the binding a workspace resolves (its own,
+  then its project's, then its organization's) against its pool on every save that changes either,
+  and accepts both in one request (`checkIdentityBindingOffered` in
+  `backend/internal/api/v2/handlers/terraform/workspaces.go`). When an update whose planned
+  `execution_mode` is `agent` (stored, or set to `agent` in the same apply) changes `agent_pool_id`
+  and `identity_binding_id` together, the provider first sends one native
+  `PATCH /workspaces/:id` with
+  `{"data":{"attributes":{"agent-pool-id":"<pool>","execution-mode":"agent","identity-binding-id":"<binding>"},"type":"workspaces"}}`
+  (`workspacePoolBindingMove`; `testdata/workspace_gotfe_mode_move.golden` holds go-tfe's bytes when
+  the stored mode was `remote`), then the go-tfe update, which repeats the same pool with the bytes it
+  always sent (`testdata/workspace_gotfe_pool_move.golden`), and no second native PATCH repeats the
+  binding. The move applies in one step, without passing through the fallback. A workspace that
+  selects no binding of its own and inherits one on the old pool cannot change its pool alone: the
+  API refuses it until the workspace selects a binding of the new pool in the same apply, which is
+  the documented move; moving the shared binding first would break or fall back for the other
+  consumers that inherit it. A workspace that runs on an agent pool through project or organization
+  default execution settings has a stored mode of `remote` (`core/settings/agentpool.go:38-62`); a
+  pool change for it is refused with "agent-pool-id needs execution-mode agent" unless the same
+  apply sets `execution_mode = "agent"`, which the move then carries.
+- **Repeated pool:** on the go-tfe update that repeats the pool, the API skips the identity binding
+  check, because neither the pool, the binding nor the mode changes (`checkIdentityBindingOffered`,
+  `workspaces.go:349-357`), but still checks the pool's eligibility under the pool lock
+  (`saveWorkspace` and `checkPoolLocked`, `workspaces.go:169-200`, `CheckPoolAccess`, `:212-236`, at
+  `70610744d`). A pool policy edit between the two requests can therefore refuse it with 422 "Workspace
+  is not allowed to use this agent pool" or "Workspace is excluded from this agent pool".
+- **Failure after the move:** any error after the move committed (a refused VCS detach, the go-tfe
+  update, a later write) names the move ("Stackweaver had already moved workspace <id> to agent pool
+  <pool> with identity binding ..."), partial mode is turned off and the workspace is read back, so the
+  saved state holds what Stackweaver has, and a refresh and retry update the rest in place without a
+  second move or a replacement (`workspaceFailedAfterMove`). When the read-back fails too, partial
+  mode is restored, so the state keeps the prior values and no unapplied planned value, and the error
+  says the state may not match and asks for a refresh (`terraform apply -refresh-only`) before a
+  retry.
+- **Move with an unknown outcome:** the move PATCH itself can fail after the API committed it, for
+  example when its response is lost. The workspace is then read back, so the state holds what
+  Stackweaver has; when that read fails too, partial mode keeps the prior state, with no planned value
+  that was not applied, and the error says the move may have been applied and asks for a refresh
+  before a retry (`workspaceMoveFailed`).
 
 ## Acceptance criteria (these ARE the test)
 
@@ -138,8 +187,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
    its `oauth_token_id`. Supplying both `oauth_token_id` and `github_app_installation_id` fails at plan
    (ConflictsWith); supplying neither fails (AtLeastOneOf).
 4. Execution: `execution_mode = "agent"` requires `agent_pool_id` (plan-time
-   `validateAgentExecution` error otherwise), and setting `agent_pool_id` without
-   `execution_mode = "agent"` also fails at plan. When set, the create/update request marks
+   `validateAgentExecution` error otherwise), and setting `agent_pool_id` with a configured
+   `execution_mode` other than `agent` also fails at plan; with `execution_mode` left out, the API
+   decides against the stored mode. When set, the create/update request marks
    `setting-overwrites` true so the workspace stops deferring to project/org defaults.
 5. `tag_names = ["env:dev","team-a"]` round-trips as a set; adding/removing an entry and re-`apply`
    applies exactly that delta via `AddTags`/`RemoveTags`; an invalid tag (uppercase / bad chars) fails
@@ -151,6 +201,11 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 8. Default `destroy` of an **empty** workspace safe-deletes and a subsequent `ReadByID` returns 404; a
    workspace that still manages resources refuses destroy (409) unless `force_delete = true`, which then
    hard-deletes it.
+9. Against the agent pool policy rules, a workspace moved from `execution_mode = "agent"` to
+   `"remote"` reads back an empty `agent_pool_id` and the next plan is empty; a `remote` workspace
+   with an `agent_pool_id` fails at plan with "execution_mode must be set to 'agent' to assign
+   agent_pool_id"; with `execution_mode` left out, a pool-only update moves an agent workspace's pool
+   and is refused for a remote workspace with "agent-pool-id needs execution-mode agent".
 
 ## Runtime criterion
 

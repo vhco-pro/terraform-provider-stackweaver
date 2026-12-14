@@ -48,6 +48,12 @@ wrapper.
   pool itself is untouched.
 - **JSON:API type:** `agent-pools` (relationship members are `projects`). No write-only fields.
   `allowed-projects` is sent **without** `omitempty`, so an empty list clears the set.
+- **Agent pool policy rules:** the relationship must carry a `data` array of typed entries
+  (`{"type":"projects","id":...}`). `[]` clears the set and an omitted relationship keeps it; anything else
+  is 422. go-tfe already sends this shape, so the resource is unchanged. `TestAgentPoolPolicyRelationshipBytes`
+  (`internal/provider/resource_tfe_agent_pool_policy_test.go`) pins the bytes: a set sends
+  `{"data":{"type":"agent-pools","relationships":{"allowed-projects":{"data":[{"type":"projects","id":"prj-1"},{"type":"projects","id":"prj-2"}]}}}}`, a change sends the
+  remaining typed entries, and a configured empty set and a destroy both send `"data":[]`.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -59,6 +65,8 @@ wrapper.
 5. `agent_pool_id` is ForceNew - changing it recreates.
 6. `destroy` clears the pool's `allowed-projects` to empty; a subsequent read shows none of the
    managed projects, and the parent pool still exists.
+7. Against the policy rules, setting, changing and clearing the set applies, and clearing leaves the
+   set empty when read through the API.
 
 ## Runtime criterion
 

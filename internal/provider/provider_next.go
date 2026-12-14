@@ -172,6 +172,12 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewAnsibleCollectionsDataSource,
 		NewAnsibleAdHocModulesDataSource,
 		NewWebhookEventsDataSource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewIdentityBindingDataSource,
+		NewPullSecretDataSource,
+		NewRunImageDataSource,
+		NewHostedCapacityDataSource,
+		NewEffectiveSettingsDataSource,
 		NewPlatformAdminsDataSource,
 		NewPlatformSettingsDataSource,
 		NewVCSConnectionDataSource,
@@ -230,6 +236,10 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewAnsibleNotificationAttachmentResource,
 		NewAnsibleScheduleResource,
 		NewAnsibleJobResource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewIdentityBindingResource,
+		NewPullSecretResource,
+		NewRunImageResource,
 		// Platform administration (stackweaver_* only, no tfe_ alias).
 		NewPlatformAdminResource,
 	}
@@ -248,5 +258,7 @@ func (p *frameworkProvider) EphemeralResources(ctx context.Context) []func() eph
 		NewOutputsEphemeralResource,
 		NewTeamTokenEphemeralResource,
 		NewAuditTrailTokenEphemeralResource,
+		// Native runner surface (stackweaver_* only, no tfe_ alias).
+		NewAgentPoolJITTokenEphemeralResource,
 	}
 }

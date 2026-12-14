@@ -168,6 +168,25 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 
 // doOnce sends one request; do adds the busy retry around it.
 func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	status, respBody, err := c.send(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+
+	if status == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+
+	if status < 200 || status >= 300 {
+		return nil, newAPIError(status, respBody)
+	}
+
+	return respBody, nil
+}
+
+// send executes an authenticated request against baseURL+apiPrefix+path and returns the status
+// and body of the response, whatever the status.
+func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	url := c.baseURL + apiPrefix + path
 
 	var reqBody io.Reader
@@ -177,7 +196,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) (
 
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("stackweaver: build request: %w", err)
+		return 0, nil, fmt.Errorf("stackweaver: build request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+c.token)
@@ -188,24 +207,16 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) (
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("stackweaver: read response body: %w", err)
+		return 0, nil, fmt.Errorf("stackweaver: read response body: %w", err)
 	}
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newAPIError(resp.StatusCode, respBody)
-	}
-
-	return respBody, nil
+	return resp.StatusCode, respBody, nil
 }
 
 // newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body

@@ -4652,3 +4652,393 @@ resource "tfe_workspace" "test" {
 // ---------------------------------------------------------------------------
 // End of the Stackweaver delta
 // ---------------------------------------------------------------------------
+
+// TestWorkspacePoolAndBindingMoveTogether pins the one-request move: an update that changes a
+// workspace's agent pool and its identity binding together sends one native PATCH carrying the
+// execution mode, the pool and the binding before the go-tfe update, so the workspace never runs
+// with a binding its pool does not offer and never falls back. The go-tfe update keeps the bytes
+// captured before this change (testdata/workspace_gotfe_pool_move.golden), and no second native
+// PATCH repeats the binding.
+func TestWorkspacePoolAndBindingMoveTogether(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	_, diags = levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var writes []levelRequest
+	for _, q := range reqs {
+		if q.method != http.MethodGet {
+			writes = append(writes, q)
+		}
+	}
+	const move = `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`
+	if len(writes) == 0 || writes[0].goTFE || writes[0].path != "/api/v2/workspaces/ws-1" || writes[0].body != move {
+		t.Fatalf("first write = %+v\nwant the native move PATCH %s", writes, move)
+	}
+	if native := levelWrites(reqs, false); len(native) != 1 {
+		t.Errorf("native writes = %+v, want only the move PATCH", native)
+	}
+	levelCheckGolden(t, "workspace_gotfe_pool_move.golden", levelFormatWrites(levelWrites(reqs, true)))
+}
+
+// TestWorkspaceMoveThenUpdateFailure pins R-11 F-03: when the native move commits and the go-tfe
+// update after it fails (a pool policy changed between the two requests), the error says the pool
+// and binding were already moved, the saved state holds what Stackweaver has, and a refresh and a
+// retry converge: the retry plans an in-place update without a replacement, sends no second move,
+// and succeeds.
+func TestWorkspaceMoveThenUpdateFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	const refusal = "Workspace is not allowed to use this agent pool"
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.failWorkspaceUpdate = refusal
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the failed go-tfe update returned no error")
+	}
+	var msgs []string
+	for _, d := range diags {
+		msgs = append(msgs, d.Summary+" "+d.Detail)
+	}
+	msg := strings.Join(msgs, "\n")
+	for _, want := range []string{refusal, "already moved", "apool-b", "ib-b"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not name %q", msg, want)
+		}
+	}
+	if failed == nil || failed.ID != "ws-1" || failed.Attributes["agent_pool_id"] != "apool-b" || failed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("saved state = %+v, want ws-1 with the pool and binding Stackweaver holds (apool-b, ib-b)", failed)
+	}
+	if failed.Attributes["description"] != "network workspace" {
+		t.Errorf("saved description = %q, want the server's unchanged value", failed.Attributes["description"])
+	}
+
+	// A refresh reads the same, and the retry, with the policy fixed, updates in place.
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want apool-b and ib-b", refreshed.Attributes)
+	}
+	api.mu.Lock()
+	api.failWorkspaceUpdate = ""
+	api.mu.Unlock()
+	api.take()
+	plan, _, _ := levelSDKPlan(t, r, meta, refreshed, moved)
+	if plan == nil || plan.RequiresNew() {
+		t.Fatalf("retry plan = %+v, want an in-place update", plan)
+	}
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" || retried.Attributes["agent_pool_id"] != "apool-b" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none: the move already applied", native)
+	}
+}
+
+// TestWorkspaceMoveThenVCSDetachFailure pins R-12 F-03: a refused VCS detach after the committed
+// move names the move, and the saved state holds what Stackweaver has once it is read back.
+func TestWorkspaceMoveThenVCSDetachFailure(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	// The workspace has a VCS connection, which the configuration below removes. The test
+	// harness cannot configure nested blocks, so the connection is put on the server and in state.
+	api.mu.Lock()
+	api.workspaceTFE["vcs-repo"] = map[string]any{"identifier": "acme/network", "oauth-token-id": "ot-1", "branch": "", "ingress-submodules": false, "tags-regex": ""}
+	api.mu.Unlock()
+	state, diags = r.RefreshWithoutUpgrade(context.Background(), state, meta)
+	if diags.HasError() || state.Attributes["vcs_repo.#"] != "1" {
+		t.Fatalf("the workspace has no VCS connection in state: %v %v", diags, state.Attributes)
+	}
+	api.take()
+	const refusal = "the VCS connection cannot be removed while a run is queued"
+	api.mu.Lock()
+	api.failVCSDetach = refusal
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if !diags.HasError() {
+		t.Fatal("the refused VCS detach returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{refusal, "already moved", "apool-b", "ib-b", "the state holds what Stackweaver has"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if failed == nil || failed.Attributes["agent_pool_id"] != "apool-b" || failed.Attributes["identity_binding_id"] != "ib-b" || failed.Attributes["vcs_repo.#"] != "1" {
+		t.Fatalf("saved state = %+v, want apool-b, ib-b and the VCS connection Stackweaver still has", failed)
+	}
+}
+
+// TestWorkspaceMoveThenReadBackFailure pins R-12 F-03: when the update after the committed move
+// fails and the read-back fails too, the error does not claim the state matches Stackweaver; it
+// names the move and asks for a refresh before a retry, and the saved state keeps no planned value
+// that was not applied.
+func TestWorkspaceMoveThenReadBackFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.failWorkspaceUpdate, api.failWorkspaceRead = "Workspace is excluded from this agent pool", true
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the failed update returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{"Workspace is excluded from this agent pool", "already moved", "apool-b", "ib-b", "the API is restarting", "refresh"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "the state holds what Stackweaver has") {
+		t.Errorf("error %q claims a state it could not read", msg)
+	}
+	if failed == nil || failed.Attributes["description"] == "moved" {
+		t.Fatalf("saved state = %+v, want no unapplied planned value", failed)
+	}
+
+	// A refresh with the API back reads the moved pool and binding, and the retry converges.
+	api.mu.Lock()
+	api.failWorkspaceUpdate, api.failWorkspaceRead = "", false
+	api.mu.Unlock()
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want apool-b and ib-b", refreshed.Attributes)
+	}
+	api.take()
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none", native)
+	}
+}
+
+// workspaceDiagText joins the summaries and details of diags.
+func workspaceDiagText(diags sdkdiag.Diagnostics) string {
+	var msgs []string
+	for _, d := range diags {
+		msgs = append(msgs, d.Summary+" "+d.Detail)
+	}
+	return strings.Join(msgs, "\n")
+}
+
+// TestWorkspaceMoveLostResponseThenReadBackFailure pins R-13 F-03: the move commits but its response
+// is lost, so its outcome is unknown, and the read-back fails too. The error asks for a refresh
+// before a retry and claims nothing about the state, the saved state keeps the prior values, and a
+// refresh and retry with the API back converge.
+func TestWorkspaceMoveLostResponseThenReadBackFailure(t *testing.T) {
+	ctx := context.Background()
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	moved := workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "description": "moved",
+	})
+	api.mu.Lock()
+	api.dropNativeWorkspaceResponse, api.failWorkspaceRead = true, true
+	api.mu.Unlock()
+	failed, diags := levelSDKApply(t, r, meta, state, moved)
+	if !diags.HasError() {
+		t.Fatal("the lost move response returned no error")
+	}
+	msg := workspaceDiagText(diags)
+	for _, want := range []string{"apool-b", "ib-b", "may have", "the API is restarting", "refresh"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "the state holds what Stackweaver has") {
+		t.Errorf("error %q claims a state it could not read", msg)
+	}
+	if failed == nil || failed.Attributes["agent_pool_id"] != "apool-a" || failed.Attributes["identity_binding_id"] != "ib-a" || failed.Attributes["description"] == "moved" {
+		t.Fatalf("saved state = %+v, want the prior values and no unapplied planned value", failed)
+	}
+
+	api.mu.Lock()
+	api.failWorkspaceRead = false
+	api.mu.Unlock()
+	refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, meta)
+	if diags.HasError() {
+		t.Fatalf("refresh: %v", diags)
+	}
+	if refreshed.Attributes["agent_pool_id"] != "apool-b" || refreshed.Attributes["identity_binding_id"] != "ib-b" {
+		t.Fatalf("refreshed state = %+v, want the committed apool-b and ib-b", refreshed.Attributes)
+	}
+	api.take()
+	retried, diags := levelSDKApply(t, r, meta, refreshed, moved)
+	if diags.HasError() {
+		t.Fatalf("retry: %v", diags)
+	}
+	if retried.Attributes["description"] != "moved" {
+		t.Errorf("state after the retry = %+v", retried.Attributes)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("the retry sent native writes %+v, want none", native)
+	}
+}
+
+// TestWorkspaceMoveRecoveryKeepsUnconfirmedValues pins R-14 F-01: a recovery after a failed move or
+// a failure after it saves the prior state with only the values the read-back confirms. A planned
+// value the read does not set, such as force_delete changing from false to true in the same plan,
+// stays at its prior value, so a later destroy takes the safe path and sends no force delete.
+func TestWorkspaceMoveRecoveryKeepsUnconfirmedValues(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		breakI func(*levelAPI)
+	}{
+		{"refused move", func(a *levelAPI) {
+			a.refuseStatus, a.refuseDetail = http.StatusUnprocessableEntity, "identity binding not offered by the pool"
+		}},
+		{"update refused after the move", func(a *levelAPI) {
+			a.failWorkspaceUpdate = "Workspace is not allowed to use this agent pool"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api := &levelAPI{}
+			meta := startLevelAPI(t, api)
+			r := resourceTFEWorkspace()
+			state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+				"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a", "force_delete": false,
+			}))
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+			api.mu.Lock()
+			c.breakI(api)
+			api.mu.Unlock()
+			failed, diags := levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+				"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b", "force_delete": true,
+			}))
+			if !diags.HasError() {
+				t.Fatal("the failed update returned no error")
+			}
+			if failed == nil || failed.Attributes["force_delete"] != "false" {
+				t.Fatalf("saved force_delete = %q, want the prior false: the read never confirms it", failed.Attributes["force_delete"])
+			}
+
+			// A destroy from that state takes the safe path: no force DELETE is sent.
+			// The caller may force delete, so only force_delete decides between the paths.
+			api.mu.Lock()
+			api.refuseStatus, api.failWorkspaceUpdate = 0, ""
+			api.workspaceTFE["permissions"] = map[string]any{"can-force-delete": true}
+			api.mu.Unlock()
+			api.take()
+			_ = resourceTFEWorkspaceDelete(r.Data(failed), meta)
+			safe := false
+			for _, q := range api.take() {
+				if q.method == http.MethodDelete && q.path == "/api/v2/workspaces/ws-1" {
+					t.Fatalf("the destroy force-deleted the workspace")
+				}
+				safe = safe || (q.method == http.MethodPost && q.path == "/api/v2/workspaces/ws-1/actions/safe-delete")
+			}
+			if !safe {
+				t.Error("the destroy did not take the safe-delete path")
+			}
+		})
+	}
+}
+
+// TestWorkspaceMoveFromStoredRemote pins R-15 F-01: a workspace whose stored mode is remote (it may
+// run on a customer pool through inherited defaults) moves with execution_mode = "agent" set in the
+// same apply: the one native PATCH carries the mode, the pool and the binding before the go-tfe
+// update, whose bytes are kept in testdata/workspace_gotfe_mode_move.golden.
+func TestWorkspaceMoveFromStoredRemote(t *testing.T) {
+	api := &levelAPI{}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{"execution_mode": "remote"}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	_, diags = levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var writes []levelRequest
+	for _, q := range reqs {
+		if q.method != http.MethodGet {
+			writes = append(writes, q)
+		}
+	}
+	const move = `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`
+	if len(writes) == 0 || writes[0].goTFE || writes[0].body != move {
+		t.Fatalf("first write = %+v\nwant the native move PATCH %s", writes, move)
+	}
+	if native := levelWrites(reqs, false); len(native) != 1 {
+		t.Errorf("native writes = %+v, want only the move PATCH", native)
+	}
+	levelCheckGolden(t, "workspace_gotfe_mode_move.golden", levelFormatWrites(levelWrites(reqs, true)))
+}

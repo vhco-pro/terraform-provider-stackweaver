@@ -24,10 +24,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 // testAccStackweaverProviders serves the muxed provider under the name "stackweaver".
@@ -57,9 +59,34 @@ func testAccRequireEnv(t *testing.T, names ...string) []string {
 		}
 	}
 	if len(missing) > 0 {
+		_, runner := testAccRunnerTests.Load(t.Name())
+		if missingFixtureAction(os.Getenv("TF_ACC") != "", runner) == fixtureFail {
+			t.Fatalf("missing fixture: set %s; a runner acceptance run does not skip a test it selected", strings.Join(missing, ", "))
+		}
 		t.Skipf("skipping: set %s to run this acceptance test", strings.Join(missing, ", "))
 	}
 	return values
+}
+
+// fixtureAction is what testAccRequireEnv does about a missing fixture.
+type fixtureAction int
+
+const (
+	fixtureSkip fixtureAction = iota
+	fixtureFail
+)
+
+// testAccRunnerTests holds the names of the runner acceptance tests, registered by
+// testAccRunnerPreCheck.
+var testAccRunnerTests sync.Map
+
+// missingFixtureAction decides about a missing fixture: in an enabled acceptance run, a runner test
+// fails, so a run cannot pass without exercising its criteria (R-17 F-04); every other case skips.
+func missingFixtureAction(acc, runner bool) fixtureAction {
+	if acc && runner {
+		return fixtureFail
+	}
+	return fixtureSkip
 }
 
 // testAccOrganization is the organization the acceptance tests work in.
@@ -196,4 +223,44 @@ func TestAccStackweaverHarness(t *testing.T) {
 		t.Skip("skipping the live part: TF_ACC is not set")
 	}
 	testAccStackweaverPreCheck(t)
+}
+
+// testAccIDs collects the ids a resource address held across a test's steps, so a destroy check
+// also covers the objects a replacement step left behind.
+type testAccIDs struct{ ids []string }
+
+// record is a step check that adds addr's current id.
+func (c *testAccIDs) record(addr string) func(*terraform.State) error {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		for _, id := range c.ids {
+			if id == rs.Primary.ID {
+				return nil
+			}
+		}
+		c.ids = append(c.ids, rs.Primary.ID)
+		return nil
+	}
+}
+
+// gone is a CheckDestroy that reads every recorded id at prefix+id from the API and requires 404.
+func (c *testAccIDs) gone(prefix string) func(*terraform.State) error {
+	return func(*terraform.State) error {
+		if len(c.ids) == 0 {
+			return fmt.Errorf("no %s id was recorded", prefix)
+		}
+		for _, id := range c.ids {
+			_, status, err := testAccAPIRaw(http.MethodGet, prefix+id, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil {
+				return fmt.Errorf("reading %s%s after destroy: %w", prefix, id, err)
+			}
+			if status != http.StatusNotFound {
+				return fmt.Errorf("%s%s answers %d after destroy, want 404", prefix, id, status)
+			}
+		}
+		return nil
+	}
 }
