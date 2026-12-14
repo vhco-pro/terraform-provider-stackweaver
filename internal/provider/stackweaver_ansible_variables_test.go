@@ -1269,7 +1269,7 @@ func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 			ProtoV6ProviderFactories: testAccStackweaverProviders(),
 			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", map[string]string{"schedule": `{ a = "x" }`}, ""),
 			PlanOnly:                 true,
-			ExpectError:              regexp.MustCompile(`schedule [0-9a-f-]{36}: config has keys with no attribute \(other\)`),
+			ExpectError:              regexp.MustCompile(`schedule\s+[0-9a-f-]{36}:\s+config\s+has\s+keys\s+with\s+no\s+attribute\s+\(other\)`),
 		},
 		{
 			// Put the stored config back so the old provider destroys a schedule it can read.
