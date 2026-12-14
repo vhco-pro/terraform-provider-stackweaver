@@ -633,7 +633,9 @@ resource "stackweaver_ansible_schedule" "s" {
 
 // TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues proves R-6 F-01 under AC-05: a number
 // the API holds in extra_vars, written by provider 0.4.1, stays a number when an update changes only
-// another attribute.
+// another attribute. Since #55 the configuration states it as the number it is (retries = 3): the
+// string "3" the old string map required now plans a change to a string (D5 of
+// plan/features/ansible-variable-types.md).
 func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -659,7 +661,7 @@ func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) 
 			},
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars  = { retries = "3" }
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars  = { retries = 3 }
   description = "changed"
 `),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
