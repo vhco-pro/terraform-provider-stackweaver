@@ -408,6 +408,37 @@ None.
 | 2026-12-14 | R-3 | spec | `3e08c5f` | gpt-6.2-sol | procedural | 5 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-4 | spec | `b01f9ce` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-5 | spec | `354a98b` | gpt-6.2-sol | procedural | 3 blocking; convergence trigger fired (3 after 1); owner chose keep going (relayed by the orchestrator), all applied in the next commit |
+| 2026-12-14 | R-6 | spec | `9a96491` | gpt-6.2-sol | procedural | 2 blocking, 2 should-fix; all applied in the next commit |
+
+### R-6
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revised AC-03 says a key from a sensitive input variable never appears in Terraform output. In a Terraform 1.17.2 probe using the specified sensitive key and a late `terraform_data` value, `terraform show -json` returned `{"k7Qsecret":true}` under the argument’s `after_unknown`. The prescribed plan check relies on that key being present. `ErrorCheck` examines the CLI error, which is a narrower surface than the criterion promises.
+PROPOSAL: Limit the redaction promise to rendered plan and apply diagnostics for the D4 refusal, with the source-snippet exception. Keep saved plan JSON private and use it only to establish that the member was unknown.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Scope, Design D1 and D4, Acceptance Criteria AC-03 and AC-08, Test Plan AC-03 and AC-08
+EVIDENCE: A `playbook_sync` schedule with `extra_vars = { retries = 9007199254740993 }` triggers both criteria. AC-03 requires the fixed precision diagnostic, while AC-08 and D1 require the existing schedule-type refusal. Stackweaver at `235b96131`, `core/services/ansible/schedule_config.go:40-63`, refuses launch configuration on that schedule type before inspecting `extra_vars`. The two test rows exercise the refusals separately.
+PROPOSAL: Apply the precision check after the schedule-type and argument-shape checks, and state that precedence in AC-03. Add the overlapping case to AC-08’s proof and require the existing schedule-type refusal.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D4, D5 and D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: The summary says no configuration needs rewriting. In v0.7.2, `internal/provider/resource_stackweaver_ansible_host.go:154-158` declares `variables` as a string map, so an existing configuration with `variables = { big = 9007199254740993 }` can pass that number as a string. After the upgrade, the same literal reaches D4 as a number and fails planning. D5 describes quoting the original digits for an old schedule, but D7’s upgrade note does not require the warning for the other resources.
+PROPOSAL: State that configurations using numeric literals outside Stackweaver’s round-trip precision must quote those literals to preserve the old string behavior. Include that case in the README upgrade note and its proof.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: AC-03 requires plan-time refusal when the offending number is already known. The plan proof uses fully known arguments, and the late fixture makes the offending number itself unknown. A validator that skips an entire object when any child is unknown could pass both checks while deferring rejection of a known inexact sibling until apply.
+PROPOSAL: Add a validation case with a known inexact number beside an unrelated unknown member. Require the fixed root diagnostic during planning.
 
 ### R-5
 
