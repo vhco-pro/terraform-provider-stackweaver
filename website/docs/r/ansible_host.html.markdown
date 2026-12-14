@@ -70,9 +70,7 @@ The following arguments are supported:
 * `hostname` - (Optional) Actual hostname or IP if different from `name`.
 * `port` - (Optional) SSH port. Defaults to `22`.
 * `variables` - (Optional) Object of host-specific variables. Each value keeps its JSON type: a string,
-  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
-  floating point value, the form Stackweaver stores it in; write a larger integer, such as
-  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while an integer above 9007199254740992, such as `9007199254740993`, or a decimal with more significant digits than a 64-bit float keeps does not; write such a value as a quoted string. A configuration that sets such a
   number fails at plan. On a host of a VCS
   inventory, write each variable with the type its repository file gives it: Stackweaver refuses a
   change of type there. May carry secret values (not encrypted at rest).

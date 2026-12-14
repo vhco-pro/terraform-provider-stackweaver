@@ -142,8 +142,8 @@ stored config (`GET /api/v2/ansible/schedules/<id>`).
 `variables` on `stackweaver_ansible_inventory`, `stackweaver_ansible_host` and
 `stackweaver_ansible_group`, and `extra_vars` on `stackweaver_ansible_job_template` and
 `stackweaver_ansible_schedule`, take values of any JSON type. `retries = 3` is stored as the number 3,
-`roles = ["web", "db"]` as a list and `tls = { enabled = true }` as an object. Earlier versions stored
-every value as a string, so `retries = 3` became `"3"`.
+`roles = ["web", "db"]` as a list and `tls = { enabled = true }` as an object. With provider 0.7.x and
+earlier, these arguments sent every value as a string, so `retries = 3` became `"3"`.
 
 Configurations keep their syntax. The provider upgrades existing state on the first plan, keeping each
 stored value as the string it is, and the refresh that follows reads the type Stackweaver holds. The

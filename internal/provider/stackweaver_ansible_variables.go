@@ -356,8 +356,9 @@ func ansibleVarsEqualArray(elems []attr.Value, raw any) bool {
 func ansibleVarsAttribute(description string) schema.DynamicAttribute {
 	return schema.DynamicAttribute{
 		Description: description + " Values may be of any JSON type: a string, number, boolean, null, list or object. " +
-			"A number must be exactly representable as a 64-bit floating point value, the form Stackweaver stores it in; " +
-			"write a larger integer or a longer decimal as a string. May carry secret values (not encrypted at rest).",
+			"Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: an " +
+			"integer above 9007199254740992 or a decimal with more significant digits than a 64-bit float keeps does " +
+			"not; write such a value as a string. May carry secret values (not encrypted at rest).",
 		Optional: true,
 		Computed: true,
 	}

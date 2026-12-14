@@ -86,9 +86,7 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the job template.
 * `extra_vars` - (Optional) Object of extra variables passed to the playbook run. Defaults to an empty
   object. Each value keeps its JSON type: a string,
-  number, boolean, null, list or object. A number must be exactly representable as a 64-bit
-  floating point value, the form Stackweaver stores it in; write a larger integer, such as
-  `9007199254740993`, or a longer decimal as a quoted string. A configuration that sets such a
+  number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while an integer above 9007199254740992, such as `9007199254740993`, or a decimal with more significant digits than a 64-bit float keeps does not; write such a value as a quoted string. A configuration that sets such a
   number fails at plan.
 * `limit` - (Optional) Host pattern limit (`--limit`).
 * `tags` - (Optional) Only run plays and tasks tagged with these values (`--tags`).
