@@ -157,7 +157,7 @@ func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"source_id": schema.StringAttribute{
-				Description: "Dynamic-source owner (null = manually managed). Server/sync-set.",
+				Description: "Always null: Stackweaver does not return which dynamic inventory source owns the object, so this attribute cannot tell a source-owned object from one managed by hand.",
 				Computed:    true,
 			},
 			"created_at": schema.StringAttribute{

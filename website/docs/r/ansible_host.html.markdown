@@ -67,7 +67,8 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The host ID.
-* `source_id` - Dynamic-source owner. Null for a manually managed host.
+* `source_id` - Always null: Stackweaver does not return which dynamic inventory source owns a host, so
+  this attribute cannot tell a source-owned host from one managed by hand, imported ones included.
 * `created_at` - Timestamp the host was created.
 * `updated_at` - Timestamp the host was last updated.
 

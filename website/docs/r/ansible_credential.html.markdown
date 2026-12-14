@@ -119,20 +119,21 @@ The following arguments are supported:
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
-* `ssh_private_key` - (Optional, Sensitive) SSH private key. Write-only - never read back.
-* `ssh_passphrase` - (Optional, Sensitive) Passphrase for the SSH private key. Write-only.
+* `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `ssh_passphrase` - (Optional, Sensitive) Passphrase for the SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
 * `password` - (Optional, Sensitive) Password for host or VMware access, or the password or access token
   of a `registry` credential. Terraform keeps it in state; Stackweaver stores it encrypted, and credential
   reads never return it.
-* `vault_password` - (Optional, Sensitive) Ansible Vault password. Write-only.
-* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Write-only.
-* `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Write-only, with no presence readback.
-* `aws_secret_access_key` - (Optional, Sensitive) AWS secret access key. Write-only, with no presence
-  readback.
-* `azure_client_secret` - (Optional, Sensitive) Azure client secret. Write-only, with no presence
-  readback.
-* `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Write-only, with no presence
-  readback.
+* `vault_password` - (Optional, Sensitive) Ansible Vault password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no presence
+  attribute.
+* `aws_secret_access_key` - (Optional, Sensitive) AWS secret access key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
+  presence attribute.
+* `azure_client_secret` - (Optional, Sensitive) Azure client secret. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no presence
+  attribute.
+* `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
+  presence attribute.
 
 ## Attributes Reference
 

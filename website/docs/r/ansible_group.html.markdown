@@ -130,7 +130,8 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The group ID.
-* `source_id` - Dynamic-source owner. Null for a manually managed group.
+* `source_id` - Always null: Stackweaver does not return which dynamic inventory source owns a group, so
+  this attribute cannot tell a source-owned group from one managed by hand, imported ones included.
 * `created_at` - Timestamp the group was created.
 * `updated_at` - Timestamp the group was last updated.
 
