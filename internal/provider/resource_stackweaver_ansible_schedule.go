@@ -529,7 +529,8 @@ func scheduleTargetOrganizationRefusal(ctx context.Context, svc *stackweaver.Ans
 // sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
 // result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
 // first successful sync and is kept after a later failed one (R-31 F-02). An inventory synced only before
-// Stackweaver kept the sequence has a last-sync-at and a zero sequence, which this proxy cannot see (#73).
+// Stackweaver kept the sequence has a last-sync-at and a zero sequence, which this proxy cannot see (#73,
+// michielvha/stackweaver#1333).
 func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
