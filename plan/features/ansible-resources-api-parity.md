@@ -1,6 +1,6 @@
 ---
 status: in-progress
-status_description: "Accepted by the owner at 214fc4c on 2026-12-14 under option B (R-32 findings deferred: #73, #74, #55); provider main with G2 merged; AC-01 to AC-10 evidenced at 09d7bd4 on slot 4 (80 acceptance and 294 unit tests passed); an implementation review remains."
+status_description: "Accepted by the owner at 214fc4c on 2026-12-14 under option B (R-32 findings deferred: #73, #74, #55); provider main with G2 merged; AC-01 to AC-10 evidenced on slot 4; R-33 found AC-03 not met, fixed at beddb7e and re-evidenced at c504882; a re-check of the implementation review remains."
 branch: feat/ansible-runner-settings
 issue: null
 goal: "Every user-configurable attribute of the Stackweaver Ansible inventory, inventory source, job template, credential, schedule, host and group APIs can be managed with the provider, and an inventory write that races a sync is retried without user action within a bounded budget and succeeds once the API accepts a retry."
@@ -690,11 +690,12 @@ schedules; the release notes say to keep the newer provider once applied.
       it to 0; a value outside 0 to 86400 fails with the API's sentence, at plan or, when it is only
       known then, at apply before any write.
       Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -timeout 120m -json` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider commit `09d7bd4`: 80 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, outside this feature, for want of mirror fixture variables); unit tests `go test ./internal/provider/ ./internal/stackweaver/ -count=1 -json` at the same commit: 294 passed, 0 failed. Passed: acceptance `TestAccStackweaverAnsibleInventorySource_syncTimeout`, `TestAccStackweaverAnsibleInventorySource_upgradeKeepsAPISettings`; unit `TestRefusalsAtApplyBeforeAnyWrite`, `TestSyncTimeoutRefusedAtPlan`.
-- [ ] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
+- [x] AC-03: A VCS inventory can set, change and clear `identity_binding_id`; a static inventory
       that sets it fails, at plan or, when a value is only known then, at apply before any write, with the API's rule, and a static inventory without it applies
       with no `identity-binding-id` key in any request.
       Evidence: `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -timeout 120m -json` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider commit `09d7bd4`: 80 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, outside this feature, for want of mirror fixture variables); unit tests `go test ./internal/provider/ ./internal/stackweaver/ -count=1 -json` at the same commit: 294 passed, 0 failed. Passed: acceptance `TestAccStackweaverAnsibleInventory_bindingWithoutType`, `TestAccStackweaverAnsibleInventory_identityBinding`; unit `TestInventoryEffectiveType`, `TestInventoryIdentityRefusalPattern`, `TestInventoryIdentityRuleSentence`, `TestLevelReferenceRefusesEmpty`, `TestRefusalsAtApplyBeforeAnyWrite`.
       Evidence: R-33 at `824b65e`: not met. When a binding resolves at apply on a static inventory, both apply paths report the empty-selection error before the API's VCS-only rule.
+      Evidence: after the fix in `beddb7e` (both apply paths check the inventory-type rule before the empty selection), `acc-env-v2.sh go test ./internal/provider/ -run '^(TestAccStackweaverAnsibleInventory_|TestAccStackweaverAnsibleSchedule_)' -count=1 -timeout 60m -json` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider commit `c504882`: 19 passed, 0 failed, including `TestAccStackweaverAnsibleInventory_identityBinding` and `TestAccStackweaverAnsibleInventory_bindingWithoutType`; unit tests at the same commit: 294 passed, including `TestRefusalsAtApplyBeforeAnyWrite`, whose static inventory case now resolves the binding to `"ib-1"` and to `""` and requires the API's sentence "identity-binding-id is set only on an inventory of type vcs" with no request on create and update (it failed for `""` before the fix), `TestInventoryEffectiveType`, `TestInventoryIdentityRefusalPattern`, `TestInventoryIdentityRuleSentence` and `TestLevelReferenceRefusesEmpty`.
 - [x] AC-04: A `registry` credential with a username and password applies and imports, the
       documented type list matches the API's, and the docs limit the no-readback statement for
       `password` to credential CRUD responses.
@@ -1131,6 +1132,14 @@ unset skips with a message naming it; every test runs when evidence is recorded.
       Evidence (pre-acceptance): `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaverAnsible' -count=1 -timeout 60m` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider code at `f0218d9` (head `67920d7`): 37 passed, 0 failed, 0 skipped. `make test` and `golangci-lint run --new-from-rev=origin/main` (0 issues) pass at the same commit.
 - [x] T162 completion run - the rungs and every `TestAccStackweaver` acceptance test on slot 4 at the feature head, with criterion evidence (AC-01 to AC-10)
       Evidence: `go build ./...`, `go vet ./...`, `make test`, `golangci-lint run --new-from-rev=origin/main` (0 issues) and the document lint (`pass`) at `09d7bd4`; `acc-env-v2.sh go test ./internal/provider/ -run '^TestAccStackweaver' -count=1 -timeout 120m -json` on slot 4 (Stackweaver `70610744d`), 2026-12-14, provider commit `09d7bd4`: 80 passed, 0 failed, 1 skipped (`TestAccStackweaverPlatformSettingsDataSource_mirror`, outside this feature, for want of mirror fixture variables); unit tests `go test ./internal/provider/ ./internal/stackweaver/ -count=1 -json` at the same commit: 294 passed, 0 failed; the AC-10 written check run and recorded under AC-10; nothing left on slot 4 and no process holding the slot lock.
+- [x] T163 `internal/provider/resource_stackweaver_ansible_inventory.go`, `internal/provider/stackweaver_apply_refusals_test.go` - R-33 F-01: the inventory-type rule before the empty selection at apply (D3, AC-03)
+      Evidence: the extended zero-request case failed for `""` (the empty-selection message), then passed after `beddb7e`.
+- [x] T164 `internal/provider/resource_stackweaver_ansible_schedule_update_test.go` - R-33 F-02: the obsolete launch values fixture serves the upgraded `playbook_sync` schedule and its obsolete config (AC-06)
+      Evidence: `fa8c5c0`; the test passes, and with a regression that refuses any stored config before the write it fails ("Schedule config holds values Terraform cannot manage"), while the previous job_template `{}` fixture passed under that regression.
+- [x] T165 `internal/provider/stackweaver_name_length.go`, `internal/provider/stackweaver_apply_refusals_test.go` - R-33 F-03: the empty timezone diagnostic is titled "Invalid timezone" (AC-05)
+      Evidence: `TestScheduleTimezoneNotEmpty` failed on the title "Invalid name", then passed after `c504882`.
+- [x] T166 AC-03 re-check run - the inventory and schedule acceptance tests on slot 4 at `c504882` (AC-03)
+      Evidence: recorded under AC-03.
 
 ## Open Questions
 
