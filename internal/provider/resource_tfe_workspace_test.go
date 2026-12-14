@@ -5042,3 +5042,85 @@ func TestWorkspaceMoveFromStoredRemote(t *testing.T) {
 	}
 	levelCheckGolden(t, "workspace_gotfe_mode_move.golden", levelFormatWrites(levelWrites(reqs, true)))
 }
+
+// TestWorkspaceRemoteClearsCustomerBinding pins #58: moving an agent workspace to remote while
+// clearing its customer identity binding sends the mode and the binding reset in one native PATCH
+// before the go-tfe update. Sent apart, Stackweaver refuses the go-tfe mode change while the
+// customer binding, which needs its pool, is still selected.
+func TestWorkspaceRemoteClearsCustomerBinding(t *testing.T) {
+	api := &levelAPI{bindingPools: map[string]string{"ib-a": "apool-a"}}
+	meta := startLevelAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-a", "identity_binding_id": "ib-a",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	state, diags = levelSDKApply(t, r, meta, state, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "remote", "identity_binding_id": "",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var writes []levelRequest
+	for _, q := range reqs {
+		if q.method != http.MethodGet {
+			writes = append(writes, q)
+		}
+	}
+	const move = `{"data":{"attributes":{"execution-mode":"remote","identity-binding-id":""},"type":"workspaces"}}`
+	if len(writes) == 0 || writes[0].goTFE || writes[0].body != move {
+		t.Fatalf("first write = %+v\nwant the native move PATCH %s", writes, move)
+	}
+	if native := levelWrites(reqs, false); len(native) != 1 {
+		t.Errorf("native writes = %+v, want only the move PATCH", native)
+	}
+	if got := state.Attributes["execution_mode"]; got != "remote" {
+		t.Errorf("execution_mode = %q, want remote", got)
+	}
+	if got := state.Attributes["identity_binding_id"]; got != "" {
+		t.Errorf("identity_binding_id = %q, want none", got)
+	}
+}
+
+// TestWorkspaceCreateWithOwnBindingUnderAnotherPoolsBinding pins #59: a workspace created on pool B
+// with its own pool B binding, under a project that selects a pool A binding, is refused by the
+// go-tfe create, which carries no binding. The provider then sends go-tfe's create of a workspace
+// that inherits its execution, which Stackweaver accepts with the project's pool and binding, and
+// one native PATCH carrying the configured mode, pool and binding, which Stackweaver checks
+// together. The workspace ends with the configured pool and binding.
+func TestWorkspaceCreateWithOwnBindingUnderAnotherPoolsBinding(t *testing.T) {
+	api := &levelAPI{bindingPools: map[string]string{"ib-a": "apool-a", "ib-b": "apool-b"}, projectPool: "apool-a"}
+	meta := startLevelAPI(t, api)
+	api.projectNative = levelMerge(levelNewProjectNative(), map[string]any{"identity-binding-id": "ib-a"})
+	state, diags := levelSDKApply(t, resourceTFEWorkspace(), meta, nil, workspaceNativeTestConfig(map[string]any{
+		"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b",
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	reqs := api.take()
+	var creates []levelRequest
+	for _, q := range reqs {
+		if q.method == http.MethodPost {
+			creates = append(creates, q)
+		}
+	}
+	if len(creates) != 2 || !strings.Contains(creates[0].body, `"execution-mode":"agent"`) || strings.Contains(creates[1].body, `"execution-mode":"`) ||
+		strings.Contains(creates[1].body, `"agent-pool-id"`) {
+		t.Fatalf("creates = %+v\nwant the stock create, then the create of a workspace that inherits its execution", creates)
+	}
+	const move = `{"data":{"attributes":{"agent-pool-id":"apool-b","execution-mode":"agent","identity-binding-id":"ib-b"},"type":"workspaces"}}`
+	if native := levelWrites(reqs, false); len(native) != 1 || native[0].body != move {
+		t.Errorf("native writes = %+v\nwant one PATCH %s", native, move)
+	}
+	for k, want := range map[string]string{"execution_mode": "agent", "agent_pool_id": "apool-b", "identity_binding_id": "ib-b"} {
+		if got := state.Attributes[k]; got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+}

@@ -1428,6 +1428,50 @@ type levelAPI struct {
 	// dropNativeWorkspaceResponse applies the next native workspace PATCH and then closes the
 	// connection without answering, so the client cannot tell whether it applied.
 	dropNativeWorkspaceResponse bool
+	// bindingPools, when set, makes every workspace write check the identity binding the workspace
+	// resolves against its pool the way Stackweaver does (checkIdentityBindingOffered): a binding
+	// must be offered by its own pool, named here. A workspace without its own binding inherits the
+	// project's, and one without an execution mode inherits agent mode on projectPool.
+	bindingPools map[string]string
+	projectPool  string
+}
+
+// workspaceBindingRefusal answers the refusal Stackweaver gives a workspace write that would leave
+// the workspace a binding its pool does not offer, or "" when bindingPools is unset or the binding
+// is offered. attrs are the workspace's attributes after the write.
+func (a *levelAPI) workspaceBindingRefusal(attrs map[string]any) string {
+	if a.bindingPools == nil {
+		return ""
+	}
+	pool := ""
+	switch mode, _ := attrs["execution-mode"].(string); mode {
+	case "":
+		pool = a.projectPool
+	case "agent":
+		pool, _ = attrs["agent-pool-id"].(string)
+	}
+	binding, _ := attrs["identity-binding-id"].(string)
+	if binding == "" {
+		binding, _ = a.projectNative["identity-binding-id"].(string)
+	}
+	if binding == "" || a.bindingPools[binding] == pool {
+		return ""
+	}
+	return fmt.Sprintf("identity binding not offered by the pool: identity binding %q belongs to another pool than the one the job runs on", binding)
+}
+
+// refuseBinding writes the binding refusal for a workspace write whose resulting attributes are
+// attrs, and reports whether it did.
+func (a *levelAPI) refuseBinding(w http.ResponseWriter, attrs map[string]any) bool {
+	detail := a.workspaceBindingRefusal(attrs)
+	if detail == "" {
+		return false
+	}
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{
+		"status": "422", "title": "Unprocessable Entity", "detail": detail,
+	}}})
+	return true
 }
 
 // levelNewOrgNative returns the native settings of a new organization.
@@ -1612,6 +1656,9 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Workspaces.
 	case r.Method == http.MethodPost && r.URL.Path == orgPath+"/workspaces":
+		if a.refuseBinding(w, levelMerge(map[string]any{}, in.Data.Attributes)) {
+			return
+		}
 		a.workspaceTFE = levelMerge(map[string]any{}, in.Data.Attributes)
 		a.workspaceNative = levelNewWorkspaceNative()
 		write(http.StatusCreated, map[string]any{"data": a.workspaceDoc()})
@@ -1641,10 +1688,18 @@ func (a *levelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}}})
 			return
 		}
+		if a.refuseBinding(w, levelMerge(map[string]any{}, a.workspaceTFE, a.workspaceNative, in.Data.Attributes)) {
+			return
+		}
 		levelMerge(a.workspaceTFE, in.Data.Attributes)
 		write(http.StatusOK, map[string]any{"data": a.workspaceDoc()})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/workspaces/ws-1":
 		if refuse() {
+			return
+		}
+		next := levelMerge(map[string]any{}, a.workspaceNative)
+		levelApplyNative(next, in.Data.Attributes)
+		if a.refuseBinding(w, levelMerge(map[string]any{}, a.workspaceTFE, next)) {
 			return
 		}
 		levelApplyNative(a.workspaceNative, in.Data.Attributes)

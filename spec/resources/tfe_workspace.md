@@ -153,6 +153,27 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   default execution settings has a stored mode of `remote` (`core/settings/agentpool.go:38-62`); a
   pool change for it is refused with "agent-pool-id needs execution-mode agent" unless the same
   apply sets `execution_mode = "agent"`, which the move then carries.
+- **Mode and identity binding together:** an update that changes `identity_binding_id` together with
+  a configured `execution_mode` other than `agent` (moving an agent workspace to `remote` while
+  clearing its customer binding, say) sends one native `PATCH /workspaces/:id` with
+  `{"data":{"attributes":{"execution-mode":"<mode>","identity-binding-id":"<binding>"},"type":"workspaces"}}`
+  before the go-tfe update, which then repeats the same mode. Sent apart, the go-tfe mode change is
+  refused while the customer binding, which needs its pool, is still selected (`workspaceMoveExecution`,
+  #58).
+- **Create with an inherited binding of another pool:** the go-tfe create carries no binding, so
+  Stackweaver checks the binding the project or organization supplies against the configured pool
+  and refuses one of another pool with 422 "identity binding not offered by the pool". When the
+  configuration sets the workspace's own `identity_binding_id` together with an `agent_pool_id` or an
+  `execution_mode`, the provider answers that refusal with the go-tfe create of a workspace that
+  inherits its execution (no `execution-mode`, no `agent-pool-id`, `setting-overwrites` false), which
+  resolves the project's or organization's pool and binding together, then one native
+  `PATCH /workspaces/:id` with the configured `execution-mode`, `agent-pool-id`, `identity-binding-id`
+  and the other configured native settings, which Stackweaver checks together
+  (`workspaceInheritedBindingRefused`, `workspaceCreateInheritingThenMove`, #59). A refused PATCH is a
+  warning: the workspace is saved inheriting, with the values read back, and the next plan shows the
+  configured values as an in-place update. When the project's or organization's default execution
+  does not run on the pool of the binding it supplies, the inheriting create is refused as well and
+  nothing is created.
 - **Repeated pool:** on the go-tfe update that repeats the pool, the API skips the identity binding
   check, because neither the pool, the binding nor the mode changes (`checkIdentityBindingOffered`,
   `workspaces.go:349-357`), but still checks the pool's eligibility under the pool lock
@@ -206,6 +227,13 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
    with an `agent_pool_id` fails at plan with "execution_mode must be set to 'agent' to assign
    agent_pool_id"; with `execution_mode` left out, a pool-only update moves an agent workspace's pool
    and is refused for a remote workspace with "agent-pool-id needs execution-mode agent".
+10. An agent workspace with a customer identity binding moves to `execution_mode = "remote"` and clears
+    its binding in one apply (`TestWorkspaceRemoteClearsCustomerBinding`,
+    `TestAccStackweaverWorkspace_remoteClearsCustomerBinding`, #58).
+11. Under a project that runs on pool A and selects pool A's binding, a workspace is created on pool B
+    with its own pool B binding in one apply, resolves both at its own level, and the next plan is empty
+    (`TestWorkspaceCreateWithOwnBindingUnderAnotherPoolsBinding`,
+    `TestAccStackweaverWorkspace_createOwnBindingUnderAnotherPoolsBinding`, #59).
 
 ## Runtime criterion
 
