@@ -292,11 +292,18 @@ func scheduleExtraVarsErrors(typ types.String, extra types.Dynamic) diag.Diagnos
 // rewritten as a string); otherwise the full object, {} when no value is left, so removing a value
 // removes it on the server.
 func scheduleUpdateConfig(ctx context.Context, plan, state scheduleLaunchValues) (map[string]any, error) {
-	if plan.ExtraVars.Equal(state.ExtraVars) && plan.Limit.Equal(state.Limit) &&
+	if scheduleExtraVarsSame(plan.ExtraVars, state.ExtraVars) && plan.Limit.Equal(state.Limit) &&
 		plan.Tags.Equal(state.Tags) && plan.SkipTags.Equal(state.SkipTags) {
 		return nil, nil
 	}
 	return plan.config(ctx)
+}
+
+// scheduleExtraVarsSame reports whether two extra_vars values are the same launch value: equal, or both
+// absent, a typed null such as tomap(null) counting as absent like a literal null (R-15).
+func scheduleExtraVarsSame(a, b types.Dynamic) bool {
+	absent := func(v types.Dynamic) bool { return v.IsNull() || (!v.IsUnknown() && v.IsUnderlyingValueNull()) }
+	return a.Equal(b) || (absent(a) && absent(b))
 }
 
 // scheduleTargets holds a schedule configuration's target ids.
@@ -1406,6 +1413,11 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		// of it (R-29 F-02).
 		lv, _ := scheduleLaunchValuesLenient(context.Background(), s.Config)
 		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
+		// A configured typed null, such as tomap(null), stays while Stackweaver stores no extra_vars, so the
+		// plan settles (R-15).
+		if lv.ExtraVars.IsNull() && !prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && prior.ExtraVars.IsUnderlyingValueNull() {
+			m.ExtraVars = prior.ExtraVars
+		}
 		// A stored extra_vars equal to the prior value as JSON keeps the prior value's type (#55, D3).
 		if raw, ok := s.Config["extra_vars"].(map[string]any); ok && !lv.ExtraVars.IsNull() &&
 			!prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && ansibleVarsEqual(prior.ExtraVars, raw) {

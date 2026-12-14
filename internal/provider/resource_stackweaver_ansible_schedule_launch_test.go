@@ -505,3 +505,25 @@ func TestScheduleTypedNullExtraVarsIsOmitted(t *testing.T) {
 		t.Error("a typed null extra_vars counts as a launch value")
 	}
 }
+
+// TestScheduleTypedNullExtraVarsSettles pins R-15's AC-05 finding: a configured extra_vars = tomap(null)
+// on a schedule whose stored config has no extra_vars sends no config and refreshes to the same typed
+// null, so the plan settles instead of resending config: {} on every apply.
+func TestScheduleTypedNullExtraVarsSettles(t *testing.T) {
+	typedNull := types.DynamicValue(types.MapNull(types.StringType))
+	none := scheduleLaunchValues{ExtraVars: types.DynamicNull(), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull()}
+	planned := none
+	planned.ExtraVars = typedNull
+	if cfg, err := scheduleUpdateConfig(context.Background(), planned, none); err != nil || cfg != nil {
+		t.Errorf("typed null against null: config = %#v, %v; want nothing sent", cfg, err)
+	}
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"job-templates"}}}}}`
+	got := refreshScheduleWith(t, doc, func(p *modelStackweaverAnsibleSchedule) { p.ExtraVars = typedNull })
+	if !got.ExtraVars.Equal(typedNull) {
+		t.Errorf("refreshed extra_vars = %s, want the configured typed null kept", got.ExtraVars)
+	}
+}
