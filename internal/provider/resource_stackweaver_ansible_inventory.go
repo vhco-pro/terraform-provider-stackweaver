@@ -103,7 +103,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 		LastSyncLog:             types.StringValue(inv.LastSyncLog),
 		CreatedAt:               types.StringValue(inv.CreatedAt),
 		UpdatedAt:               types.StringValue(inv.UpdatedAt),
-		SyncSchedulable:         types.BoolValue(inv.SyncSchedulable),
+		SyncSchedulable:         types.BoolPointerValue(inv.SyncSchedulable),
 	}
 
 	// The backend reports input-inventories only for constructed inventories
@@ -289,7 +289,7 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				},
 			},
 			"sync_schedulable": schema.BoolAttribute{
-				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. False on a Stackweaver API that does not report it.",
+				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
 			},
 			"variables": schema.MapAttribute{

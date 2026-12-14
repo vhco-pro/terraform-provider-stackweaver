@@ -53,7 +53,7 @@ func (d *dataSourceStackweaverAnsibleInventory) Schema(_ context.Context, _ data
 			"description": schema.StringAttribute{Description: "Description of the inventory.", Computed: true},
 			"type":        schema.StringAttribute{Description: "Inventory type: static, dynamic, vcs or constructed.", Computed: true},
 			"sync_schedulable": schema.BoolAttribute{
-				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. False on a Stackweaver API that does not report it.",
+				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
 			},
 		},
@@ -99,6 +99,6 @@ func (d *dataSourceStackweaverAnsibleInventory) Read(ctx context.Context, req da
 	m.Name = types.StringValue(inv.Name)
 	m.Description = types.StringValue(inv.Description)
 	m.Type = types.StringValue(inv.Type)
-	m.SyncSchedulable = types.BoolValue(inv.SyncSchedulable)
+	m.SyncSchedulable = types.BoolPointerValue(inv.SyncSchedulable)
 	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }

@@ -21,7 +21,7 @@ import (
 // sync-schedulable.
 func TestAnsibleInventorySyncSchedulable(t *testing.T) {
 	ctx := context.Background()
-	m, d := modelFromInventory(ctx, &stackweaver.AnsibleInventory{ID: "inv1", SyncSchedulable: true}, modelStackweaverAnsibleInventory{})
+	m, d := modelFromInventory(ctx, &stackweaver.AnsibleInventory{ID: "inv1", SyncSchedulable: new(true)}, modelStackweaverAnsibleInventory{})
 	if d.HasError() || !m.SyncSchedulable.ValueBool() {
 		t.Errorf("resource sync_schedulable = %v, %v; want true", m.SyncSchedulable, d)
 	}

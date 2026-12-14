@@ -72,9 +72,9 @@ type AnsibleInventory struct {
 	UpdatedAt               string
 	// IdentityBindingID is a VCS inventory's own identity binding; empty means it inherits.
 	IdentityBindingID string
-	// SyncSchedulable reports whether an inventory_sync schedule may target the inventory (an API that
-	// predates the attribute reads false).
-	SyncSchedulable bool
+	// SyncSchedulable reports whether an inventory_sync schedule may target the inventory; nil when the
+	// API predates the attribute.
+	SyncSchedulable *bool
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -147,7 +147,7 @@ type inventoryResource struct {
 		LastSyncHostsDiscovered int64                  `json:"last-sync-hosts-discovered"`
 		LastSyncLog             string                 `json:"last-sync-log"`
 		IdentityBindingID       *string                `json:"identity-binding-id"`
-		SyncSchedulable         bool                   `json:"sync-schedulable"`
+		SyncSchedulable         *bool                  `json:"sync-schedulable"`
 		CreatedAt               string                 `json:"created-at"`
 		UpdatedAt               string                 `json:"updated-at"`
 		InputInventories        []struct {
