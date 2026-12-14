@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -1308,29 +1309,31 @@ resource "stackweaver_ansible_host" "h" {
 }
 `, vars)
 	}
-	var inventoryID, hostID string
+	// The host row is written as a file sync would, under an id chosen here, so the old version can import
+	// it through an import block in an ordinary configuration step.
+	hostID := uuid.NewString()
+	t.Cleanup(func() { testAccSlotSQL(t, `DELETE FROM ansible_inventory_hosts WHERE id = '`+hostID+`'`) })
+	imported := func(vars string) string {
+		return host(vars) + fmt.Sprintf("\nimport {\n  to = %s\n  id = %q\n}\n", hostAddr, hostID)
+	}
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config:            inventory,
 			Check: func(s *terraform.State) error {
-				inventoryID = s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
-				hostID = testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
-VALUES ('`+inventoryID+`', 'file-host', '', '', 22, '{"n":3,"s":"3"}', true, now(), now()) RETURNING id`)
-				t.Cleanup(func() { testAccSlotSQL(t, `DELETE FROM ansible_inventory_hosts WHERE id = '`+hostID+`'`) })
+				inventoryID := s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
+				testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (id, inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
+VALUES ('`+hostID+`', '`+inventoryID+`', 'file-host', '', '', 22, '{"n":3,"s":"3"}', true, now(), now())`)
 				return nil
 			},
 		},
 		{
-			ExternalProviders:  testAccOldProvider(version),
-			Config:             host(`{ n = "3", s = "3" }`),
-			ResourceName:       hostAddr,
-			ImportState:        true,
-			ImportStateIdFunc:  func(*terraform.State) (string, error) { return hostID, nil },
-			ImportStatePersist: true,
-			ImportStateCheck: func(states []*terraform.InstanceState) error {
-				if len(states) != 1 || states[0].Attributes["variables.n"] != "3" || states[0].Attributes["variables.s"] != "3" {
-					return fmt.Errorf("old import state = %v, want n and s as the strings \"3\"", states)
+			ExternalProviders: testAccOldProvider(version),
+			Config:            imported(`{ n = "3", s = "3" }`),
+			Check: func(s *terraform.State) error {
+				a := s.RootModule().Resources[hostAddr].Primary.Attributes
+				if a["variables.n"] != "3" || a["variables.s"] != "3" {
+					return fmt.Errorf("old import state = %v, want n and s as the strings \"3\"", a)
 				}
 				return nil
 			},
