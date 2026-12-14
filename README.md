@@ -151,15 +151,16 @@ Configurations written for 0.7.x keep their syntax. The provider upgrades existi
 stored value as the string it is, and the refresh that follows reads the type Stackweaver holds. The
 first plan then shows:
 
-- One in-place update for each value your configuration writes as a number, boolean, list or object
-  where Stackweaver holds a string, such as `retries = 3` where it holds `"3"`. After that apply,
-  playbooks see the number. A playbook that compared such a value with a string needs updating.
-- One in-place update for each value your configuration writes as a string where Stackweaver holds a
-  number another client stored, such as `retries = "3"` where it holds `3`. Write the number to keep
-  it.
-- One in-place update that resends the same values where the configuration builds them as a typed
-  map, such as a variable or module input of type `map(string)` or `tomap(...)`. The plan after that
-  apply is empty.
+- An in-place update of each object whose configuration writes a value as a number, boolean, list or
+  object where Stackweaver holds a string, such as `retries = 3` where it holds `"3"`. The update sends
+  the object's whole set of variables. After that apply, playbooks see the number. A playbook that
+  compared such a value with a string needs updating.
+- An in-place update of each object whose configuration writes a value as a string where Stackweaver
+  holds a number another client stored, such as `retries = "3"` where it holds `3`. Write the number to
+  keep it.
+- An in-place update that resends the same values of each object whose configuration builds them as a
+  typed map, such as a variable or module input of type `map(string)` or `tomap(...)`. The plan after
+  that apply is empty.
 
 Stackweaver stores numbers as 64-bit floating point, so it cannot hold every integer above
 9007199254740992 or every long decimal exactly. A configuration that writes such a number fails at

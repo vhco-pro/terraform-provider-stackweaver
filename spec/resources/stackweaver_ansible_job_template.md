@@ -47,7 +47,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `inventory_id` | string (uuid) | Required | no | - | no | `relationships.inventory` |
 | `name` | string | Required | no | - | no | unique within the project |
 | `description` | string | Optional | no | `""` | no | |
-| `extra_vars` | dynamic / jsonb | Optional+Computed | no | `{}` | no | `extra-vars`; passed to the playbook; an object whose values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or at apply before any request when it is unknown at plan, with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4) |
+| `extra_vars` | dynamic / jsonb | Optional+Computed | no | `{}` | no | `extra-vars`; passed to the playbook; an object whose values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or, when it is unknown at plan, at apply before the request that would send it (in a destroy-first replacement Terraform may already have deleted the old object), with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4) |
 | `limit` | string | Optional | no | `""` | no | host pattern limit |
 | `tags` | string | Optional | no | `""` | no | `--tags` |
 | `skip_tags` | string | Optional | no | `""` | no | `skip-tags` → `--skip-tags` |
