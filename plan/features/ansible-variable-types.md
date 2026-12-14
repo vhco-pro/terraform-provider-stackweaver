@@ -422,12 +422,11 @@ release instead. When Tasks is written, a task updates
       five per-resource specs give its type as dynamic with the number limit and the upgrade; no page,
       spec or README section still says the values are strings; and the README carries the upgrade note
       of D7.
-- [x] AC-08: The schedule refuses launch values of any shape on a type other than `job_template` with its
+- [ ] AC-08: The schedule refuses launch values of any shape on a type other than `job_template` with its
       existing message, and on a `job_template` schedule refuses an `extra_vars` that is not an object
       with a message starting "config.extra_vars must be an object"; both refusals take precedence over
       the number check of AC-03. (AC-07 named the documentation
       criterion at `30bbb62` and is not reused, R-2 F-09.)
-      Evidence: unit TestScheduleExtraVarsMustBeObject, TestScheduleLateTypeLaunchChecks and TestScheduleTypedNullExtraVarsIsOmitted pass at 3dff75e (the last failed before 96be066: tomap(null) was refused on playbook_sync and sent as extra_vars: null); the existing launch-values refusal acceptance tests in the schedule suite pass on slot 4 at ba75292. To rerun on the slot: from a checkout of the commit, `/home/m/code/provider-acc/acc-env-fu.sh go test ./internal/provider/ -run '<test>' -count=1 -v` (slot 4: Stackweaver 235b96131 behind https://localhost:9404, fixtures in provider-acc/state-fu, a lock serializing runs).
 ## Test Plan
 
 | Criterion | Proof |
@@ -510,6 +509,65 @@ in provider #84 and michielvha/stackweaver#1340.
 | 2026-12-14 | R-14 | implementation | `a5d1907` | gpt-6.2-sol | procedural | AC-01, AC-03, AC-04, AC-05 and AC-08 met; AC-02 not met (import with project_id plans a replacement, provider #84); AC-06 not met (README history wording, integer limit wording) |
 | 2026-12-14 | R-15 | implementation | `434c3ca` | gpt-6.2-sol | procedural | AC-01, AC-03, AC-04, AC-06 and AC-08 met; AC-02 not met (provider #84, residual pending the owner); AC-05 not met (a typed-null schedule extra_vars resends config); F-01 should-fix (late refusal wording) |
 | 2026-12-14 | R-16 | implementation | `272823a` | gpt-6.2-sol | procedural | every criterion met except AC-02 (provider #84, residual pending the owner); F-01 should-fix (late refusal and destroy-first replacement wording), applied in the next commit |
+| 2026-12-14 | R-17 | implementation | `6ec8e17` | gpt-6.2-sol | procedural | AC-08 not met (an unknown typed extra_vars refused at plan on a playbook_sync schedule, F-01 blocking); AC-02 residualised; others met; F-02, F-03 should-fix and F-04 nit applied in the next commits |
+
+### R-17
+
+CRITERION: AC-01 A number (including the decimals `0.1` and `-2.5e-3`), boolean, null, list and nested object set in `variables` on an inventory, a host and a group, and in `extra_vars` on a job template and a `job_template` schedule, are stored by Stackweaver with those JSON types and numeric values, as each object's `GET` route shows, and the plan after apply is empty. Each of the five resources that leaves the argument out settles as it does today (an empty object for `variables` and the job template, null for the schedule) with an empty plan.
+VERDICT: met
+EVIDENCE: `TestAccStackweaverAnsibleVariables_types` passed uncached at `6ec8e17` on isolated Stackweaver slot 4 with Terraform 1.17.2. The test checked all five GET responses and Terraform state, including both decimals. The omitted arguments produced the expected defaults and empty follow-up plans.
+
+CRITERION: AC-02 A variable value of any JSON type that another client stored on any of the five objects reads into Terraform state with that JSON type after a refresh and after an import, never as text; a configuration stating the same values plans no change.
+VERDICT: not met
+EVIDENCE: `TestAccStackweaverAnsibleVariables_otherWriter` passed at `6ec8e17` with `project_id` omitted from the inventory import configuration. A separate live run retained the existing project in the import fixture. Terraform preserved the mixed variable types but planned `["delete","create"]` and marked `project_id` as forcing replacement. The replacement plan was never applied. This reproduces the owner-recorded residual on provider #84.
+
+CRITERION: AC-03 A configured number Stackweaver cannot store exactly, at any depth of any of the five arguments, is refused with a provider diagnostic whose text is fixed apart from the argument's name and tells the user to write the value as a string, so a number or key that reaches the argument through a sensitive input variable never appears in the diagnostics Terraform renders for plan or apply (Terraform's own echo of a literal on the configuration line aside, D4): at plan when the number is known there, even beside an unknown member, and during apply, before the request that would send it, when it becomes known later. On a schedule the type and shape refusals of AC-08 come first, and when the schedule's type is unknown at plan all three wait until Create.
+VERDICT: met
+EVIDENCE: `TestAnsibleVariablesExactNumbers`, `TestAnsibleVariablesLateNumberSendsNothing`, `TestScheduleLateTypeLaunchChecks` and `TestAccStackweaverAnsibleVariables_inexactNumber` passed uncached at `6ec8e17`. The live test checked plan refusals for all five resources and confirmed that neither the sensitive key nor the number appeared in Terraform's plan or apply diagnostics. Request recorders saw zero requests from the five Create and Update paths on late refusal. The schedule checks confirmed the refusal order and deferred the launch checks when the type was unknown.
+
+CRITERION: AC-04 State that each released provider version 0.4.0, 0.4.1, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1 and 0.7.2 wrote for each of the five resources upgrades without error and without losing a variable, except a version 0 schedule whose config the existing upgrade refuses (a key other than the four launch values, a launch value of the wrong shape, or a config it cannot read), which fails with that upgrade's error naming the schedule and keeps its old state. A host of a VCS inventory whose configuration uses its file's types upgrades to the same types with no change planned. A configuration matching the values Stackweaver holds then plans no change; a configuration with `retries = 3` where Stackweaver holds `"3"` plans one in-place update per resource whose variables Stackweaver accepts updates for (all but a host of a VCS inventory, which keeps its repository file's types, D5), after which Stackweaver stores a number and the next plan is empty; a configuration passing an unchanged `map(string)` module input plans one in-place update that resends the same values, after which the next plan is empty.
+VERDICT: met
+EVIDENCE: All 32 `TestAccStackweaverAnsibleVariables_upgrade` subtests passed uncached at `6ec8e17`, covering all eight releases, both VCS host fixtures, matching plans, typed updates and typed map upgrades. A supplemental host check confirmed the original strings are sent once. A separate Terraform 1.17.2 run with synthetic version 0 state rejected unreadable JSON, an unknown key, and wrong-shaped `extra_vars` and `limit`. Each diagnostic named the schedule, and each state file remained byte-for-byte unchanged.
+
+CRITERION: AC-05 A host or group update that does not change `variables`, and a schedule update that does not change a launch value, send no `variables` member or `config`; one that changes it sends the whole typed object; and a typed edit another writer makes to a host's or group's `variables` or a schedule's `extra_vars` between plan and an apply that changes only another attribute leaves that apply successful, is kept in Stackweaver, and shows on the next refresh.
+VERDICT: met
+EVIDENCE: The changed-only update and state-preservation unit tests passed uncached at `6ec8e17`, including `TestScheduleTypedNullExtraVarsSettles`. `TestAccStackweaverAnsibleVariables_concurrentEdit` passed on slot 4. Each apply succeeded, and both the subsequent GET and the refreshed plan showed the other writer's numeric `n = 7` on all three resources.
+
+CRITERION: AC-06 The registry pages of the five resources describe the argument as an object of any JSON values with an example holding a number, a list and a nested object and with the number limit; the five per-resource specs give its type as dynamic with the number limit and the upgrade; no page, spec or README section still says the values are strings; and the README carries the upgrade note of D7.
+VERDICT: met
+EVIDENCE: Read and checked the five registry pages, five resource specs and README at `6ec8e17`. All five registry examples contain the required shapes, and all five specs document the dynamic type, numeric limit and upgrade. The README covers both migration directions, typed map resend, quoted literals, `tostring(...)`, rounded legacy schedule numbers, VCS host types, playbook behavior and rollback.
+
+CRITERION: AC-08 The schedule refuses launch values of any shape on a type other than `job_template` with its existing message, and on a `job_template` schedule refuses an `extra_vars` that is not an object with a message starting "config.extra_vars must be an object"; both refusals take precedence over the number check of AC-03. (AC-07 named the documentation criterion at `30bbb62` and is not reused, R-2 F-09.)
+VERDICT: not met
+EVIDENCE: The schedule acceptance and unit tests at `6ec8e17` passed for supplied launch values, including the refusal order. In a separate Terraform 1.17.2 plan, a `playbook_sync` schedule with `extra_vars = tomap(terraform_data.late.id == "" ? { example = "value" } : null)` got the launch-values refusal even though the expression evaluates to null. The pre-feature provider at `6114368` planned the same schedule with no launch values. The probe used a loopback discovery fixture and did not apply the schedule.
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: `internal/provider/resource_stackweaver_ansible_schedule.go:124`, `ValidateConfig`, and Test Plan AC-08
+EVIDENCE: `scheduleLaunchValues.any` checks whether the dynamic wrapper is unknown, but treats an unknown map inside it as present. `ValidateConfig` can therefore reject an omitted launch value before Create can inspect the resolved value. A temporary overlay that also checked `IsUnderlyingValueUnknown` restored the valid plan and still refused a known map on the same schedule type.
+PROPOSAL: Defer the launch-value refusal when the underlying value is unknown. Add a Terraform regression test for a typed expression that resolves to null on a `playbook_sync` schedule.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: The `variables` or `extra_vars` schema row in each of the five Ansible resource specs
+EVIDENCE: Each row says a late inexact number fails during apply "before any request". `README.md:165` and Design D4 document the narrower guarantee. Terraform can already have deleted the old object in a destroy-first replacement before the provider refuses the new number.
+PROPOSAL: Align the five rows with the README. Say that the refusal comes before the request that would send the number and that an earlier replacement delete can already have occurred.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: `plan/features/ansible-variable-types.md:98`, Context / Owner summary
+EVIDENCE: The summary says none of the proof has run and asks for acceptance. The document records the owner's acceptance at `3830f22`, and this review ran the live and unit checks at `6ec8e17`.
+PROPOSAL: Update the owner summary with the recorded acceptance, the observed verification and the remaining AC-02 and AC-08 outcomes.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: nit
+WHERE: `README.md:154` and `README.md:157`
+EVIDENCE: The upgrade note predicts one in-place update for each changed variable value. Terraform plans one update per affected resource, and the provider sends its whole variable object in that update.
+PROPOSAL: Describe one in-place update per resource whose configured values differ from what Stackweaver stores.
 
 ### R-16
 
