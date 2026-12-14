@@ -11,15 +11,18 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func TestScheduleLaunchConfig(t *testing.T) {
 	ctx := context.Background()
 	none := scheduleLaunchValues{
-		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(),
+		ExtraVars: types.DynamicNull(), Limit: types.StringNull(),
 		Tags: types.StringNull(), SkipTags: types.StringNull(),
 	}
 	got, err := none.config(ctx)
@@ -30,7 +33,7 @@ func TestScheduleLaunchConfig(t *testing.T) {
 		t.Errorf("no launch values: config = %#v, want an empty, non-nil map", got)
 	}
 
-	vars, _ := types.MapValue(types.StringType, map[string]attr.Value{"a": types.StringValue("1")})
+	vars := testDyn(t, map[string]attr.Value{"a": types.StringValue("1"), "n": testNumber(t, "3")})
 	all := scheduleLaunchValues{
 		ExtraVars: vars, Limit: types.StringValue("web"),
 		Tags: types.StringValue("deploy"), SkipTags: types.StringValue(""),
@@ -39,7 +42,7 @@ func TestScheduleLaunchConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"extra_vars": map[string]any{"a": "1"}, "limit": "web", "tags": "deploy", "skip_tags": ""}
+	want := map[string]any{"extra_vars": map[string]any{"a": "1", "n": float64(3)}, "limit": "web", "tags": "deploy", "skip_tags": ""}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("config = %#v, want %#v", got, want)
 	}
@@ -56,9 +59,9 @@ func TestScheduleLaunchValuesFromConfig(t *testing.T) {
 	if lv.Limit.ValueString() != "web" || !lv.Tags.IsNull() || !lv.SkipTags.IsNull() {
 		t.Errorf("limit %v tags %v skip_tags %v", lv.Limit, lv.Tags, lv.SkipTags)
 	}
-	elems := lv.ExtraVars.Elements()
-	if elems["reboot"].(types.String).ValueString() != "false" || elems["name"].(types.String).ValueString() != "x" {
-		t.Errorf("extra_vars = %v, want reboot=\"false\" (JSON text) and name=\"x\"", elems)
+	// Each value keeps its JSON type (#55, D3): the boolean stays a boolean.
+	if want := testDyn(t, map[string]attr.Value{"reboot": types.BoolValue(false), "name": types.StringValue("x")}); !lv.ExtraVars.Equal(want) {
+		t.Errorf("extra_vars = %v, want reboot = false (a boolean) and name = \"x\"", lv.ExtraVars)
 	}
 	empty, err := scheduleLaunchValuesFromConfig(ctx, map[string]any{})
 	if err != nil {
@@ -90,7 +93,7 @@ func TestScheduleConfigUpgradeV0(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lv.Limit.ValueString() != "web" || lv.ExtraVars.Elements()["a"].(types.String).ValueString() != "1" {
+	if lv.Limit.ValueString() != "web" || !lv.ExtraVars.Equal(testDyn(t, map[string]attr.Value{"a": types.StringValue("1")})) {
 		t.Errorf("upgraded = %+v", lv)
 	}
 	empty, err := upgradeScheduleConfigV0(ctx, "sch-1", "")
@@ -137,12 +140,11 @@ func TestScheduleInventorySyncTargetRule(t *testing.T) {
 // object, and removing the last value sends an empty one.
 func TestScheduleUpdateConfig(t *testing.T) {
 	ctx := context.Background()
-	vars := func(v string) types.Map {
-		m, _ := types.MapValue(types.StringType, map[string]attr.Value{"retries": types.StringValue(v)})
-		return m
+	vars := func(v string) types.Dynamic {
+		return testDyn(t, map[string]attr.Value{"retries": testNumber(t, v)})
 	}
 	none := scheduleLaunchValues{
-		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(),
+		ExtraVars: types.DynamicNull(), Limit: types.StringNull(),
 		Tags: types.StringNull(), SkipTags: types.StringNull(),
 	}
 	withVars := func(v string) scheduleLaunchValues {
@@ -160,7 +162,7 @@ func TestScheduleUpdateConfig(t *testing.T) {
 		t.Errorf("no launch values before or after: config = %#v, %v, want nil (omitted)", got, err)
 	}
 	got, err = scheduleUpdateConfig(ctx, withVars("4"), withVars("3"))
-	want := map[string]any{"extra_vars": map[string]any{"retries": "4"}}
+	want := map[string]any{"extra_vars": map[string]any{"retries": float64(4)}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("changed value: config = %#v, %v, want %#v", got, err, want)
 	}
@@ -170,23 +172,24 @@ func TestScheduleUpdateConfig(t *testing.T) {
 	}
 }
 
-// TestScheduleConfigUpgradeV0ValueTypes pins R-10 F-02: the upgrader converts every extra_vars value
-// to a string (a number or boolean to its text, an object or array to its JSON text), as reads do
-// (D-03), and rejects, naming the schedule, extra_vars that is not an object and a limit, tags or
-// skip_tags that is not a string.
+// TestScheduleConfigUpgradeV0ValueTypes pins D5 of #55: the version 0 upgrader keeps each extra_vars
+// value's JSON type, which the old config string held (it converted them to strings until #55, D-03 of
+// the Ansible parity feature), and still rejects, naming the schedule, extra_vars that is not an object
+// and a limit, tags or skip_tags that is not a string (R-10 F-02).
 func TestScheduleConfigUpgradeV0ValueTypes(t *testing.T) {
 	ctx := context.Background()
 	lv, err := upgradeScheduleConfigV0(ctx, "sch-1", `{"extra_vars":{"retries":3,"debug":true,"nested":{"a":1},"list":[1,2]}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"retries": "3", "debug": "true", "nested": `{"a":1}`, "list": "[1,2]"}
-	for k, v := range want {
-		if got := lv.ExtraVars.Elements()[k].(types.String).ValueString(); got != v {
-			t.Errorf("extra_vars.%s = %q, want %q", k, got, v)
-		}
+	want := testDyn(t, map[string]attr.Value{
+		"retries": testNumber(t, "3"), "debug": types.BoolValue(true),
+		"nested": testObject(t, map[string]attr.Value{"a": testNumber(t, "1")}), "list": testTuple(t, testNumber(t, "1"), testNumber(t, "2")),
+	})
+	if !lv.ExtraVars.Equal(want) {
+		t.Errorf("extra_vars = %s, want %s", lv.ExtraVars, want)
 	}
-	for _, raw := range []string{`{"extra_vars":"x"}`, `{"extra_vars":[1]}`, `{"limit":3}`, `{"tags":["a"]}`, `{"skip_tags":true}`} {
+	for _, raw := range []string{`{"extra_vars":"x"}`, `{"extra_vars":[1]}`, `{"extra_vars":[]}`, `{"limit":3}`, `{"tags":["a"]}`, `{"skip_tags":true}`} {
 		if _, err := upgradeScheduleConfigV0(ctx, "sch-1", raw); err == nil || !strings.Contains(err.Error(), "sch-1") {
 			t.Errorf("config %s: err = %v, want a rejection naming the schedule", raw, err)
 		}
@@ -206,7 +209,7 @@ func TestScheduleExampleUsesSchema(t *testing.T) {
 		t.Fatal("the example has no stackweaver_ansible_schedule resource")
 	}
 	block := src[start:]
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	arg := regexp.MustCompile(`^\s+([a-z_]+)\s+=`)
 	n := 0
 	for _, line := range strings.Split(block, "\n") {
@@ -274,7 +277,7 @@ func upgradeScheduleState(t *testing.T, old modelStackweaverAnsibleScheduleV0) (
 	if d := prior.Set(ctx, old); d.HasError() {
 		t.Fatal(d)
 	}
-	resp := &resource.UpgradeStateResponse{State: tfsdk.State{Schema: scheduleSchema(1)}}
+	resp := &resource.UpgradeStateResponse{State: tfsdk.State{Schema: scheduleSchema(2)}}
 	up.StateUpgrader(ctx, resource.UpgradeStateRequest{State: &prior}, resp)
 	var got modelStackweaverAnsibleSchedule
 	if !resp.Diagnostics.HasError() {
@@ -293,7 +296,7 @@ func TestScheduleStateUpgraderCarriesLaunchValues(t *testing.T) {
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
 	}
-	if v, ok := got.ExtraVars.Elements()["env"].(types.String); !ok || v.ValueString() != "staging" {
+	if !got.ExtraVars.Equal(testDyn(t, map[string]attr.Value{"env": types.StringValue("staging")})) {
 		t.Errorf("extra_vars = %v, want {env = staging}", got.ExtraVars)
 	}
 	for name, c := range map[string]struct{ got, want string }{
@@ -325,7 +328,7 @@ func TestScheduleSpecMatchesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	row := regexp.MustCompile("^\\| `([a-z_]+)` \\| [^|]+ \\| ([^|]+) \\|")
 	listed := map[string]bool{}
 	for _, line := range strings.Split(string(b), "\n") {
@@ -363,15 +366,121 @@ func TestScheduleSpecMatchesSchema(t *testing.T) {
 	}
 }
 
-// TestScheduleConfigUpgradeV0KeepsNumberPrecision pins R-14 F-04 on the upgrade path.
+// TestScheduleConfigUpgradeV0KeepsNumberPrecision pins R-14 F-04 on the upgrade path: a large integer
+// keeps every digit, as a number since #55.
 func TestScheduleConfigUpgradeV0KeepsNumberPrecision(t *testing.T) {
 	lv, err := upgradeScheduleConfigV0(context.Background(), "sch-1", `{"extra_vars":{"big":9007199254740993,"obj":{"n":9007199254740993}}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"big": "9007199254740993", "obj": `{"n":9007199254740993}`} {
-		if v, ok := lv.ExtraVars.Elements()[k].(types.String); !ok || v.ValueString() != want {
-			t.Errorf("extra_vars.%s = %v, want %s", k, lv.ExtraVars.Elements()[k], want)
+	want := testDyn(t, map[string]attr.Value{
+		"big": testNumber(t, "9007199254740993"),
+		"obj": testObject(t, map[string]attr.Value{"n": testNumber(t, "9007199254740993")}),
+	})
+	if !lv.ExtraVars.Equal(want) {
+		t.Errorf("extra_vars = %s, want %s", lv.ExtraVars, want)
+	}
+}
+
+// testScheduleValues builds a schedule value of the current schema from attrs (Go values or framework
+// values) and extraVars, as a config, a plan or a state takes it.
+func testScheduleValues(t *testing.T, attrs map[string]any, extraVars types.Dynamic) tfsdk.State {
+	t.Helper()
+	ctx := context.Background()
+	sch := scheduleSchema(2)
+	st := tfsdk.State{Schema: sch, Raw: tftypes.NewValue(sch.Type().TerraformType(ctx), nil)}
+	for k, v := range attrs {
+		if d := st.SetAttribute(ctx, path.Root(k), v); d.HasError() {
+			t.Fatal(d)
+		}
+	}
+	if d := st.SetAttribute(ctx, path.Root("extra_vars"), extraVars); d.HasError() {
+		t.Fatal(d)
+	}
+	return st
+}
+
+const (
+	testScheduleJobTemplateID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+	testSchedulePlaybookID    = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a"
+)
+
+// testScheduleAttrs are a schedule's attributes of the given type, with its target.
+func testScheduleAttrs(typ attr.Value) map[string]any {
+	attrs := map[string]any{"id": "sch-1", "name": "nightly", "type": typ, "cron_expression": "0 4 * * *", "timezone": "UTC"}
+	if s, ok := typ.(types.String); ok && s.ValueString() == "playbook_sync" {
+		attrs["playbook_id"] = testSchedulePlaybookID
+	} else {
+		attrs["job_template_id"] = testScheduleJobTemplateID
+	}
+	return attrs
+}
+
+func testScheduleValidate(t *testing.T, typ attr.Value, extraVars types.Dynamic) diag.Diagnostics {
+	t.Helper()
+	st := testScheduleValues(t, testScheduleAttrs(typ), extraVars)
+	resp := &resource.ValidateConfigResponse{}
+	(&resourceStackweaverAnsibleSchedule{}).ValidateConfig(context.Background(), resource.ValidateConfigRequest{Config: tfsdk.Config(st)}, resp)
+	return resp.Diagnostics
+}
+
+// TestScheduleExtraVarsMustBeObject pins D1 and AC-08: on a job_template schedule an extra_vars that is
+// not an object is refused with Stackweaver's sentence, and on another type the existing launch-values
+// refusal comes first, whatever extra_vars holds, as Stackweaver checks the type first.
+func TestScheduleExtraVarsMustBeObject(t *testing.T) {
+	jt := types.StringValue("job_template")
+	for name, v := range map[string]types.Dynamic{
+		"string": types.DynamicValue(types.StringValue("x")),
+		"list":   types.DynamicValue(testTuple(t, types.StringValue("a"))),
+	} {
+		d := testScheduleValidate(t, jt, v)
+		if d.ErrorsCount() != 1 || !strings.HasPrefix(d.Errors()[0].Detail(), "config.extra_vars must be an object") {
+			t.Errorf("job_template with a %s: %v, want one refusal starting \"config.extra_vars must be an object\"", name, d)
+		}
+	}
+	pb := types.StringValue("playbook_sync")
+	for name, v := range map[string]types.Dynamic{
+		"string":         types.DynamicValue(types.StringValue("x")),
+		"inexact number": testDyn(t, map[string]attr.Value{"retries": testNumber(t, "9007199254740993")}),
+	} {
+		d := testScheduleValidate(t, pb, v)
+		if d.ErrorsCount() != 1 || !strings.Contains(d.Errors()[0].Detail(), "config is not accepted for playbook_sync schedules") {
+			t.Errorf("playbook_sync with a %s: %v, want only the launch-values refusal", name, d)
+		}
+	}
+}
+
+// TestScheduleLateTypeLaunchChecks pins D4 and AC-08: with a type unknown at plan the launch-value checks
+// wait, and Create runs them in Stackweaver's order (type, shape, number) before any request.
+func TestScheduleLateTypeLaunchChecks(t *testing.T) {
+	ctx := context.Background()
+	inexact := testDyn(t, map[string]attr.Value{"retries": testNumber(t, "9007199254740993")})
+	scalar := types.DynamicValue(types.StringValue("x"))
+	for name, v := range map[string]types.Dynamic{"inexact number": inexact, "scalar": scalar} {
+		if d := testScheduleValidate(t, types.StringUnknown(), v); d.HasError() {
+			t.Errorf("unknown type with a %s was refused at plan: %v", name, d)
+		}
+	}
+	for _, c := range []struct {
+		typ, name string
+		vars      types.Dynamic
+		want      string
+	}{
+		{"playbook_sync", "inexact number", inexact, "config is not accepted for playbook_sync schedules"},
+		{"job_template", "inexact number", inexact, ansibleVarsInexactDetail("extra_vars")},
+		{"job_template", "scalar", scalar, "config.extra_vars must be an object"},
+	} {
+		client, requests := testRecordingClient(t)
+		r := &resourceStackweaverAnsibleSchedule{}
+		r.Configure(ctx, resource.ConfigureRequest{ProviderData: client}, &resource.ConfigureResponse{})
+		plan := testScheduleValues(t, testScheduleAttrs(types.StringValue(c.typ)), c.vars)
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: plan.Schema, Raw: tftypes.NewValue(plan.Schema.Type().TerraformType(ctx), nil)}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan(plan)}, resp)
+		if resp.Diagnostics.ErrorsCount() != 1 || !strings.HasPrefix(resp.Diagnostics.Errors()[0].Detail(), c.want) {
+			t.Errorf("%s with a %s: %v, want one refusal starting %q", c.typ, c.name, resp.Diagnostics, c.want)
+		}
+		if n := requests.Load(); n != 0 {
+			t.Errorf("%s with a %s: %d requests reached Stackweaver, want none", c.typ, c.name, n)
 		}
 	}
 }

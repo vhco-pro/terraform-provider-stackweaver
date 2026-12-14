@@ -272,7 +272,7 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 // TestScheduleInventoryIDIsForceNewTarget pins D7's schema: inventory_id is an optional, ForceNew
 // target, and the type description names inventory_sync.
 func TestScheduleInventoryIDIsForceNewTarget(t *testing.T) {
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	attr, ok := sch.Attributes["inventory_id"].(schema.StringAttribute)
 	if !ok {
 		t.Fatal("inventory_id is missing")

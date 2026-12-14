@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -255,11 +256,17 @@ var testVarsStringMapResources = []testVarsResource{
 // (nil for a null map) and returns the upgraded state.
 func testUpgradeV0(t *testing.T, r testVarsResource, vars map[string]string) tfsdk.State {
 	t.Helper()
+	return testUpgradeFrom(t, r, 0, vars)
+}
+
+// testUpgradeFrom is testUpgradeV0 from the given schema version.
+func testUpgradeFrom(t *testing.T, r testVarsResource, version int64, vars map[string]string) tfsdk.State {
+	t.Helper()
 	ctx := context.Background()
 	res := r.new()
-	up, ok := res.(fwresource.ResourceWithUpgradeState).UpgradeState(ctx)[0]
+	up, ok := res.(fwresource.ResourceWithUpgradeState).UpgradeState(ctx)[version]
 	if !ok || up.PriorSchema == nil {
-		t.Fatalf("%s: no registered upgrader from schema version 0", r.name)
+		t.Fatalf("%s: no registered upgrader from schema version %d", r.name, version)
 	}
 	prior := tfsdk.State{Schema: *up.PriorSchema, Raw: tftypes.NewValue(up.PriorSchema.Type().TerraformType(ctx), nil)}
 	if d := prior.SetAttribute(ctx, path.Root("id"), "obj-1"); d.HasError() {
@@ -286,8 +293,17 @@ func testUpgradeV0(t *testing.T, r testVarsResource, vars map[string]string) tfs
 // strings, null stays null, an empty map becomes an empty object, and other attributes are copied.
 func TestAnsibleVariablesUpgrade(t *testing.T) {
 	ctx := context.Background()
+	type upgradeCase struct {
+		testVarsResource
+		from int64
+	}
+	cases := []upgradeCase{{testVarsResource{"schedule", "extra_vars", NewAnsibleScheduleResource}, 1}}
 	for _, r := range testVarsStringMapResources {
-		t.Run(r.name, func(t *testing.T) {
+		cases = append(cases, upgradeCase{r, 0})
+	}
+	for _, c := range cases {
+		r := c.testVarsResource
+		t.Run(fmt.Sprintf("%s from version %d", r.name, c.from), func(t *testing.T) {
 			for name, tc := range map[string]struct {
 				in   map[string]string
 				want types.Dynamic
@@ -298,7 +314,7 @@ func TestAnsibleVariablesUpgrade(t *testing.T) {
 				"empty": {map[string]string{}, types.DynamicValue(testObject(t, map[string]attr.Value{}))},
 				"null":  {nil, types.DynamicNull()},
 			} {
-				st := testUpgradeV0(t, r, tc.in)
+				st := testUpgradeFrom(t, r, c.from, tc.in)
 				var got types.Dynamic
 				if d := st.GetAttribute(ctx, path.Root(r.argument), &got); d.HasError() {
 					t.Fatal(d)
@@ -340,6 +356,10 @@ var testVarsLateResources = []struct {
 	{testVarsResource{"inventory", "variables", NewAnsibleInventoryResource}, map[string]string{"id": "obj-1", "organization": "acme", "name": "i", "type": "static"}},
 	{testVarsResource{"host", "variables", NewAnsibleHostResource}, map[string]string{"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f", "name": "web1"}},
 	{testVarsResource{"group", "variables", NewAnsibleGroupResource}, map[string]string{"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f", "name": "web"}},
+	{testVarsResource{"schedule", "extra_vars", NewAnsibleScheduleResource}, map[string]string{
+		"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "name": "nightly", "type": "job_template",
+		"job_template_id": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", "cron_expression": "0 4 * * *", "timezone": "UTC",
+	}},
 	{testVarsResource{"job template", "extra_vars", NewAnsibleJobTemplateResource}, map[string]string{
 		"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "organization": "acme", "name": "jt",
 		"playbook_id": "2a3b4c5d-6e7f-4801-9234-56789abcdef0", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f",
@@ -389,4 +409,10 @@ func TestAnsibleVariablesLateNumberSendsNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testDyn is a dynamic value holding an object of vals.
+func testDyn(t *testing.T, vals map[string]attr.Value) types.Dynamic {
+	t.Helper()
+	return types.DynamicValue(testObject(t, vals))
 }
