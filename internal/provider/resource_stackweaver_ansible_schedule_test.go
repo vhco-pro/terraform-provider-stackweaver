@@ -1457,6 +1457,8 @@ resource "stackweaver_ansible_schedule" "s" {
   type                = "inventory_source"
   inventory_source_id = %[4]s
   cron_expression     = "0 4 * * *"
+  # Disabled, as the test needs; since #60 the configuration says so, or the next apply enables it.
+  enabled             = false
 }
 `, org, inv, name, target, extra)
 	}
@@ -1742,6 +1744,8 @@ resource "stackweaver_ansible_schedule" "s" {
   type                = %[4]s
   inventory_source_id = stackweaver_ansible_inventory_source.src.id
   cron_expression     = "0 4 * * *"
+  # Disabled, as the test needs; since #60 the configuration says so, or the next apply enables it.
+  enabled             = false
 }
 `, org, inv, name, typ, extra)
 	}
