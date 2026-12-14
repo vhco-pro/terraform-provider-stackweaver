@@ -248,6 +248,7 @@ var testVarsStringMapResources = []testVarsResource{
 	{"inventory", "variables", NewAnsibleInventoryResource},
 	{"host", "variables", NewAnsibleHostResource},
 	{"group", "variables", NewAnsibleGroupResource},
+	{"job template", "extra_vars", NewAnsibleJobTemplateResource},
 }
 
 // testUpgradeV0 runs r's registered version 0 upgrader on a state holding id and the given string map
@@ -339,6 +340,10 @@ var testVarsLateResources = []struct {
 	{testVarsResource{"inventory", "variables", NewAnsibleInventoryResource}, map[string]string{"id": "obj-1", "organization": "acme", "name": "i", "type": "static"}},
 	{testVarsResource{"host", "variables", NewAnsibleHostResource}, map[string]string{"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f", "name": "web1"}},
 	{testVarsResource{"group", "variables", NewAnsibleGroupResource}, map[string]string{"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f", "name": "web"}},
+	{testVarsResource{"job template", "extra_vars", NewAnsibleJobTemplateResource}, map[string]string{
+		"id": "1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a6b", "organization": "acme", "name": "jt",
+		"playbook_id": "2a3b4c5d-6e7f-4801-9234-56789abcdef0", "inventory_id": "6f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f",
+	}},
 }
 
 // TestAnsibleVariablesLateNumberSendsNothing pins D4's apply-time check: a number that became known only

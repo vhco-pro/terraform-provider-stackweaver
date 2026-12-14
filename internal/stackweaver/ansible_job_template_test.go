@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -133,5 +134,19 @@ func TestJobTemplateUpdateSendsChangeAndClear(t *testing.T) {
 		if _, ok := attrs[k]; ok {
 			t.Errorf("an update that leaves %s nil sent it", k)
 		}
+	}
+}
+
+// TestJobTemplateExtraVarsDecodesTypes pins AC-02 at the client: extra-vars decode with UseNumber, so a
+// number keeps its text and a null stays nil.
+func TestJobTemplateExtraVarsDecodesTypes(t *testing.T) {
+	c, _ := newCaptureClient(t, `{"data":{"id":"jt1","type":"ansible-job-templates","attributes":{"name":"jt","extra-vars":{"obj":{"a":1},"n":null,"big":9007199254740993}}}}`)
+	got, err := NewAnsibleJobTemplatesService(c).Read(context.Background(), "jt1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"obj": map[string]any{"a": json.Number("1")}, "n": nil, "big": json.Number("9007199254740993")}
+	if !reflect.DeepEqual(got.ExtraVars, want) {
+		t.Errorf("extra vars = %#v, want %#v", got.ExtraVars, want)
 	}
 }
