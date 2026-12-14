@@ -1931,3 +1931,103 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_replacementTargetChecks proves #73 against a live API: each planned
+// replacement reads its new own target and that target's organization through the real routes (a
+// playbook and a job template through their project, an inventory source through its inventory and
+// the organization's external-id), so replacements to targets of the provider's organization apply,
+// and a type change to a target that does not exist fails at plan and keeps the schedule.
+func TestAccStackweaverAnsibleSchedule_replacementTargetChecks(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	name := testAccName("sched-tgt")
+	addr := "stackweaver_ansible_schedule.s"
+	const missing = "5c1e0a3e-7d42-4b8f-9a10-00000000dead"
+	config := func(target string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[4]q
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  playbook_path     = "ping.yml"
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[4]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  playbook_id  = stackweaver_ansible_playbook.pb.id
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %[4]q
+  cron_expression = "0 3 * * *"
+%[5]s
+}
+`, org, vcs[0], vcs[1], name, target)
+	}
+	var id string
+	replaced := func(s *terraform.State) error {
+		got := s.RootModule().Resources[addr].Primary.ID
+		if got == id {
+			return fmt.Errorf("schedule id = %s, want a replacement", got)
+		}
+		id = got
+		return nil
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: config(`  type            = "job_template"
+  job_template_id = stackweaver_ansible_job_template.jt.id`), Check: replaced},
+			{Config: config(`  type        = "playbook_sync"
+  playbook_id = stackweaver_ansible_playbook.pb.id`), Check: replaced},
+			{Config: config(`  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id`), Check: replaced},
+			{Config: config(`  type            = "job_template"
+  job_template_id = stackweaver_ansible_job_template.jt.id`), Check: replaced},
+			{
+				Config: config(`  type        = "playbook_sync"
+  playbook_id = "` + missing + `"`),
+				ExpectError: regexp.MustCompile(regexp.QuoteMeta(missing) + `\s+does\s+not\s+exist`),
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, os.Getenv("TFE_TOKEN")); err != nil || status != http.StatusOK {
+						t.Fatalf("after the refused plan the schedule answers %d, %v; want 200", status, err)
+					}
+				},
+				Config: config(`  type            = "job_template"
+  job_template_id = stackweaver_ansible_job_template.jt.id`),
+				PlanOnly: true,
+			},
+		},
+	})
+}

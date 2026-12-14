@@ -24,8 +24,19 @@ type modifyPlanAPI struct {
 	config   string
 	targets  map[string]bool
 	bodies   map[string]string // a target path answered with this document
-	requests []string
+	// projectOrg is the organization name /projects/prj-1 answers (default acme, the provider's), and
+	// inventoryOrg the organization UUID /ansible/inventories/inv-1 answers (default acme's).
+	projectOrg, inventoryOrg string
+	requests                 []string
 }
+
+// testAcmeOrgID is the UUID /organizations/acme answers as its external-id.
+const testAcmeOrgID = "0e9a6b9e-0000-4000-8000-00000000ac3e"
+
+// testTargetRelationships links a fake target to project prj-1, inventory inv-1 and acme.
+const testTargetRelationships = `"relationships":{"project":{"data":{"id":"prj-1","type":"projects"}},
+  "inventory":{"data":{"id":"inv-1","type":"ansible-inventories"}},
+  "organization":{"data":{"id":"` + testAcmeOrgID + `","type":"organizations"}}}`
 
 func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
@@ -41,7 +52,21 @@ func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && a.bodies[p] != "":
 		_, _ = w.Write([]byte(a.bodies[p]))
 	case r.Method == http.MethodGet && a.targets[p]:
-		_, _ = w.Write([]byte(`{"data":{"id":"x","type":"t","attributes":{}}}`))
+		_, _ = w.Write([]byte(`{"data":{"id":"x","type":"t","attributes":{},` + testTargetRelationships + `}}`))
+	case r.Method == http.MethodGet && p == "/projects/prj-1":
+		org := a.projectOrg
+		if org == "" {
+			org = "acme"
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":"prj-1","type":"projects","relationships":{"organization":{"data":{"id":"` + org + `","type":"organizations"}}}}}`))
+	case r.Method == http.MethodGet && p == "/ansible/inventories/inv-1":
+		org := a.inventoryOrg
+		if org == "" {
+			org = testAcmeOrgID
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":"inv-1","type":"ansible-inventories","relationships":{"organization":{"data":{"id":"` + org + `","type":"organizations"}}}}}`))
+	case r.Method == http.MethodGet && p == "/organizations/acme":
+		_, _ = w.Write([]byte(`{"data":{"id":"acme","type":"organizations","attributes":{"external-id":"` + testAcmeOrgID + `"}}}`))
 	default:
 		http.NotFound(w, r)
 	}
@@ -104,7 +129,8 @@ func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 	state := scheduleStoredState("")
 	plan := state
 	plan.StartDateTime = types.StringValue("2027-01-01T00:00:00Z")
-	api := &modifyPlanAPI{config: `{"limit":"web","forks":5}`}
+	jt := map[string]bool{"/ansible/job-templates/jt-1": true}
+	api := &modifyPlanAPI{config: `{"limit":"web","forks":5}`, targets: jt}
 	resp := scheduleModifyPlan(t, api, state, plan, "start_date_time")
 	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
 		t.Fatalf("diagnostics = %v, want the replacement refused naming forks", resp.Diagnostics)
@@ -114,7 +140,7 @@ func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 			t.Errorf("sent %s, want only reads", req)
 		}
 	}
-	api = &modifyPlanAPI{config: `{"limit":"web"}`}
+	api = &modifyPlanAPI{config: `{"limit":"web"}`, targets: jt}
 	if resp := scheduleModifyPlan(t, api, state, plan, "start_date_time"); resp.Diagnostics.HasError() {
 		t.Fatalf("a clean config: %v, want the replacement allowed", resp.Diagnostics)
 	}
@@ -135,7 +161,7 @@ func TestSchedulePlanRefusesIneligibleInventory(t *testing.T) {
 	plan := state
 	plan.InventoryID = types.StringValue(inv)
 	doc := func(attrs string) string {
-		return `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"b","inventory-type":"vcs",` + attrs + `}}}`
+		return `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"b","inventory-type":"vcs",` + attrs + `},` + testTargetRelationships + `}}`
 	}
 	for name, attrs := range map[string]string{
 		"never synced":  `"vcs_connection_id":"c-1","vcs_repository":"r","inventory_path":"p","last-sync-at":null,"last-sync-status":"syncing"`,
@@ -212,5 +238,41 @@ func TestScheduleReplacedConfigRefusal(t *testing.T) {
 	}
 	if got := refusal(&modifyPlanAPI{config: `{"forks":5}`}, "sch-gone"); len(got) != 0 {
 		t.Errorf("a schedule that is gone: %v, want the replacement allowed", got)
+	}
+}
+
+// TestSchedulePlanRefusesReplacementTargetGaps pins #73: every planned replacement reads its known own
+// target, so a type change to a missing target fails at plan, and a target of another organization
+// than the provider's fails as well, whether Stackweaver names that organization by name (a job
+// template's project) or by UUID (an inventory source's inventory). The same targets in the
+// provider's organization pass.
+func TestSchedulePlanRefusesReplacementTargetGaps(t *testing.T) {
+	const src = "5c1e0a3e-7d42-4b8f-9a10-000000000005"
+	state := scheduleStoredState("")
+	typeChange := state
+	typeChange.Type, typeChange.JobTemplateID, typeChange.InventorySourceID = types.StringValue("inventory_source"), types.StringNull(), types.StringValue(src)
+	resp := scheduleModifyPlan(t, &modifyPlanAPI{config: "{}"}, state, typeChange, "type")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), src+" does not exist") {
+		t.Errorf("a type change to a missing target: %v, want the plan refused naming it", resp.Diagnostics)
+	}
+	srcTarget := map[string]bool{"/ansible/inventory-sources/" + src: true}
+	if resp := scheduleModifyPlan(t, &modifyPlanAPI{config: "{}", targets: srcTarget}, state, typeChange, "type"); resp.Diagnostics.HasError() {
+		t.Errorf("a type change to an existing target of acme: %v, want the replacement allowed", resp.Diagnostics)
+	}
+	resp = scheduleModifyPlan(t, &modifyPlanAPI{config: "{}", targets: srcTarget, inventoryOrg: "0e9a6b9e-0000-4000-8000-0000000000be"}, state, typeChange, "type")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "another organization") {
+		t.Errorf("an inventory source of another organization: %v, want the plan refused", resp.Diagnostics)
+	}
+
+	const jt = "5c1e0a3e-7d42-4b8f-9a10-000000000002"
+	move := state
+	move.JobTemplateID = types.StringValue(jt)
+	jtTarget := map[string]bool{"/ansible/job-templates/" + jt: true}
+	resp = scheduleModifyPlan(t, &modifyPlanAPI{config: "{}", targets: jtTarget, projectOrg: "other"}, state, move, "job_template_id")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "another organization") {
+		t.Errorf("a job template of another organization: %v, want the plan refused", resp.Diagnostics)
+	}
+	if resp := scheduleModifyPlan(t, &modifyPlanAPI{config: "{}", targets: jtTarget}, state, move, "job_template_id"); resp.Diagnostics.HasError() {
+		t.Errorf("a job template of acme: %v, want the replacement allowed", resp.Diagnostics)
 	}
 }

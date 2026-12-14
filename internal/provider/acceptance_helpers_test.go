@@ -277,7 +277,7 @@ func testAccSlotSQL(t *testing.T, statement string) string {
 	if !slotDBName.MatchString(db) {
 		t.Fatalf("STACKWEAVER_ACC_SLOT_DB = %q, want a worktree slot database sw_wt_<N> with N >= 1", db)
 	}
-	out, err := exec.Command("docker", "exec", "-i", "postgres", "psql", "-U", "iac", "-d", db, "-tAq",
+	out, err := exec.CommandContext(context.Background(), "docker", "exec", "-i", "postgres", "psql", "-U", "iac", "-d", db, "-tAq",
 		"-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput()
 	if err != nil {
 		t.Fatalf("psql in %s: %v: %s", db, err, out)
@@ -285,4 +285,4 @@ func testAccSlotSQL(t *testing.T, statement string) string {
 	return strings.TrimSpace(string(out))
 }
 
-var slotDBName = regexp.MustCompile(`^sw_wt_[1-9][0-9]*$`)
+var slotDBName = regexp.MustCompile(`^sw_wt_[1-9]\d*$`)

@@ -130,10 +130,17 @@ replaced anyway: the plan shows that replacement from the start, for example whe
 recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
 inventory that has synced at least once, and an inventory created in the same run has not, so a plan
 that would replace the schedule onto it fails. Create the inventory first (for example
-`terraform apply -target` on it), wait for its first sync, then apply again. When the configuration
-still names a deleted target by a known id, for example from a variable, the plan reads that target and
-fails while it does not exist, so the schedule and its run record stay: set an existing target, or
-recreate the target first.
+`terraform apply -target` on it), wait for its first sync, then apply again.
+
+Terraform's default order deletes the schedule before it creates the replacement, so a replacement
+Stackweaver refuses loses the schedule and its run record. Before any replacement whose new target is
+known at plan, a type change included, the plan reads that target and fails while it does not exist or
+belongs to another organization than the provider's, so the schedule stays: set an existing target of
+the organization, or create the target first. For an `inventory_sync` target the plan also checks that
+the inventory is a VCS inventory with a connection, a repository and a path, and that it has synced.
+Stackweaver's own check uses a sync record the API does not return, so the plan uses the inventory's
+last sync time instead; an inventory synced only before Stackweaver kept that record can pass the plan
+and still be refused at apply.
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete

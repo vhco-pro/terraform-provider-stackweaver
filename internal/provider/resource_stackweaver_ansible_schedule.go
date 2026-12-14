@@ -453,12 +453,16 @@ func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types
 		"(apply its source first, for example with -target); to change the target, give the new id as a known value."
 }
 
-// scheduleClearedTargetRefusal reads the configured own target of a schedule whose target refresh found
-// cleared, and fails the plan while it is missing (404) (R-30 F-01).
-func scheduleClearedTargetRefusal(ctx context.Context, client *stackweaver.Client, typ types.String, targets scheduleTargets, prior types.String) diag.Diagnostics {
+// scheduleTargetRefusal reads the known own target a replacement names and fails the plan while
+// Stackweaver would refuse to create the replacement, because Terraform's default order deletes the
+// schedule and its run record first: a missing target (404, R-30 F-01), a target of another
+// organization than the one the replacement is created in (#73), or an inventory that cannot be synced
+// on a schedule (scheduleInventoryEligibility). It runs for every planned replacement, a type change
+// included, not only when refresh found the old target cleared (#73).
+func scheduleTargetRefusal(ctx context.Context, client *stackweaver.Client, organization string, typ types.String, targets scheduleTargets) diag.Diagnostics {
 	var diags diag.Diagnostics
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
-	if !ok || typ.IsUnknown() || typ.IsNull() || (!prior.IsNull() && prior.ValueString() != "") {
+	if !ok || typ.IsUnknown() || typ.IsNull() {
 		return diags
 	}
 	target := *targets.field(rule.argument)
@@ -466,38 +470,73 @@ func scheduleClearedTargetRefusal(ctx context.Context, client *stackweaver.Clien
 	if !ok || target.IsNull() || target.IsUnknown() || target.ValueString() == "" {
 		return diags
 	}
-	if rule.argument == "inventory_id" {
-		return scheduleInventoryEligibility(ctx, client, target.ValueString())
-	}
-	exists, err := stackweaver.NewAnsibleSchedulesService(client).TargetExists(ctx, base+url.PathEscape(target.ValueString()))
+	svc := stackweaver.NewAnsibleSchedulesService(client)
+	exists, err := svc.TargetExists(ctx, base+url.PathEscape(target.ValueString()))
 	if err != nil {
 		diags.AddError("Error reading the schedule's target", err.Error())
 		return diags
 	}
 	if !exists {
 		diags.AddAttributeError(path.Root(rule.argument), "Schedule target not found",
-			fmt.Sprintf("%s %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
-				"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
-				"Set %s to an existing target, or recreate the target first, then apply again.",
-				rule.argument, target.ValueString(), rule.argument))
+			fmt.Sprintf("%s %s does not exist, and Stackweaver would refuse to create the replacement after Terraform "+
+				"had removed the schedule and its run record. Set %s to an existing target, or create the target first, "+
+				"then apply again.", rule.argument, target.ValueString(), rule.argument))
+		return diags
+	}
+	diags.Append(scheduleTargetOrganizationRefusal(ctx, svc, organization, rule.argument, target.ValueString())...)
+	if diags.HasError() || rule.argument != "inventory_id" {
+		return diags
+	}
+	return scheduleInventoryEligibility(ctx, client, target.ValueString())
+}
+
+// scheduleTargetOrganizationRefusal fails the plan when the target belongs to another organization
+// than the one the replacement is created in: a token that can read two organizations sees the
+// target, but Stackweaver refuses it as a referent of this one (inventoryEligible's
+// referentNotFound and the other targets' organization checks) after the delete (#73).
+func scheduleTargetOrganizationRefusal(ctx context.Context, svc *stackweaver.AnsibleSchedulesService, organization, argument, id string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if organization == "" {
+		return diags
+	}
+	owner, err := svc.ScheduleTargetOrganization(ctx, argument, id)
+	if err != nil {
+		diags.AddError("Error reading the schedule target's organization", err.Error())
+		return diags
+	}
+	same := strings.EqualFold(owner.Name, organization)
+	if owner.ID != "" {
+		orgID, err := svc.OrganizationExternalID(ctx, organization)
+		if err != nil {
+			diags.AddError("Error reading the organization", err.Error())
+			return diags
+		}
+		same = strings.EqualFold(owner.ID, orgID)
+	}
+	if !same {
+		diags.AddAttributeError(path.Root(argument), "Schedule target in another organization",
+			fmt.Sprintf("%s %s belongs to another organization than %s, where the replacement schedule is created, and "+
+				"Stackweaver would refuse it after Terraform had removed the schedule and its run record. Set %s to a "+
+				"target of %s, then apply again.", argument, id, organization, argument, organization))
 	}
 	return diags
 }
 
-// scheduleInventoryEligibility reads the inventory a cleared inventory_sync schedule's configuration
+// scheduleInventoryEligibility reads the inventory a replacement inventory_sync schedule's configuration
 // names and fails the plan unless Stackweaver would accept it as a target: a VCS inventory with a
 // connection, a repository and a path that has an applied sync (inventoryEligible,
 // core/services/ansible/scheduler.go:1016-1027 at 70610744d). The read does not expose the applied
 // sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
 // result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
-// first successful sync and is kept after a later failed one (R-31 F-02).
+// first successful sync and is kept after a later failed one (R-31 F-02). An inventory synced only before
+// Stackweaver kept the sequence has a last-sync-at and a zero sequence, which this proxy cannot see (#73).
 func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
 	if err != nil {
 		if errors.Is(err, stackweaver.ErrNotFound) {
 			diags.AddAttributeError(path.Root("inventory_id"), "Schedule target not found",
-				fmt.Sprintf("inventory_id %s does not exist: Stackweaver cleared it from this schedule when it was deleted, and it "+
+				fmt.Sprintf("inventory_id %s does not exist, and Stackweaver "+
 					"would refuse to create the replacement after Terraform had removed the schedule and its run record. "+
 					"Set inventory_id to an existing, synced VCS inventory, then apply again.", id))
 			return diags
@@ -507,7 +546,7 @@ func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Clien
 	}
 	if inv.Type != "vcs" || inv.VCSConnectionID == "" || inv.VCSRepository == "" || inv.InventoryPath == "" || inv.LastSyncAt == "" {
 		diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot be synced on a schedule",
-			fmt.Sprintf("Inventory %s is not yet a valid target for this schedule, whose inventory was deleted: Stackweaver "+
+			fmt.Sprintf("Inventory %s is not yet a valid target for this schedule's replacement: Stackweaver "+
 				"accepts only a VCS inventory with a connection, a repository and a path that has completed its first sync, "+
 				"and it would refuse the replacement after Terraform had removed the schedule and its run record. Give the "+
 				"inventory a VCS connection, repository and path, wait for its first sync to succeed, then apply again.", id))
@@ -541,12 +580,12 @@ func scheduleReplacementPlanned(state, plan modelStackweaverAnsibleSchedule) boo
 }
 
 // replacementRefusals guards a planned replacement, which deletes the schedule before the create, so a
-// create Stackweaver would refuse would leave nothing (R-30). When refresh found the own target cleared
-// and the configuration names a known id, that target is read and a missing one (404) fails the plan
-// (F-01). When the stored config holds values Terraform cannot manage, the replacement would create the
+// create Stackweaver would refuse would leave nothing (R-30). When the configuration names a known own
+// target, it is read, and a missing one, one of another organization or an ineligible inventory fails
+// the plan (scheduleTargetRefusal, F-01, #73). When the stored config holds values Terraform cannot manage, the replacement would create the
 // schedule without them and the delete would remove their only copy, so the plan fails (F-02).
 func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Context, req resource.ModifyPlanRequest,
-	typ types.String, targets scheduleTargets, prior types.String,
+	typ types.String, targets scheduleTargets,
 ) diag.Diagnostics {
 	var diags diag.Diagnostics
 	// The framework hands ModifyPlan no attribute's RequiresReplace, so the replacement is worked out
@@ -562,18 +601,9 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 		return diags
 	}
 	svc := stackweaver.NewAnsibleSchedulesService(client)
-	var stateType types.String
-	diags.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	diags.Append(scheduleTargetRefusal(ctx, client, r.config.Organization, typ, targets)...)
 	if diags.HasError() {
 		return diags
-	}
-	// Only a target refresh found cleared on a schedule of the same type: a type change names a new
-	// target, which the create checks as before (R-20 F-03).
-	if typ.Equal(stateType) {
-		diags.Append(scheduleClearedTargetRefusal(ctx, client, typ, targets, prior)...)
-		if diags.HasError() {
-			return diags
-		}
 	}
 	var id types.String
 	diags.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
@@ -724,7 +754,7 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, typ, targets, prior)...)
+	resp.Diagnostics.Append(r.replacementRefusals(ctx, req, typ, targets)...)
 }
 
 // scheduleExactlyOneTargetError reports when other than exactly one target is set. A known "" is not
