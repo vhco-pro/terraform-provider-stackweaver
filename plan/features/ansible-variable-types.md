@@ -95,14 +95,16 @@ change either way, so there the configuration must use the repository file's typ
 input or `tomap`) plans one update that resends the same values once. A 0.7.x provider cannot read
 upgraded state, so rolling back needs the state backup from before the upgrade.
 
-Planned proof: unit tests that fail first on the current code, live acceptance tests that read each
-stored JSON type back through the API and through Terraform state, refusal tests for inexact numbers
-including a secret value, a concurrent-writer test on hosts, groups and schedules, and upgrade tests
-from every released provider version from 0.4.0 to 0.7.2. None of it has run yet. Spec reviews R-1
-to R-12 found ten, seven, five, one, three, two, one, one, one, one, one and one blocking findings, all applied; the orchestrator capped the reviews at R-12, whose blocking finding was a test fixture, so acceptance is requested as an owner exception; after R-5 the owner
-chose to continue; the repository's pinned convention needs a
-clean review pass before the owner accepts. Acceptance authorizes the tasks and the
-implementation on a feature branch; the PR merge stays with the orchestrator.
+The owner accepted the spec at `3830f22` under the option B exception after spec reviews R-1 to R-12.
+Implementation is on `feat/ansible-variable-types`. Observed proof: unit tests written to fail first,
+then live acceptance on slot 4 (Stackweaver `235b96131`, Terraform 1.17.2): typed values read back through
+the API and Terraform state on all five resources, refusals of inexact numbers with no secret in the
+output, a concurrent writer kept on hosts, groups and schedules, and upgrades from every release from
+0.4.0 to 0.7.2. Implementation reviews R-13 to R-17 ran those checks themselves; their findings are fixed,
+the last at `7b6a4dc` and `1fe6397`. AC-02 stays open as a residual on provider #84, by the owner's
+decision: importing a project-scoped inventory with `project_id` configured plans a replacement, because
+the inventory read returns no project, a gap that predates this feature. The PR merge stays with the
+orchestrator.
 
 ### Background
 
