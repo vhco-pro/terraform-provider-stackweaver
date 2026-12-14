@@ -324,6 +324,93 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | R-1 | spec | `b1eff7f` | gpt-6.2-sol | procedural | 10 blocking, 2 should-fix; revised in the next commit |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4 and D6, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: AC-03 promises that a number first found invalid during apply leaves the existing object unchanged. Changing a schedule's `start_date_time` forces replacement, and Terraform destroys the existing schedule first by default. A number from a new `terraform_data` output can therefore become known only after the DELETE, before the replacement's Create rejects it. The proposed late-value proof covers a host and a job template and does not exercise replacement. See `internal/provider/resource_stackweaver_ansible_schedule.go:953-961,1313-1333` and the [Terraform replacement order](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy).
+PROPOSAL: Require the variable value to be known at plan where a replacement can destroy the current object before validation. Prove that a date-window change with a late invalid number leaves the original schedule ID and config intact.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D4 and D7, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: D4 requires the configured number to appear twice in the diagnostic. Ansible variable values can carry secrets, as `spec/resources/stackweaver_ansible_host.md:43` documents. Terraform removes sensitivity marks before sending configuration to `ValidateResourceConfig`, so a sensitive numeric value that fails this check would be printed in diagnostic text and could enter CI logs. See `conventions/coding.md:111-113` and the [Terraform validation call](https://github.com/hashicorp/terraform/blob/v1.14.0/internal/terraform/node_resource_abstract_instance.go#L3656-L3694).
+PROPOSAL: Report the attribute path and explain how to supply a string using a fixed example. Assert that the rejected value is absent from both plan and apply diagnostics for a sensitive input.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D2, D3, D4 and D7, Acceptance Criteria AC-03 and AC-06, Test Plan AC-03 and AC-06
+EVIDENCE: D4 requires exact equality after conversion to binary64 and back, while both D4 and AC-03's proof require `0.1` and `-2.5e-3` to pass. Comparing the exact decimals to the exact values of their nearest binary64 numbers returned false for both. The API's JSON encoding can still return `0.1` and `-0.0025`, so the two interpretations accept different inputs.
+PROPOSAL: Define the comparison using the numeric value of the JSON text emitted after binary64 conversion, including how underflow and overflow are refused. Prove that the decimal examples return the same numeric value and settle after apply, and include a decimal whose emitted value differs.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-04 and AC-06, Test Plan AC-04
+EVIDENCE: Schedule schema version 0 stores a JSON `config` string that can already contain typed values. The specified 0-to-2 chain converts those values to strings through `upgradeScheduleConfigV0` and `scheduleLaunchValuesFromConfig`, so it reinterprets them and depends on refresh to restore their types. The numeric upgrade fixture also sends `retries = 3` as a JSON number through legacy `config`, so the new refresh already sees the configured number and a correct plan has no schedule update. The existing fixture explicitly checks the old API value is a number in `internal/provider/resource_stackweaver_ansible_schedule_test.go:642-669`. See also `internal/provider/resource_stackweaver_ansible_schedule.go:160-175,815-853`.
+PROPOSAL: Preserve the JSON types directly from version 0 state while retaining its config validation errors. Test a legacy schedule whose server value starts as a string and updates once, and a legacy schedule whose server value is already numeric and stays unchanged. Check the latter with and without refresh.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary and Background, Scope, Design D3 and D6, Acceptance Criteria AC-05, Test Plan AC-05
+EVIDENCE: The existing host and group update paths retain a known planned `variables` value even when an unsent value changes after planning. D3 only specifies retaining the planned value when it equals the response as JSON. If another writer changes `variables` during a description-only apply, taking the different response into state produces Terraform's inconsistent-result error after the PATCH succeeds. The existing acceptance checks named in AC-05 modify `hostname` and `description`, respectively, and can pass with this regression. See `internal/provider/resource_stackweaver_ansible_host.go:333-367`, `internal/provider/resource_stackweaver_ansible_group.go:456-484`, and their `changedOnly` tests.
+PROPOSAL: Preserve the known planned value for an omitted member on update and let refresh show the other writer's value. Prove that a concurrent typed variable edit survives an unrelated apply, that the apply succeeds, and that refresh reports the edit.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Scope, Design D1, D3 and D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: D5 upgrades a legacy string map to an object. For an existing configuration such as `variables = tomap({ retries = "3" })`, D1 retains the configured map type and D3 preserves the upgraded object type when the JSON values match. Terraform's dynamic attribute then has an object in prior state and a map in the plan even though the strings match. The unconditional empty-plan promise and the literal-only upgrade fixture miss this case.
+PROPOSAL: Define the first-upgrade behavior for existing typed string maps and carry it into the README. Use an unchanged `map(string)` module input in an upgrade test and assert the resulting action, whether any member is sent, and that the next plan is empty.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: blocking
+WHERE: Scope, Design D1, D3 and D7, Acceptance Criteria AC-01 and AC-06, Test Plan AC-01 and AC-06
+EVIDENCE: D1 applies the generic message `<argument> must be an object of variable names to values` to schedule `extra_vars`. Stackweaver's refusal for an invalid value is `config.extra_vars must be an object`, and it rejects nonempty config on every schedule type except `job_template`. The current schedule resource already preserves the latter refusal with a Terraform remedy. The proposed schedule contract and proof do not state that both API refusals must survive the dynamic conversion. See Stackweaver `235b96131:core/services/ansible/schedule_config.go:40-63`, `internal/provider/resource_stackweaver_ansible_schedule.go:265-271,1033-1046`, and `spec/resources/stackweaver_ansible_schedule.md:49`.
+PROPOSAL: Name the schedule-specific refusal sentences in the design and preserve them when adding Terraform guidance. Prove that a non-object `extra_vars` and a launch override on a non-job-template schedule are refused.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-03
+EVIDENCE: The late-value proof expects an apply error and says a check then reads each stored object. In `terraform-plugin-testing` v1.16.0, `helper/resource/testing_new_config.go:198-239` returns on the apply error before calling `TestStep.Check`. Even a subsequent GET would only prove the final value, so a request that reached the API and was refused could pass that part of the proof.
+PROPOSAL: Read the stored object in a subsequent test step after the expected failure. Use a request recorder on the affected Create and Update paths to prove that validation sends no write.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: blocking
+WHERE: Frontmatter `status_description`, Context / Owner summary
+EVIDENCE: Both locations describe this as an advisory review. The convention pinned in `AGENTS.md:4-6` requires a new pass after fixing blocking findings and defines `spec_review_clean` as part of the gate to `planned`. See `conventions/feature-documents.md:302-307,361-363,399` at `9ee5506f3c7a5e373f0b9adaaef55c6ba7ec2a6b`.
+PROPOSAL: Describe acceptance using the pinned convention so the status and owner summary match the review and gate the repository uses.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-01 and AC-02, Test Plan AC-01 and AC-02
+EVIDENCE: AC-01's omission proof leaves out inventory and group. AC-02's live fixture omits boolean and null, and `ImportStateVerify` compares flattened `map[string]string` attributes in `terraform-plugin-testing` v1.16.0, `helper/resource/testing_new_import_state.go:356-382`. That comparison cannot distinguish a number from the corresponding string, so an import-only type regression can pass.
+PROPOSAL: Check omission on all five resources. Assert typed Terraform state after refresh and import for the same mixed fixture on every resource, including a boolean, a null member, and a string and number with the same spelling.
+
+FINDING: F-11
+KIND: factual
+SEVERITY: blocking
+WHERE: Design D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: D7 requires a number, list and nested-object example on the five registry pages. The AC-06 procedure requires those examples on all five per-resource specs as well. A change that delivers the registry examples and updates the spec type, limit and migration criteria exactly as D7 describes fails the procedure.
+PROPOSAL: Put the example requirement in D7 and AC-06 for both sets of documents, or scope the proof's example check to the registry pages.
+
+FINDING: F-12
+KIND: factual
+SEVERITY: should-fix
+WHERE: Scope, Design D7, Tasks
+EVIDENCE: Scope and D7 name all five per-resource specs, but Tasks contains no task mapping those files to the implementation. `AGENTS.md:33-38` requires the feature's own tasks to update every affected per-resource spec.
+PROPOSAL: When populating Tasks, explicitly assign all five spec files and link their completion to AC-06.
 
 ## Sources
 
