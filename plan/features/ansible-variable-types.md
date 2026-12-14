@@ -439,6 +439,37 @@ None.
 | 2026-12-14 | R-6 | spec | `9a96491` | gpt-6.2-sol | procedural | 2 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-7 | spec | `447dcdc` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-8 | spec | `dc7c695` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (test-plan and upgrade-note points, applied in place under the orchestrator's standing instruction after R-5); all applied in the next commit |
+| 2026-12-14 | R-9 | spec | `ca29586` | gpt-6.2-sol | procedural | 1 blocking, 3 should-fix (upgrade-note and test-plan points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
+
+### R-9
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-04 and AC-06, Test Plan AC-04 and AC-06
+EVIDENCE: The summary says only inexact numbers require a 0.7.x configuration edit. On a VCS host whose inventory file stores `retries: "3"`, the 0.7.2 string map made `retries = 3` match the file (`internal/provider/resource_stackweaver_ansible_host.go:154-158` at v0.7.2). The revised provider plans to send the number `3`. Stackweaver `235b96131`, `core/services/ansible/inventory.go:463-489`, refuses a variable type change in either direction. D5 describes the 409 only when the file holds a number and the configuration supplies a string. AC-04 also needs an editable host for its promised successful update.
+PROPOSAL: State that configurations for VCS hosts must match the file's types in both directions, including quoting an exactly representable number when the file stores a string. Use an editable host for the successful AC-04 upgrade and check the VCS migration advice in AC-06.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D5, Acceptance Criteria AC-04, Test Plan AC-04
+EVIDENCE: The new rounded-schedule case requires an empty refreshed plan and a typed `ConfigStateChecks` assertion. In terraform-plugin-testing v1.16.0, `helper/resource/testing_new_config.go:106-109,244-263,268-335`, a `PlanOnly` step skips state checks and requires the non-refresh plan to be empty first, even though D5 preserves the original digits until refresh. A normal apply step with only a state check and the harness's automatic final empty-plan check can pass after a corrective write.
+PROPOSAL: Use a normal config step with `ConfigPlanChecks.PreApply` requiring an empty refreshed plan, then use `ConfigStateChecks` to verify the rounded number. Assert that the legacy fixture starts with the original digits in state and the rounded number in the API.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The live case puts the unknown value in the host's separate `ip` attribute. The `variables` object remains fully known, so that case passes even if provider validation skips an entire `variables` object whenever one of its members is unknown. A check of the number helper alone would also pass if the resource skipped calling it.
+PROPOSAL: Put the late expression inside `variables` alongside `big = 9007199254740993` and require the fixed diagnostic during planning.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context / Owner summary, Design D5 and D7, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: D5's revised legacy schedule paragraph correctly says to configure the stored number to preserve its type and get an empty plan. The later paragraph still directs the user to write the original digits as a string. `README.md:115-118` and `website/docs/r/ansible_schedule.html.markdown:223-226` also contain the old corrective-update advice. Removing the string-conversion phrases checked by AC-06's grep can leave that advice in place.
+PROPOSAL: Consolidate D5's migration guidance and have AC-06 check both existing schedule upgrade sections. Configuring the stored number preserves the value and type, while quoting the original digits deliberately changes the value to a string.
 
 ### R-8
 
