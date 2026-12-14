@@ -410,11 +410,12 @@ release instead. When Tasks is written, a task updates
       passing an unchanged `map(string)` module input plans one in-place update that resends the same
       values, after which the next plan is empty.
       Evidence: TestAccStackweaverAnsibleVariables_upgrade on slot 4 (Stackweaver 235b96131, Terraform v1.17.2): from 0.4.0, 0.4.1, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1 and 0.7.2 (0.5.0 onwards from the checksum-verified mirror) typed, matching and typed-collection subtests pass, and the 0.6.x-and-earlier rounded schedule number subtests pass (ba75292); the VCS host subtests pass at e72361f and the refused legacy config at 6e18fff. Unit TestAnsibleVariablesUpgrade and TestScheduleUpgradeThenRefreshReadsStoredNumber pass at 6e18fff. To rerun on the slot: from a checkout of the commit, `/home/m/code/provider-acc/acc-env-fu.sh go test ./internal/provider/ -run '<test>' -count=1 -v` (slot 4: Stackweaver 235b96131 behind https://localhost:9404, fixtures in provider-acc/state-fu, a lock serializing runs).
-- [ ] AC-05: A host or group update that does not change `variables`, and a schedule update that does not
+- [x] AC-05: A host or group update that does not change `variables`, and a schedule update that does not
       change a launch value, send no `variables` member or `config`; one that changes it sends the whole
       typed object; and a typed edit another writer makes to a host's or group's `variables` or a
       schedule's `extra_vars` between plan and an apply that changes only another attribute leaves that
       apply successful, is kept in Stackweaver, and shows on the next refresh.
+      Evidence: unit TestHostUpdateOptionsChangedOnly, TestGroupUpdateOptionsChangedOnly, TestScheduleUpdateConfig, the three StateAfterUpdateKeepsPlan tests and TestScheduleTypedNullExtraVarsSettles pass at 1b464c3 (the last failed before 76c9cf6: a typed-null extra_vars resent config {} and refreshed to null); TestAccStackweaverAnsibleVariables_concurrentEdit passes on slot 4 at 3dff75e and in R-15 at 434c3ca (another writer's n = 7 kept on the host, group and schedule, the apply succeeds, the refreshed plan proposes the update); rungs at 1b464c3 pass. To rerun on the slot: from a checkout of the commit, `/home/m/code/provider-acc/acc-env-fu.sh go test ./internal/provider/ -run '<test>' -count=1 -v` (slot 4: Stackweaver 235b96131 behind https://localhost:9404, fixtures in provider-acc/state-fu, a lock serializing runs).
 - [ ] AC-06: The registry pages of the five resources describe the argument as an object of any JSON
       values with an example holding a number, a list and a nested object and with the number limit; the
       five per-resource specs give its type as dynamic with the number limit and the upgrade; no page,
