@@ -1188,6 +1188,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-14 | R-30 | spec | `5d31ef6` | gpt-6.2-sol | procedural | scoped review: 2 blocking (data-loss paths of this feature, fixed), 1 should-fix deferred |
 | 2026-12-14 | R-31 | spec | `b5778e3` | gpt-6.2-sol | procedural | scoped review: 3 blocking; F-02 and F-03 fixed, F-01 (an operator-forced `-replace`) answered with a stated limit |
 | 2026-12-14 | R-32 | spec | `46a78c1` | gpt-6.2-sol | procedural | scoped review: 5 blocking, all replacement-order edge cases on the existing schedule resource; deferred under the owner's bound as D-14, D-15 and the existing D-03 |
+| 2026-12-13 | R-32 | spec | `214fc4c` | n/a | n/a | accepted by owner |
 
 ### R-1
 
