@@ -1151,6 +1151,12 @@ blocking findings that are replacement-order or late-value edge cases on resourc
 shipped are deferred at acceptance, each with a follow-up issue marked next up; a regression this
 feature introduces or a data-loss path stays blocking and is fixed first.
 
+The owner accepted this feature at `214fc4c` on 2026-12-14 under option B, in their words: "accept G1
+at 214fc4c under option B" (relayed by the orchestrating session). Option B is an owner exception to the
+rule that only a spec review with no blocking finding is accepted: R-32's five blocking findings are all
+replacement-order edge cases on the existing schedule resource, deferred at acceptance as D-14 (#73),
+D-15 (#74) and the existing D-03 (#55).
+
 ## Review Log
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
@@ -1188,7 +1194,7 @@ feature introduces or a data-loss path stays blocking and is fixed first.
 | 2026-12-14 | R-30 | spec | `5d31ef6` | gpt-6.2-sol | procedural | scoped review: 2 blocking (data-loss paths of this feature, fixed), 1 should-fix deferred |
 | 2026-12-14 | R-31 | spec | `b5778e3` | gpt-6.2-sol | procedural | scoped review: 3 blocking; F-02 and F-03 fixed, F-01 (an operator-forced `-replace`) answered with a stated limit |
 | 2026-12-14 | R-32 | spec | `46a78c1` | gpt-6.2-sol | procedural | scoped review: 5 blocking, all replacement-order edge cases on the existing schedule resource; deferred under the owner's bound as D-14, D-15 and the existing D-03 |
-| 2026-12-13 | R-32 | spec | `214fc4c` | n/a | n/a | accepted by owner |
+| 2026-12-14 | R-32 | spec | `214fc4c` | n/a | n/a | accepted by owner |
 
 ### R-1
 
