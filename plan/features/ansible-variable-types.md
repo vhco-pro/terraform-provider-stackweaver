@@ -383,6 +383,72 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-14 | R-1 | spec | `b1eff7f` | gpt-6.2-sol | procedural | 10 blocking, 2 should-fix; all applied in the next commit |
+| 2026-12-14 | R-2 | spec | `30bbb62` | gpt-6.2-sol | procedural | 7 blocking, 2 should-fix; all applied in the next commit |
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4 and D6, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revision promises to reject late invalid numbers before every replacement, but its live proof only changes `start_date_time`. `terraform-plugin-framework@v1.19.0/resource/modify_plan.go:25-62` exposes no replacement action on the request. `internal/provider/resource_stackweaver_ansible_schedule.go:644-647,682-724` documents the separate path for `-replace` and `replace_triggered_by`. Terraform calls `ModifyPlan` again with null prior state, and the schedule identifies the replacement from private state. A guard based only on changed attributes can pass the proposed tests and still allow Terraform to delete an object before Create rejects its number.
+PROPOSAL: Specify how all five resources identify replacements selected by Terraform, including for upgraded state. Add a live forced replacement with a late invalid number and verify that the original ID and values survive.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D2 and D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: D2 accepts sets, and the revised D4 requires an attribute error on the path to the number. The Framework's set path embeds the element value. `terraform-plugin-framework@v1.19.0/path/path_step_element_key_value.go:43-47` renders that value, and `types/basetypes/object_value.go:376-391` renders every field when the element is an object. A diagnostic path can therefore expose the rejected number or a sibling secret even when the message uses fixed text.
+PROPOSAL: Anchor diagnostics at the nearest path that contains no set element value. Verify the full diagnostic output for an inexact number in a set of objects with a distinct sensitive sibling value.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Background, Scope, Design D2, D3 and D6, Acceptance Criteria AC-05, Test Plan AC-05
+EVIDENCE: The revised D3 says a known planned value was sent on a schedule update and keeps it when the response matches. Scope and AC-05 require omitting config when launch values are unchanged. `internal/provider/resource_stackweaver_ansible_schedule.go:1258-1294,1309,1372-1373` can PATCH only a description and still echo the planned launch values into state. If another writer changes `extra_vars` after plan, using the differing response value can make Terraform reject the result after the description was already updated.
+PROPOSAL: Preserve known planned launch values when a schedule update omits config and let the next refresh show the concurrent edit. Extend AC-05's concurrent edit proof to a schedule.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-02
+EVIDENCE: The revised row calls for `statecheck.ExpectKnownValue` in a refresh-only step. `terraform-plugin-testing@v1.16.0/helper/resource/teststep_validate.go:250-253` requires a config step for `ConfigStateChecks`, and `testing_new_refresh_state.go:42-63` gives the refresh callback only flattened legacy state. Checking after a later config apply can also hide a broken import because the apply can write the expected values first.
+PROPOSAL: Inspect typed state JSON immediately after a refresh-only operation and immediately after import, before any corrective apply. Assert the mixed fixture on all five resources in both cases.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: The revised unit proof requires the configured text `9007199254740993` to be absent even though D4 requires that exact text in its fixed example. The sensitive acceptance case reuses the example as its input, covers only plan, and specifies a path pattern without examples that demonstrate rejection of leaked output. `terraform-plugin-testing@v1.16.0/helper/resource/testing_new.go:455-470` accepts any error for which `ExpectError.MatchString` succeeds.
+PROPOSAL: Use a rejected value distinct from the example. For both plan and late apply, check the full diagnostic for the safe path and fixed remedy and for absence of the input. Give the proof a passing diagnostic and a failing diagnostic containing the leaked value.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Background, Scope, Design D1, Acceptance Criteria AC-06, Test Plan AC-06
+EVIDENCE: At Stackweaver `235b96131`, `core/services/ansible/schedule_config.go:40-63` refuses nonempty config on a non-`job_template` schedule before inspecting `extra_vars`. The revised D1 requires the object-type refusal for any non-object value and leaves precedence undefined when both rules apply. Both proposed checks can pass while a non-job-template schedule with scalar `extra_vars` gets a different refusal from the API.
+PROPOSAL: Specify the API's refusal order and add one case with non-object `extra_vars` on a non-`job_template` schedule.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-01
+EVIDENCE: The revised row assigns `TestAnsibleVariablesRequestBody` to three files. `internal/stackweaver/ansible_inventory_test.go:4`, `ansible_host_test.go:4` and `ansible_group_test.go:4` all declare package `stackweaver`. Three top-level functions with that name fail to compile.
+PROPOSAL: Give the three tests distinct names or put all three cases in one table-driven test.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design D2, D3 and D4, Test Plan AC-01 and AC-03
+EVIDENCE: The revised D4 makes decimal round-trip equality part of the number contract. AC-03 tests the accepted decimals only in the validation helper, while AC-01 sends integers and the exactly representable fraction `1.5`. Those checks can pass if `0.1` passes validation but reads back as a different Terraform number and produces a persistent diff.
+PROPOSAL: Include `0.1` and `-2.5e-3` in the live round-trip fixture and assert the stored numeric values, typed Terraform state and an empty follow-up plan.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Acceptance Criteria AC-06 and AC-07, Test Plan AC-06 and AC-07
+EVIDENCE: The dispatch diff moves the documentation criterion from AC-06 to AC-07 and reuses AC-06 for schedule refusals. The pinned `conventions/feature-documents.md:106-107` says criterion IDs are never reused. The stored R-1 findings refer to AC-06 as the documentation criterion.
+PROPOSAL: Keep AC-06 for documentation and give schedule refusals the new ID. Update the proof rows and references to match.
 
 ### R-1
 
