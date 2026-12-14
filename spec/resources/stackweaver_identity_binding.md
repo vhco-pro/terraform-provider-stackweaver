@@ -62,8 +62,8 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   templates, inventory sources and inventories (`routes/routes.go:552-555` at `70610744d`). Each
   selection is changed where its `level` says it is made, inherited ones follow their parent, and
   before the old binding is deleted each recorded selection must read the new binding's id. Terraform
-  changes the selections of workspaces, projects and organizations; a job template's, inventory
-  source's or VCS inventory's direct selection changes in the Stackweaver UI or API.
+  changes the selections of workspaces, projects, organizations, job templates, inventory sources and
+  VCS inventories (`identity_binding_id` on each).
 - **Workspace pool move:** the API refuses a binding of another pool than the workspace runs on, and a
   pool change that leaves its resolved binding on the old pool (`checkIdentityBindingOffered` in
   `backend/internal/api/v2/handlers/terraform/workspaces.go`). The provider sends the pool, the

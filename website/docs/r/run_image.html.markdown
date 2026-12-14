@@ -71,10 +71,8 @@ fallback:
      `job-template` or `inventory-source`), selects the image directly: point that selection at the
      new image. Terraform changes `run_image_id` on a `stackweaver_workspace` (a `tofu` image) and
      `tofu_run_image_id` or `ansible_run_image_id` on a `stackweaver_project` or
-     `stackweaver_organization`. A job template or inventory source that selects an image directly has
-     no provider argument for it in this version: change it in the Stackweaver UI, or with
-     `PATCH /api/v2/ansible/job-templates/:id` or `PATCH /api/v2/ansible/inventory-sources/:id` and
-     the `run-image-id` attribute.
+     `stackweaver_organization`, and `run_image_id` on a `stackweaver_ansible_job_template` or
+     `stackweaver_ansible_inventory_source` (an `ansible` image).
    * An object whose `level` is `project` or `organization` inherits the image: leave it alone. It
      follows when you change that project or organization, and a selection written on it would stop
      it following later changes there.
