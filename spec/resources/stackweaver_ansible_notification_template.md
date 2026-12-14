@@ -17,7 +17,7 @@ compat_doc: n/a (native surface; source of record is this spec + core/models/ans
 **Native resource - no TFE equivalent.** An org-scoped notification channel (AWX-style notification
 template) that can be attached to job templates and workflows. Delivery type is `webhook`, `email`, or
 `teams`; channel-specific non-secret settings live in `config`; the single sensitive value (webhook
-basic-auth password / SMTP password) is a **write-only** encrypted `secret`. Model:
+basic-auth password / SMTP password) is the sensitive `secret`: kept in Terraform state, stored encrypted, never returned by reads. Model:
 `core/models/ansible_notification.go` (`AnsibleNotificationTemplate`).
 
 ## Client approach
@@ -46,7 +46,7 @@ resource `Read` must not assume a by-id fetch.
 | `description` | string | Optional | no | `""` | no | |
 | `type` | string | Required | yes | - | no | one of `webhook` \| `email` \| `teams`; determines expected `config` keys |
 | `config` | map/json (jsonb) | Required | no | `{}` | no | channel-specific non-secret settings (see below) |
-| `secret` | string | Optional | no | - | **yes (write-only)** | encrypted at rest, `json:"-"` on the model - **never echoed** in any read/list response |
+| `secret` | string | Optional | no | - | **yes** | kept in Terraform state; encrypted at rest, `json:"-"` on the model - **never echoed** in any read/list response |
 
 `config` shape by `type` (from the model doc comment):
 - `webhook`: `{"url", "method", "headers": {..}, "username", "skip_tls_verify"}` (password → `secret`)
@@ -67,7 +67,7 @@ resource `Read` must not assume a by-id fetch.
 - **Delete:** `DELETE /ansible/notification-templates/:id`.
 - **Action (not part of CRUD):** `POST /ansible/notification-templates/:id/test` - sends a test message
   through the channel. Exposed as an optional action, never a lifecycle step.
-- **JSON:API type:** `ansible-notification-templates`. `secret` is write-only: the answer carries
+- **JSON:API type:** `ansible-notification-templates`. `secret` is never returned: the answer carries
   only `has-secret`, never the value. Native client owns marshalling.
 
 ## Acceptance criteria (these ARE the test)
@@ -78,8 +78,8 @@ resource `Read` must not assume a by-id fetch.
 3. **Read via List:** the provider `Read` resolves the resource by Listing the org's templates and
    filtering by `id` (there is no by-id GET); a template deleted out-of-band disappears from the list
    and the resource is dropped from state on next refresh.
-4. `secret` is **write-only** - it is accepted on create/update but **never appears** in state read back
-   from the API (the List/Read response omits it); Terraform must not report drift on it.
+4. `secret` is kept in Terraform state as a sensitive value - it is accepted on create/update but **never
+   appears** in the API's read responses (the List/Read response omits it); Terraform must not report drift on it.
 5. Updating `config`/`description`/`secret` applies in place; changing `type` (or `organization_id`)
    forces recreate.
 6. `destroy` removes it; the template no longer appears in the org List.
@@ -95,7 +95,7 @@ not dead CRUD.
 ## Docs + example
 
 - Provider docs page: `docs/resources/ansible_notification_template.md` - the three `type` values and
-  their `config` keys, the write-only `secret`, the **List-based Read** behavior (no import-by-id GET),
+  their `config` keys, the sensitive `secret` kept in state, the **List-based Read** behavior (no import-by-id GET),
   and the `test` action.
 - Example: `examples/resources/stackweaver_ansible_notification_template/resource.tf` - a `webhook`
   template with `config = { url = ..., method = "POST" }` and a `secret`.
@@ -103,5 +103,5 @@ not dead CRUD.
 ## Divergences from upstream / TFE
 
 Native resource - no TFE equivalent. Notable Stackweaver-specific behaviors: (1) **no GET-by-id** -
-Read is List-and-filter; (2) `secret` is write-only (`json:"-"`), never returned; (3) `test` is a
+Read is List-and-filter; (2) `secret` is kept in state and never returned (`json:"-"`); (3) `test` is a
 Stackweaver action with no Terraform analogue (optional action, not lifecycle).
