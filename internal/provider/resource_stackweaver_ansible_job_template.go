@@ -575,45 +575,49 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		return
 	}
 
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	limit := plan.Limit.ValueString()
-	tags := plan.Tags.ValueString()
-	skipTags := plan.SkipTags.ValueString()
-	scheduleCron := plan.ScheduleCron.ValueString()
-	verbosity := int(plan.Verbosity.ValueInt64())
-	timeoutSeconds := int(plan.TimeoutSeconds.ValueInt64())
-	becomeEnabled := plan.BecomeEnabled.ValueBool()
-	diffMode := plan.DiffMode.ValueBool()
-	scheduleEnabled := plan.ScheduleEnabled.ValueBool()
-	allowSimultaneous := plan.AllowSimultaneous.ValueBool()
-
+	// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
+	// included, so a value another writer stored since the plan stays (#63).
 	options := stackweaver.AnsibleJobTemplateUpdateOptions{
-		PlaybookID:        plan.PlaybookID.ValueString(),
-		InventoryID:       plan.InventoryID.ValueString(),
-		AgentPoolID:       plan.AgentPoolID.ValueString(),
-		Name:              &name,
-		Description:       &description,
-		Limit:             &limit,
-		Tags:              &tags,
-		SkipTags:          &skipTags,
-		Verbosity:         &verbosity,
-		Forks:             int64PtrFromPlan(plan.Forks),
-		BecomeEnabled:     &becomeEnabled,
-		DiffMode:          &diffMode,
-		ScheduleEnabled:   &scheduleEnabled,
-		ScheduleCron:      &scheduleCron,
-		Enabled:           boolPtrFromPlan(plan.Enabled),
-		TimeoutSeconds:    &timeoutSeconds,
-		AllowSimultaneous: &allowSimultaneous,
-		RetentionDays:     retentionForUpdate(configRetention, plan.RetentionDays),
-		JobSliceCount:     int64PtrFromPlan(plan.JobSliceCount),
-		AllowCallbacks:    boolPtrFromPlan(plan.AllowCallbacks),
-		LaunchOnWebhook:   boolPtrFromPlan(plan.LaunchOnWebhook),
-		RunImageID:        levelRefForUpdate(plan.RunImageID, state.RunImageID),
-		IdentityBindingID: levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID),
+		Name:              changedStringPtr(plan.Name, state.Name),
+		Description:       changedStringPtr(plan.Description, state.Description),
+		Limit:             changedStringPtr(plan.Limit, state.Limit),
+		Tags:              changedStringPtr(plan.Tags, state.Tags),
+		SkipTags:          changedStringPtr(plan.SkipTags, state.SkipTags),
+		Verbosity:         changedIntPtr(plan.Verbosity, state.Verbosity),
+		Forks:             changedIntPtr(plan.Forks, state.Forks),
+		BecomeEnabled:     changedBoolPtr(plan.BecomeEnabled, state.BecomeEnabled),
+		DiffMode:          changedBoolPtr(plan.DiffMode, state.DiffMode),
+		ScheduleEnabled:   changedBoolPtr(plan.ScheduleEnabled, state.ScheduleEnabled),
+		ScheduleCron:      changedStringPtr(plan.ScheduleCron, state.ScheduleCron),
+		Enabled:           changedBoolPtr(plan.Enabled, state.Enabled),
+		TimeoutSeconds:    changedIntPtr(plan.TimeoutSeconds, state.TimeoutSeconds),
+		AllowSimultaneous: changedBoolPtr(plan.AllowSimultaneous, state.AllowSimultaneous),
+		JobSliceCount:     changedIntPtr(plan.JobSliceCount, state.JobSliceCount),
+		AllowCallbacks:    changedBoolPtr(plan.AllowCallbacks, state.AllowCallbacks),
+		LaunchOnWebhook:   changedBoolPtr(plan.LaunchOnWebhook, state.LaunchOnWebhook),
 	}
-	if extraVars != nil {
+	if idChanged(plan.PlaybookID, state.PlaybookID) {
+		options.PlaybookID = plan.PlaybookID.ValueString()
+	}
+	if idChanged(plan.InventoryID, state.InventoryID) {
+		options.InventoryID = plan.InventoryID.ValueString()
+	}
+	if idChanged(plan.AgentPoolID, state.AgentPoolID) {
+		options.AgentPoolID = plan.AgentPoolID.ValueString()
+	}
+	if idChanged(plan.RunImageID, state.RunImageID) {
+		options.RunImageID = levelRefForUpdate(plan.RunImageID, state.RunImageID)
+	}
+	if idChanged(plan.IdentityBindingID, state.IdentityBindingID) {
+		options.IdentityBindingID = levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID)
+	}
+	if !plan.RetentionDays.IsUnknown() && !plan.RetentionDays.Equal(state.RetentionDays) {
+		options.RetentionDays = retentionForUpdate(configRetention, plan.RetentionDays)
+	}
+	if !plan.ExtraVars.IsUnknown() && !plan.ExtraVars.Equal(state.ExtraVars) {
+		if extraVars == nil {
+			extraVars = map[string]any{}
+		}
 		options.ExtraVars = &extraVars
 	}
 
@@ -633,6 +637,9 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	model.RunImageID = keepIDSpelling(plan.RunImageID, model.RunImageID)
 	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
 	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it (#63).
+	keepKnownPlanned(&model, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
