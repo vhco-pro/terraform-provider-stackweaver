@@ -4,15 +4,24 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // testNumber parses s the way Terraform parses a number literal (512-bit precision).
@@ -222,5 +231,157 @@ func TestAnsibleVariablesExactNumbers(t *testing.T) {
 	d := ansibleVarsValidate("extra_vars", types.DynamicValue(types.StringValue("x")))
 	if d.ErrorsCount() != 1 || d.Errors()[0].Detail() != "extra_vars must be an object of variable names to values" {
 		t.Errorf("a string at the top level: %v", d)
+	}
+}
+
+// testVarsResource is a resource whose variables argument this feature changes, with the name of that
+// argument.
+type testVarsResource struct {
+	name     string
+	argument string
+	new      func() fwresource.Resource
+}
+
+// testVarsStringMapResources are the resources whose version 0 state holds a string map: the
+// inventory, host and group (T3) and the job template (T5).
+var testVarsStringMapResources = []testVarsResource{
+	{"inventory", "variables", NewAnsibleInventoryResource},
+	{"host", "variables", NewAnsibleHostResource},
+	{"group", "variables", NewAnsibleGroupResource},
+}
+
+// testUpgradeV0 runs r's registered version 0 upgrader on a state holding id and the given string map
+// (nil for a null map) and returns the upgraded state.
+func testUpgradeV0(t *testing.T, r testVarsResource, vars map[string]string) tfsdk.State {
+	t.Helper()
+	ctx := context.Background()
+	res := r.new()
+	up, ok := res.(fwresource.ResourceWithUpgradeState).UpgradeState(ctx)[0]
+	if !ok || up.PriorSchema == nil {
+		t.Fatalf("%s: no registered upgrader from schema version 0", r.name)
+	}
+	prior := tfsdk.State{Schema: *up.PriorSchema, Raw: tftypes.NewValue(up.PriorSchema.Type().TerraformType(ctx), nil)}
+	if d := prior.SetAttribute(ctx, path.Root("id"), "obj-1"); d.HasError() {
+		t.Fatal(d)
+	}
+	m := types.MapNull(types.StringType)
+	if vars != nil {
+		m, _ = types.MapValueFrom(ctx, types.StringType, vars)
+	}
+	if d := prior.SetAttribute(ctx, path.Root(r.argument), m); d.HasError() {
+		t.Fatal(d)
+	}
+	var sr fwresource.SchemaResponse
+	res.Schema(ctx, fwresource.SchemaRequest{}, &sr)
+	resp := &fwresource.UpgradeStateResponse{State: tfsdk.State{Schema: sr.Schema}}
+	up.StateUpgrader(ctx, fwresource.UpgradeStateRequest{State: &prior}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("%s: upgrade failed: %v", r.name, resp.Diagnostics)
+	}
+	return resp.State
+}
+
+// TestAnsibleVariablesUpgrade pins D5: a version 0 string map upgrades to an object of the same
+// strings, null stays null, an empty map becomes an empty object, and other attributes are copied.
+func TestAnsibleVariablesUpgrade(t *testing.T) {
+	ctx := context.Background()
+	for _, r := range testVarsStringMapResources {
+		t.Run(r.name, func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				in   map[string]string
+				want types.Dynamic
+			}{
+				"strings": {map[string]string{"retries": "3", "obj": `{"a":1}`}, types.DynamicValue(testObject(t, map[string]attr.Value{
+					"retries": types.StringValue("3"), "obj": types.StringValue(`{"a":1}`),
+				}))},
+				"empty": {map[string]string{}, types.DynamicValue(testObject(t, map[string]attr.Value{}))},
+				"null":  {nil, types.DynamicNull()},
+			} {
+				st := testUpgradeV0(t, r, tc.in)
+				var got types.Dynamic
+				if d := st.GetAttribute(ctx, path.Root(r.argument), &got); d.HasError() {
+					t.Fatal(d)
+				}
+				if !got.Equal(tc.want) {
+					t.Errorf("%s: %s = %s, want %s", name, r.argument, got, tc.want)
+				}
+				var id types.String
+				if d := st.GetAttribute(ctx, path.Root("id"), &id); d.HasError() || id.ValueString() != "obj-1" {
+					t.Errorf("%s: id = %s, %v; want it copied", name, id, d)
+				}
+			}
+		})
+	}
+}
+
+// testRecordingClient is a provider client against a server that counts every request and answers 500.
+func testRecordingClient(t *testing.T) (ConfiguredClient, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ConfiguredClient{Stackweaver: c, Organization: "acme"}, &n
+}
+
+// testVarsLateResources lists, per resource, the attributes a plan needs beside the variables argument
+// for Create and Update to reach their request.
+var testVarsLateResources = []struct {
+	testVarsResource
+	attrs map[string]string
+}{
+	{testVarsResource{"inventory", "variables", NewAnsibleInventoryResource}, map[string]string{"id": "obj-1", "organization": "acme", "name": "i", "type": "static"}},
+	{testVarsResource{"host", "variables", NewAnsibleHostResource}, map[string]string{"id": "obj-1", "inventory_id": "inv-1", "name": "web1"}},
+	{testVarsResource{"group", "variables", NewAnsibleGroupResource}, map[string]string{"id": "obj-1", "inventory_id": "inv-1", "name": "web"}},
+}
+
+// TestAnsibleVariablesLateNumberSendsNothing pins D4's apply-time check: a number that became known only
+// at apply and that Stackweaver cannot store exactly fails Create and Update before any request.
+func TestAnsibleVariablesLateNumberSendsNothing(t *testing.T) {
+	ctx := context.Background()
+	for _, r := range testVarsLateResources {
+		t.Run(r.name, func(t *testing.T) {
+			client, requests := testRecordingClient(t)
+			res := r.new()
+			res.(fwresource.ResourceWithConfigure).Configure(ctx, fwresource.ConfigureRequest{ProviderData: client}, &fwresource.ConfigureResponse{})
+			var sr fwresource.SchemaResponse
+			res.Schema(ctx, fwresource.SchemaRequest{}, &sr)
+			value := func(vars types.Dynamic) tftypes.Value {
+				st := tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(ctx), nil)}
+				for k, v := range r.attrs {
+					if d := st.SetAttribute(ctx, path.Root(k), v); d.HasError() {
+						t.Fatal(d)
+					}
+				}
+				if d := st.SetAttribute(ctx, path.Root(r.argument), vars); d.HasError() {
+					t.Fatal(d)
+				}
+				return st.Raw
+			}
+			inexact := types.DynamicValue(testObject(t, map[string]attr.Value{"big": testNumber(t, "9007199254740993")}))
+			stored := types.DynamicValue(testObject(t, map[string]attr.Value{"big": types.StringValue("x")}))
+
+			create := &fwresource.CreateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(ctx), nil)}}
+			res.Create(ctx, fwresource.CreateRequest{Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value(inexact)}}, create)
+			update := &fwresource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: value(stored)}}
+			res.Update(ctx, fwresource.UpdateRequest{
+				Plan:  tfsdk.Plan{Schema: sr.Schema, Raw: value(inexact)},
+				State: tfsdk.State{Schema: sr.Schema, Raw: value(stored)},
+			}, update)
+			for op, d := range map[string]diag.Diagnostics{"create": create.Diagnostics, "update": update.Diagnostics} {
+				if d.ErrorsCount() != 1 || d.Errors()[0].Detail() != ansibleVarsInexactDetail(r.argument) {
+					t.Errorf("%s: diagnostics = %v, want only D4's refusal", op, d)
+				}
+			}
+			if n := requests.Load(); n != 0 {
+				t.Errorf("%d requests reached Stackweaver, want none", n)
+			}
+		})
 	}
 }
