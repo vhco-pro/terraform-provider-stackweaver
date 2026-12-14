@@ -156,23 +156,6 @@ func levelRefForUpdate(plan, state types.String) *string {
 	return nil
 }
 
-// mapToExtraVars converts a Terraform string map into the native extra-vars map. Only the schedule's
-// launch values still use it, until they become a dynamic value (#55, T8).
-func mapToExtraVars(ctx context.Context, m types.Map) (map[string]any, error) {
-	if m.IsNull() || m.IsUnknown() {
-		return nil, nil
-	}
-	strs := make(map[string]string, len(m.Elements()))
-	if diags := m.ElementsAs(ctx, &strs, false); diags.HasError() {
-		return nil, fmt.Errorf("failed to read extra_vars map: %v", diags)
-	}
-	out := make(map[string]any, len(strs))
-	for k, v := range strs {
-		out[k] = v
-	}
-	return out, nil
-}
-
 // Configure implements resource.ResourceWithConfigure.
 func (r *resourceStackweaverAnsibleJobTemplate) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
