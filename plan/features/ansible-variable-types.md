@@ -403,6 +403,30 @@ None.
 | 2026-12-14 | R-2 | spec | `30bbb62` | gpt-6.2-sol | procedural | 7 blocking, 2 should-fix; applied in the next commit, F-01 as a stated limit that replaces the R-1 replacement guard |
 | 2026-12-14 | R-3 | spec | `3e08c5f` | gpt-6.2-sol | procedural | 5 blocking, 2 should-fix; all applied in the next commit |
 | 2026-12-14 | R-4 | spec | `b01f9ce` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix; all applied in the next commit |
+| 2026-12-14 | R-5 | spec | `354a98b` | gpt-6.2-sol | procedural | 3 blocking; convergence trigger fired (3 after 1), revision held for the owner's proportionality answer |
+
+### R-5
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Context / Owner summary, Design D4, Acceptance Criteria AC-03, Test Plan AC-03
+EVIDENCE: AC-03 promises that a key or number from a sensitive expression never appears in Terraform output. Terraform copies the configuration snippet verbatim. In a Terraform v1.17.2 probe, the diagnostic displayed the source line containing `sensitive(9007199254740993)`. D4's fixed provider diagnostic cannot prevent this. The proposed acceptance test supplies both values through input variables, so neither value is written on the highlighted line. [Terraform diagnostic rendering](https://raw.githubusercontent.com/hashicorp/terraform/v1.14.0/internal/command/views/json/diagnostic.go#L195-L233)
+PROPOSAL: Keep the fixed provider diagnostic and require the end-to-end test to verify that evaluated sensitive inputs stay out of the output. State that Terraform can still print literals written in the highlighted configuration, including literals inside `sensitive()`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-03
+EVIDENCE: The revised late-value fixture makes the number unknown and leaves the key known. A Terraform v1.17.2 saved-plan probe using the same expression in a dynamic argument returned `{"k7Qsecret":true}` under that argument in `after_unknown`. `terraform-plugin-testing@v1.16.0/plancheck/expect_unknown_value.go:28-45` requires a boolean at the asserted path, so checking the root fails before apply.
+PROPOSAL: Assert that the member at `variables["k7Qsecret"]` is unknown in the saved plan. Keep the check that the rejection comes from the apply command.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan AC-03
+EVIDENCE: The revised `ErrorCheck` requires the entire remedy as a contiguous substring. With `terraform plan -no-color` on Terraform v1.17.2, the exact D4 detail wrapped after `for`, with `example "3" instead of 3.` on the next line. The harness returns rendered CLI errors through `terraform-plugin-testing@v1.16.0/internal/plugintest/working_dir.go:339-350,374-387`, so the prescribed check rejects a correct diagnostic.
+PROPOSAL: Match the remedy with whitespace-tolerant matching. Keep the secret checks against the full raw error and the byte-for-byte checks against the provider diagnostic in the unit test.
 
 ### R-4
 
