@@ -129,9 +129,13 @@ func TestRefusalsAtApplyBeforeAnyWrite(t *testing.T) {
 	t.Run("inventory identity binding on a static inventory", func(t *testing.T) {
 		r := NewAnsibleInventoryResource()
 		api := configuredRefusalResource(t, r)
-		plan, state := objectWith(t, r, map[string]attr.Value{"id": s("inv-1"), "name": s("n"), "type": s("static"), "identity_binding_id": s("ib-1")})
-		assertRefusedBeforeWrite(t, "create", r, api, plan, nil, "identity-binding-id is set only on an inventory of type vcs")
-		assertRefusedBeforeWrite(t, "update", r, api, plan, &state, "identity-binding-id is set only on an inventory of type vcs")
+		// A non-empty id and "" alike: the API refuses the key itself on a static inventory, so its
+		// rule comes before the empty-selection check (R-33 F-01).
+		for _, binding := range []string{"ib-1", ""} {
+			plan, state := objectWith(t, r, map[string]attr.Value{"id": s("inv-1"), "name": s("n"), "type": s("static"), "identity_binding_id": s(binding)})
+			assertRefusedBeforeWrite(t, "create with "+binding, r, api, plan, nil, "identity-binding-id is set only on an inventory of type vcs")
+			assertRefusedBeforeWrite(t, "update with "+binding, r, api, plan, &state, "identity-binding-id is set only on an inventory of type vcs")
+		}
 	})
 	t.Run("empty selections", func(t *testing.T) {
 		for _, c := range []struct {

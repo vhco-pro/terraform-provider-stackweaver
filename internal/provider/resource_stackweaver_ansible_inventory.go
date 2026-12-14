@@ -431,13 +431,14 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		return
 	}
 	// A refusal Terraform could not make at plan, because a value was unknown then, is made
-	// here before any request (R-12 F-02).
-	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
-		resp.Diagnostics.Append(d...)
-		return
-	}
+	// here before any request (R-12 F-02). The inventory-type rule comes first: the API refuses the
+	// key itself on a non-VCS inventory, "" included, so its sentence is the one to show (R-33 F-01).
 	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+		return
+	}
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 
@@ -534,13 +535,14 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		return
 	}
 	// A refusal Terraform could not make at plan, because a value was unknown then, is made
-	// here before any request (R-12 F-02).
-	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
-		resp.Diagnostics.Append(d...)
-		return
-	}
+	// here before any request (R-12 F-02). The inventory-type rule comes first: the API refuses the
+	// key itself on a non-VCS inventory, "" included, so its sentence is the one to show (R-33 F-01).
 	if msg := inventoryIdentityConfigError(inventoryEffectiveType(knownOrNull(plan.Type), types.StringNull()), plan.IdentityBindingID); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
+		return
+	}
+	if d := levelReferencesAtApply(map[string]types.String{"identity_binding_id": plan.IdentityBindingID}); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 
