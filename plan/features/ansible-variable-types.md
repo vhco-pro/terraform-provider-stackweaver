@@ -424,11 +424,12 @@ release instead. When Tasks is written, a task updates
       five per-resource specs give its type as dynamic with the number limit and the upgrade; no page,
       spec or README section still says the values are strings; and the README carries the upgrade note
       of D7.
-- [ ] AC-08: The schedule refuses launch values of any shape on a type other than `job_template` with its
+- [x] AC-08: The schedule refuses launch values of any shape on a type other than `job_template` with its
       existing message, and on a `job_template` schedule refuses an `extra_vars` that is not an object
       with a message starting "config.extra_vars must be an object"; both refusals take precedence over
       the number check of AC-03. (AC-07 named the documentation
       criterion at `30bbb62` and is not reused, R-2 F-09.)
+      Evidence: unit TestScheduleExtraVarsMustBeObject, TestScheduleLateTypeLaunchChecks, TestScheduleTypedNullExtraVarsIsOmitted and TestScheduleUnknownTypedExtraVarsWaits pass at 44249e4; the last drives ValidateConfig, the call Terraform makes at plan, and failed before 7b6a4dc (an unknown typed extra_vars on a playbook_sync schedule was refused at plan) while a known map is still refused; TestAccStackweaverAnsibleSchedule_launchValues and the schedule suite's refusal tests passed in R-16 and R-17 on slot 4; rungs at 44249e4 pass. To rerun on the slot: from a checkout of the commit, `/home/m/code/provider-acc/acc-env-fu.sh go test ./internal/provider/ -run '<test>' -count=1 -v` (slot 4: Stackweaver 235b96131 behind https://localhost:9404, fixtures in provider-acc/state-fu, a lock serializing runs).
 ## Test Plan
 
 | Criterion | Proof |
