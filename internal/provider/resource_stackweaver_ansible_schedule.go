@@ -127,8 +127,9 @@ var scheduleLaunchKeys = []string{"extra_vars", "limit", "tags", "skip_tags"}
 // at apply, where every value is known (R-14 F-03).
 func (lv scheduleLaunchValues) any() bool {
 	set := func(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
-	// A typed null inside the dynamic extra_vars, such as tomap(null), is omitted like a literal null.
-	vars := set(lv.ExtraVars) && !lv.ExtraVars.IsUnderlyingValueNull()
+	// A typed null inside the dynamic extra_vars, such as tomap(null), is omitted like a literal null,
+	// and a typed value still unknown inside it waits for apply like an unknown one (R-17 F-01).
+	vars := set(lv.ExtraVars) && !lv.ExtraVars.IsUnderlyingValueNull() && !lv.ExtraVars.IsUnderlyingValueUnknown()
 	return vars || set(lv.Limit) || set(lv.Tags) || set(lv.SkipTags)
 }
 

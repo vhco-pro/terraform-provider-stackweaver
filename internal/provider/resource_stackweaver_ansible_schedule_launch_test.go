@@ -527,3 +527,20 @@ func TestScheduleTypedNullExtraVarsSettles(t *testing.T) {
 		t.Errorf("refreshed extra_vars = %s, want the configured typed null kept", got.ExtraVars)
 	}
 }
+
+// TestScheduleUnknownTypedExtraVarsWaits pins R-17 F-01: on a playbook_sync schedule, an extra_vars
+// expression unknown at plan inside a known type, such as tomap(cond ? {...} : null), is not refused at
+// plan, because it may resolve to null; once known, a map is refused and a null is not.
+func TestScheduleUnknownTypedExtraVarsWaits(t *testing.T) {
+	pb := types.StringValue("playbook_sync")
+	if d := testScheduleValidate(t, pb, types.DynamicValue(types.MapUnknown(types.StringType))); d.HasError() {
+		t.Errorf("an unknown typed extra_vars was refused at plan: %v", d)
+	}
+	known := types.DynamicValue(types.MapValueMust(types.StringType, map[string]attr.Value{"example": types.StringValue("v")}))
+	if d := testScheduleValidate(t, pb, known); !d.HasError() {
+		t.Error("a known map on a playbook_sync schedule was not refused")
+	}
+	if (scheduleLaunchValues{ExtraVars: types.DynamicValue(types.MapUnknown(types.StringType)), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull()}).any() {
+		t.Error("an unknown typed extra_vars counts as a set launch value at plan")
+	}
+}
