@@ -153,3 +153,23 @@ func TestSchedulePlanRefusesIneligibleInventory(t *testing.T) {
 		t.Errorf("an inventory with an applied sync: %v, want the replacement allowed", resp.Diagnostics)
 	}
 }
+
+// TestSchedulePlanRefusesUnknownType pins #70: an existing schedule's type unknown at plan would
+// replace it, and Stackweaver creates the replacement enabled without its run history, so the plan is
+// refused before any request; a known type passes.
+func TestSchedulePlanRefusesUnknownType(t *testing.T) {
+	state := scheduleStoredState("")
+	plan := state
+	plan.Type = types.StringUnknown()
+	api := &modifyPlanAPI{config: "{}"}
+	resp := scheduleModifyPlan(t, api, state, plan, "type")
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "type must be known at plan") {
+		t.Fatalf("diagnostics = %v, want the unknown type refused", resp.Diagnostics)
+	}
+	if len(api.requests) != 0 {
+		t.Errorf("requests %v, want none", api.requests)
+	}
+	if resp := scheduleModifyPlan(t, &modifyPlanAPI{config: "{}"}, state, state); resp.Diagnostics.HasError() {
+		t.Errorf("a known type: %v, want no refusal", resp.Diagnostics)
+	}
+}

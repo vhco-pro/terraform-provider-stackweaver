@@ -65,7 +65,8 @@ The following arguments are supported:
   name: the next apply updates it in place.
 * `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`,
   `workflow`, or `inventory_sync`. Determines which target id is required. Changing this forces a new
-  schedule.
+  schedule. For an existing schedule, a value only known during apply fails at plan; see
+  [Replacing a schedule](#replacing-a-schedule).
 * `cron_expression` - (Required) Standard 5-field cron expression (`minute hour day month weekday`).
 * `job_template_id` - (Optional) Target job template (set iff `type = job_template`). Changing this forces
   a new schedule.
@@ -115,6 +116,10 @@ configuration removes it from the schedule, so the job uses the template's value
 
 Changing `type`, or the target that `type` names, replaces the schedule; another target argument
 never does, even one whose value is only known during apply, which the provider checks once known.
+For an existing schedule, `type` must be known at plan: a value only known during apply fails at plan,
+because Terraform could not compare it and would replace the schedule, which Stackweaver creates enabled
+and without its run history, even when it resolves to the current type. A new schedule may take its
+type from a value only known during apply.
 For an existing schedule, the target that `type` names must be known at plan: a value only known
 during apply, such as one taken from a resource created in the same run, fails at plan, because
 Terraform could not compare it and would replace the schedule, losing its status (for example

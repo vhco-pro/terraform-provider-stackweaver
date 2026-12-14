@@ -117,7 +117,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplaceIf(
 						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = groupReplaced(req.StateValue, req.PlanValue)
+							resp.RequiresReplace = inventoryChangeReplaces(req.StateValue, req.PlanValue)
 						},
 						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
 						"Moving the group to another inventory replaces it; another spelling of the same inventory UUID does not.",
@@ -356,13 +356,13 @@ func groupParentRemovalError(state, plan types.String) string {
 	return groupParentDetachMessage
 }
 
-// groupReplaced reports whether a planned inventory_id replaces the group (ForceNew): a known value
+// inventoryChangeReplaces reports whether a planned inventory_id replaces a group or host (ForceNew): a known value
 // naming a different inventory UUID, or an unknown one; two spellings of one UUID are one inventory
-// (R-24 F-02). For an existing group ModifyPlan refuses an unknown value before this matters
-// (groupUnknownInventoryError, R-26 F-01), so a replacement happens only on a known move. The
+// (R-24 F-02, #69). For an existing group or host ModifyPlan refuses an unknown value before this matters
+// (groupUnknownInventoryError, hostUnknownInventoryError, R-26 F-01), so a replacement happens only on a known move. The
 // null-parent refusal is for in-place updates only, because a create takes an omitted parent and
 // makes a top-level group (R-20 F-02).
-func groupReplaced(state, plan types.String) bool {
+func inventoryChangeReplaces(state, plan types.String) bool {
 	return plan.IsUnknown() || !keepIDSpelling(state, plan).Equal(state)
 }
 
@@ -432,7 +432,7 @@ func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req re
 		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
 		return
 	}
-	if groupReplaced(stateInventory, planInventory) {
+	if inventoryChangeReplaces(stateInventory, planInventory) {
 		return
 	}
 	if msg := groupParentRemovalError(state, plan); msg != "" {

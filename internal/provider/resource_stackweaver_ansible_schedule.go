@@ -595,7 +595,22 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 	return diags
 }
 
-// ModifyPlan refuses an existing schedule whose own target is unknown at plan (scheduleUnknownTargetError).
+// scheduleUnknownTypeError refuses an existing schedule's type that is unknown at plan. Terraform cannot
+// compare it with state, so it would replace the schedule, and Stackweaver creates the replacement
+// enabled with no run history, even when the value resolves to the current type; a first create, which
+// has no state, may use an unknown type (#70, the own-target rule of scheduleUnknownTargetError).
+func scheduleUnknownTypeError(state, plan types.String) string {
+	if state.IsNull() || !plan.IsUnknown() {
+		return ""
+	}
+	return "type must be known at plan for an existing schedule: an unknown value would replace the schedule, " +
+		"losing its status and run history (a disabled schedule comes back enabled), even if it resolves to the " +
+		"current type. Take the type from a value known at plan (apply its source first, for example with -target); " +
+		"to change the type, give the new type as a known value."
+}
+
+// ModifyPlan refuses an existing schedule whose type (scheduleUnknownTypeError) or own target
+// (scheduleUnknownTargetError) is unknown at plan.
 func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -607,6 +622,15 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(k.argument), targets.field(k.argument))...)
 	}
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	var stateType types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := scheduleUnknownTypeError(stateType, typ); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("type"), "Type unknown at plan", msg)
 		return
 	}
 	var prior types.String
@@ -780,7 +804,7 @@ func scheduleSchema(version int64) schema.Schema {
 				Computed:    true,
 			},
 			"type": schema.StringAttribute{
-				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule.",
+				Description:   "What the schedule triggers: \"job_template\", \"inventory_source\", \"playbook_sync\", \"workflow\" or \"inventory_sync\". Determines which target id is required. Changing this forces a new schedule. For an existing schedule, a value unknown at plan fails at plan, because it would replace the schedule (which Stackweaver creates enabled, without its run history) even when it resolves to the current type: take it from a value known at plan. A first create may use a value only known during apply.",
 				Required:      true,
 				PlanModifiers: forceNewString,
 				// The API's five types (CreateScheduleRequest's oneof binding); a known typo fails

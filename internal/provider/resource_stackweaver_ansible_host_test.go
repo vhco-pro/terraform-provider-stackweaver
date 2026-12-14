@@ -7,10 +7,18 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -189,6 +197,166 @@ func TestAccStackweaverAnsibleHost_changedOnly(t *testing.T) {
 					}
 					return nil
 				},
+			},
+		},
+	})
+}
+
+// TestHostInventoryIDReplacement pins #69: only another inventory replaces a host. Another spelling of
+// the same inventory UUID keeps it, and an existing host's inventory_id unknown at plan is refused at
+// plan rather than replacing the host, which would drop its group memberships.
+func TestHostInventoryIDReplacement(t *testing.T) {
+	ctx := context.Background()
+	var sresp fwresource.SchemaResponse
+	NewAnsibleHostResource().Schema(ctx, fwresource.SchemaRequest{}, &sresp)
+	a := sresp.Schema.Attributes["inventory_id"].(fwschema.StringAttribute)
+	const lower = "5c1e0a3e-7d42-4b8f-9a10-00000000000a"
+	replaces := func(state, plan types.String) bool {
+		for _, m := range a.PlanModifiers {
+			out := planmodifier.StringResponse{PlanValue: plan}
+			m.PlanModifyString(ctx, planmodifier.StringRequest{
+				Path: path.Root("inventory_id"), StateValue: state, PlanValue: plan, ConfigValue: plan,
+				State: tfsdk.State{Raw: tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})},
+				Plan:  tfsdk.Plan{Raw: tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})},
+			}, &out)
+			if out.RequiresReplace {
+				return true
+			}
+		}
+		return false
+	}
+	if replaces(types.StringValue(lower), types.StringValue(strings.ToUpper(lower))) {
+		t.Error("another spelling of the same inventory UUID replaces the host; want an in-place plan")
+	}
+	if !replaces(types.StringValue(lower), types.StringValue("5c1e0a3e-7d42-4b8f-9a10-00000000000b")) {
+		t.Error("another inventory does not replace the host; want a replacement")
+	}
+
+	mp, ok := NewAnsibleHostResource().(fwresource.ResourceWithModifyPlan)
+	if !ok {
+		t.Fatal("the host resource has no ModifyPlan; want the unknown inventory_id refused at plan")
+	}
+	hostState := func(inv types.String) (tfsdk.State, tfsdk.Plan) {
+		m := testHostModel("d", "h")
+		m.InventoryID = inv
+		s, p := tfsdk.State{Schema: sresp.Schema}, tfsdk.Plan{Schema: sresp.Schema}
+		if d := s.Set(ctx, m); d.HasError() {
+			t.Fatal(d)
+		}
+		if d := p.Set(ctx, m); d.HasError() {
+			t.Fatal(d)
+		}
+		return s, p
+	}
+	s, _ := hostState(types.StringValue(lower))
+	_, p := hostState(types.StringUnknown())
+	resp := &fwresource.ModifyPlanResponse{Plan: p}
+	mp.ModifyPlan(ctx, fwresource.ModifyPlanRequest{State: s, Plan: p}, resp)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "inventory_id must be known at plan") {
+		t.Fatalf("diagnostics = %v, want the unknown inventory_id refused", resp.Diagnostics)
+	}
+	created := &fwresource.ModifyPlanResponse{Plan: p}
+	mp.ModifyPlan(ctx, fwresource.ModifyPlanRequest{State: tfsdk.State{Schema: sresp.Schema, Raw: tftypes.NewValue(sresp.Schema.Type().TerraformType(ctx), nil)}, Plan: p}, created)
+	if created.Diagnostics.HasError() {
+		t.Errorf("a first create: %v, want an unknown inventory_id allowed", created.Diagnostics)
+	}
+}
+
+// TestAccStackweaverAnsibleHost_inventoryIDKept proves #69 against a live API: a host in a group keeps
+// its id and its group membership when inventory_id is respelled in upper case, and an inventory_id
+// unknown at plan, which would resolve to the same inventory, is refused at plan.
+func TestAccStackweaverAnsibleHost_inventoryIDKept(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_host.h"
+	token := os.Getenv("TFE_TOKEN")
+	config := func(inventory, extra string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "a" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.a.id
+  name         = "web"
+}
+%[4]s
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = %[3]s
+  name         = "web1"
+}
+`, org, testAccName("host-inv"), inventory, extra)
+	}
+	var hostID, groupID string
+	member := func(when string) error {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+hostID, nil, token)
+		if err != nil {
+			return fmt.Errorf("%s: reading the host: %w", when, err)
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("%s: the host answers %d; want 200", when, status)
+		}
+		data, _ := doc["data"].(map[string]any)
+		rels, _ := data["relationships"].(map[string]any)
+		groups, _ := rels["groups"].(map[string]any)
+		list, _ := groups["data"].([]any)
+		if len(list) != 1 {
+			return fmt.Errorf("%s: the host's groups = %v; want the group %s", when, list, groupID)
+		}
+		return nil
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: config("stackweaver_ansible_inventory.a.id", ""),
+				Check: func(s *terraform.State) error {
+					res := s.RootModule().Resources
+					hostID, groupID = res[addr].Primary.ID, res["stackweaver_ansible_group.g"].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/hosts/"+hostID+"/groups/"+groupID, nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("adding the host to the group: status %d, %w", status, err)
+					}
+					return nil
+				},
+			},
+			{
+				Config: config("upper(stackweaver_ansible_inventory.a.id)", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: func(s *terraform.State) error {
+					if id := s.RootModule().Resources[addr].Primary.ID; id != hostID {
+						return fmt.Errorf("host id = %s, want the original %s", id, hostID)
+					}
+					return member("after the respelled inventory_id")
+				},
+			},
+			{
+				Config: config("terraform_data.inv.output", `
+resource "terraform_data" "inv" {
+  input = stackweaver_ansible_inventory.a.id
+}
+`),
+				ExpectError: regexp.MustCompile(`inventory_id\s+must\s+be\s+known\s+at\s+plan`),
+			},
+			{
+				PreConfig: func() {
+					if err := member("after the refused plan"); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:   config("upper(stackweaver_ansible_inventory.a.id)", ""),
+				PlanOnly: true,
 			},
 		},
 	})

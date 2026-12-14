@@ -1764,3 +1764,77 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_unknownType proves #70 against a live API: an existing, disabled
+// schedule whose type comes from a value unknown at plan, which would resolve to its current type, is
+// refused at plan; the schedule keeps its id and stays disabled.
+func TestAccStackweaverAnsibleSchedule_unknownType(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	inv, name := testAccName("inv-unk-type"), testAccName("sched-unk-type")
+	addr := "stackweaver_ansible_schedule.s"
+	token := os.Getenv("TFE_TOKEN")
+	schedule := func(typ, extra string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+%[5]s
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = %[4]s
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+}
+`, org, inv, name, typ, extra)
+	}
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: schedule(`"inventory_source"`, ""),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/disable", nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("disabling the schedule: status %d, %w", status, err)
+					}
+					return nil
+				},
+			},
+			{
+				Config: schedule("terraform_data.type.output", `
+resource "terraform_data" "type" {
+  input = "inventory_source"
+}
+`),
+				ExpectError: regexp.MustCompile(`type\s+must\s+be\s+known\s+at\s+plan`),
+			},
+			{
+				PreConfig: func() {
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+					if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
+						t.Fatalf("after the refused plan the schedule answers %d, %v with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
+					}
+				},
+				Config:   schedule(`"inventory_source"`, ""),
+				PlanOnly: true,
+			},
+		},
+	})
+}

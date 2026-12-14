@@ -446,7 +446,7 @@ func TestGroupReplacedSkipsParentRemoval(t *testing.T) {
 	}{
 		{"same inventory", a, a, false}, {"another inventory", a, b, true}, {"unknown inventory", a, types.StringUnknown(), true},
 	} {
-		if got := groupReplaced(c.state, c.plan); got != c.want {
+		if got := inventoryChangeReplaces(c.state, c.plan); got != c.want {
 			t.Errorf("%s: replaced = %v, want %v", c.name, got, c.want)
 		}
 	}
