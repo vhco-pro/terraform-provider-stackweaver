@@ -40,7 +40,7 @@ Wire contract lists the exact keys.
 | `description` | string | Optional | no | `""` | no | |
 | `hostname` | string | Optional | no | `""` | no | actual hostname/IP if different from `name` |
 | `port` | int | Optional+Computed | no | `22` | no | SSH port |
-| `variables` | map(string→any) / jsonb | Optional+Computed | no | `{}` | no | host-specific variables; may carry secret values (not encrypted at rest) |
+| `variables` | dynamic / jsonb | Optional+Computed | no | `{}` | no | host-specific variables, an object; values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or at apply before any request when it is unknown at plan, with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4); on a VCS inventory Stackweaver refuses a change of type, so the configuration uses the repository file's types; may carry secret values (not encrypted at rest) |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled hosts are skipped at run time |
 | `source_id` | string (uuid) | Computed | - | - | no | always null: the API omits source ownership from the host response, so Read sets null for every host, a source-owned one included (#71); **not** in create body |
 | `created_at` / `updated_at` | string (RFC3339) | Computed | - | - | no | |
@@ -92,6 +92,7 @@ Wire contract lists the exact keys.
 5. `source_id` always reads back null, since the API returns no source ownership, and it never appears in
    the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.
+7. `variables` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `variables = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
 
 ## Runtime criterion
 

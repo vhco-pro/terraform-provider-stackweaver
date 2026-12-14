@@ -46,7 +46,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `timezone` | string | Optional+Computed | no | `UTC` | no | IANA tz (e.g. `America/New_York`); defaults to `UTC` when left out; an explicit `""` fails at plan and, when late, in Create and Update before any request (`timezoneNotEmpty`): the API's create requires it, while its update stores `""` because `time.LoadLocation("")` reads as UTC (`schedules.go:93-105,119-124`, `scheduler.go:1070-1095` at `70610744d`), so a later replacement would fail (R-24 F-03) |
 | `start_date_time` | string (RFC3339) | Optional | yes | - | no | schedule active after this instant; the update document carries no window |
 | `end_date_time` | string (RFC3339) | Optional | yes | - | no | schedule stops after this instant; the update document carries no window |
-| `extra_vars` | map(string) | Optional | no | - | no | launch value, `job_template` schedules only: another type is refused with the API's sentence "config is not accepted for <type> schedules; send an empty config" and the Terraform remedy, at plan when the type is known, otherwise at apply before any request; key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); a non-string value stored by another client reads back as its JSON text |
+| `extra_vars` | dynamic | Optional | no | - | no | launch value, `job_template` schedules only: another type is refused with the API's sentence "config is not accepted for <type> schedules; send an empty config" and the Terraform remedy, at plan when the type is known, otherwise at apply before any request; key `extra_vars` of the wire `config` object; the API merges it over the template's extra vars key by key at launch (a key set here wins, a template key left out still applies, `{}` changes nothing; priority variable sets still win: `core/services/ansible/job.go` `LaunchFromTemplate`, `core/services/variable/service_ansible.go`); an object whose values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or at apply before any request when it is unknown at plan, with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4); on a `job_template` schedule a value that is not an object is refused with Stackweaver's sentence "config.extra_vars must be an object" and the Terraform remedy, after the type rule above |
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
@@ -55,12 +55,19 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
 
-The resource has no `config` attribute; the typed launch values build it. The schema version is 1; a
-state upgrader from version 0 parses the stored `config` string and moves its `extra_vars`, `limit`, `tags`
-and `skip_tags` keys into the typed attributes. A null, empty or blank `config`, the JSON literal
-`null` and `{}` (all forms provider 0.4.1 could store for no launch values) upgrade to unset launch
-arguments; each `extra_vars` value becomes a string (a number or boolean its text, an object or array
-its JSON text, the string-map limit of D-03). The upgrade keeps a number's text exactly as state holds it (`json.Number`); the next refresh reads the value the API stores, which the API decodes through `float64` (`core/models/ansible_schedule.go:44-54` at `70610744d`), so a number above 2^53 that provider 0.4.1 or the API already rounded reads back rounded, and a configuration holding the original digits plans an update. That update sends the value as a JSON string, which the API stores as text, so the next refresh reads the configured digits and the plan is empty (`TestScheduleUpgradeThenRefreshReadsStoredNumber`; end to end from provider 0.4.1, `TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber`: an in-place update, the API then holding the string, then an empty plan). Apart from those empty forms, text that is not JSON, a
+The resource has no `config` attribute; the typed launch values build it. The schema version is 2. A
+state upgrader from version 1 (provider 0.7.x) turns the `extra_vars` string map into an object of the
+same strings; the next refresh reads the types Stackweaver holds. A state upgrader from version 0 parses
+the stored `config` string and moves its `extra_vars`, `limit`, `tags` and `skip_tags` keys into the
+typed attributes, each `extra_vars` value keeping the JSON type the config held (`json.Number` keeps a
+number's digits). A null, empty or blank `config`, the JSON literal `null` and `{}` (all forms provider
+0.4.1 could store for no launch values) upgrade to unset launch arguments. The API decodes numbers
+through `float64` (`core/models/ansible_schedule.go:44-54` at `70610744d`), so a number above 2^53 that
+provider 0.4.1 or the API already rounded reads back rounded on the next refresh: a configuration
+writing the stored number plans nothing, and one writing the original digits as a quoted string
+replaces it with that string in place (`TestScheduleUpgradeThenRefreshReadsStoredNumber`; end to end,
+`TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber` and the rounded case of
+`TestAccStackweaverAnsibleVariables_upgrade`). Apart from those empty forms, text that is not JSON, a
 JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
 is not a string fails the upgrade with an error naming the schedule, rather than dropping a value. A schedule of another type than `job_template` whose stored config holds launch values (an older API stored them without checking the type) upgrades with them in state; a configuration without launch values then updates it in place with `config: {}`, keeping its id, which Stackweaver needs before it runs the schedule (`scheduleLaunchOverrides`, `core/services/ansible/schedule_config.go` at `70610744d`). A schedule of another type whose stored config is empty upgrades to unset launch values and needs no update: the planned and stored launch values match, so no `config` is sent (R-20 F-05).
 
@@ -142,6 +149,7 @@ is not a string fails the upgrade with an error naming the schedule, rather than
 9. A replacement to a known target that does not exist, a type change included, or to a target of another
    organization fails at plan and keeps the schedule; replacements to targets of the provider's organization apply
    (`TestSchedulePlanRefusesReplacementTargetGaps`, `TestAccStackweaverAnsibleSchedule_replacementTargetChecks`, #73).
+10. `extra_vars` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, and a value another client stored reads with its type; on a `job_template` schedule `extra_vars = { big = 9007199254740993 }` fails at plan, after the type and shape refusals; state at schema version 1 (a string map) and version 0 (a `config` string) upgrades to version 2 (`TestAnsibleVariablesUpgrade`, `TestScheduleExtraVarsMustBeObject`, `TestScheduleLateTypeLaunchChecks`, `TestAccStackweaverAnsibleVariables_types`, `_upgrade`, #55).
 
 ## Runtime criterion
 
