@@ -458,6 +458,7 @@ None.
 | 2026-12-14 | R-10 | spec | `1cfe9d0` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
 | 2026-12-14 | R-11 | spec | `231bce5` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix (criterion wording and proof points, applied in place under the orchestrator's standing instruction); all applied in the next commit |
 | 2026-12-14 | R-12 | spec | `ff7041d` | gpt-6.2-sol | procedural | 1 blocking, 2 should-fix, all test fixtures or wording; applied in place in the next commit; review capped here by the orchestrator, acceptance requested as an owner exception (G1 option B) |
+| 2026-12-14 | R-12 | spec | `3830f22` | n/a | n/a | accepted by owner |
 
 ### R-12
 
