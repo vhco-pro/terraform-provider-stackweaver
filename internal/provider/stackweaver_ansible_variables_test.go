@@ -10,7 +10,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -415,4 +423,542 @@ func TestAnsibleVariablesLateNumberSendsNothing(t *testing.T) {
 func testDyn(t *testing.T, vals map[string]attr.Value) types.Dynamic {
 	t.Helper()
 	return types.DynamicValue(testObject(t, vals))
+}
+
+// testAccVarsTarget is one of the five objects in testAccVarsConfig, with where Stackweaver keeps its
+// variables.
+type testAccVarsTarget struct {
+	key, addr, argument string // key in testAccVarsConfig's map, resource address, Terraform argument
+	path, jsonType      string // API path prefix and JSON:API type
+}
+
+var testAccVarsTargets = []testAccVarsTarget{
+	{"inventory", "stackweaver_ansible_inventory.inv", "variables", "/ansible/inventories/", "ansible-inventories"},
+	{"host", "stackweaver_ansible_host.h", "variables", "/ansible/hosts/", "ansible-hosts"},
+	{"group", "stackweaver_ansible_group.g", "variables", "/ansible/groups/", "ansible-groups"},
+	{"job_template", "stackweaver_ansible_job_template.jt", "extra_vars", "/ansible/job-templates/", "ansible-job-templates"},
+	{"schedule", "stackweaver_ansible_schedule.s", "extra_vars", "/ansible/schedules/", "schedules"},
+}
+
+// testAccVarsConfig is an inventory with a host and a group, a job template on it and a job_template
+// schedule, each with the argument line vars holds under its key ("" leaves it out), the given
+// description ("" leaves it out), and extra appended. vars["schedule_config"] gives the schedule a
+// version 0 config argument instead, for provider 0.6.x and earlier. name is computed once per test.
+func testAccVarsConfig(org, name, connection, repository, description string, vars map[string]string, extra string) string {
+	line := func(key, argument string) string {
+		if v := vars[key]; v != "" {
+			return "  " + argument + " = " + v + "\n"
+		}
+		return ""
+	}
+	desc := ""
+	if description != "" {
+		desc = fmt.Sprintf("  description  = %q\n", description)
+	}
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[2]q
+  vcs_connection_id = %[3]q
+  vcs_repository    = %[4]q
+  playbook_path     = "ping.yml"
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[2]q
+%[5]s%[6]s}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "web1"
+%[5]s%[7]s}
+
+resource "stackweaver_ansible_group" "g" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "web"
+%[5]s%[8]s}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  playbook_id  = stackweaver_ansible_playbook.pb.id
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+%[9]s}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %[2]q
+  type            = "job_template"
+  job_template_id = stackweaver_ansible_job_template.jt.id
+  cron_expression = "0 3 * * *"
+%[5]s%[10]s}
+%[11]s`, org, name, connection, repository, desc,
+		line("inventory", "variables"), line("host", "variables"), line("group", "variables"),
+		line("job_template", "extra_vars"), line("schedule", "extra_vars")+line("schedule_config", "config"), extra)
+}
+
+// testAccVarsAll gives every one of the five objects the same argument value.
+func testAccVarsAll(v string) map[string]string {
+	m := map[string]string{}
+	for _, tg := range testAccVarsTargets {
+		m[tg.key] = v
+	}
+	return m
+}
+
+// testAccVarsStored reads the variables Stackweaver holds for tg's object, decoded with plain
+// encoding/json, so a number reads as float64 and a string as string.
+func testAccVarsStored(s *terraform.State, tg testAccVarsTarget) (map[string]any, map[string]any, error) {
+	rs, ok := s.RootModule().Resources[tg.addr]
+	if !ok {
+		return nil, nil, fmt.Errorf("%s not in state", tg.addr)
+	}
+	out, status, err := testAccAPIRaw(http.MethodGet, tg.path+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+	if err != nil || status != http.StatusOK {
+		return nil, nil, fmt.Errorf("reading %s: status %d, %v", tg.addr, status, err)
+	}
+	var vars any
+	switch tg.key {
+	case "job_template":
+		vars = testAccAttribute(out, "extra-vars")
+	case "schedule":
+		cfg, _ := testAccAttribute(out, "config").(map[string]any)
+		vars = cfg["extra_vars"]
+	default:
+		vars = testAccAttribute(out, "variables")
+	}
+	m, _ := vars.(map[string]any)
+	return m, out, nil
+}
+
+// testAccVarsPatch replaces tg's stored variables through the API, as another client would.
+func testAccVarsPatch(id string, tg testAccVarsTarget, vars map[string]any) error {
+	attrs := map[string]any{"variables": vars}
+	switch tg.key {
+	case "job_template":
+		attrs = map[string]any{"extra-vars": vars}
+	case "schedule":
+		attrs = map[string]any{"config": map[string]any{"extra_vars": vars}}
+	}
+	_, status, err := testAccAPIRaw(http.MethodPatch, tg.path+id, map[string]any{
+		"data": map[string]any{"type": tg.jsonType, "attributes": attrs},
+	}, os.Getenv("TFE_TOKEN"))
+	if err != nil || status != http.StatusOK {
+		return fmt.Errorf("changing %s's variables: status %d, %v", tg.addr, status, err)
+	}
+	return nil
+}
+
+// testAccVarsCheckStored asserts that every object's stored variables equal want.
+func testAccVarsCheckStored(want map[string]any) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		for _, tg := range testAccVarsTargets {
+			got, _, err := testAccVarsStored(s, tg)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, want) {
+				return fmt.Errorf("%s stores %#v, want %#v", tg.addr, got, want)
+			}
+		}
+		return nil
+	}
+}
+
+// testAccVarsStateChecks asserts the typed state value of each member in want on every object.
+func testAccVarsStateChecks(want map[string]knownvalue.Check) []statecheck.StateCheck {
+	var checks []statecheck.StateCheck
+	for _, tg := range testAccVarsTargets {
+		for k, v := range want {
+			checks = append(checks, statecheck.ExpectKnownValue(tg.addr, tfjsonpath.New(tg.argument).AtMapKey(k), v))
+		}
+	}
+	return checks
+}
+
+// TestAccStackweaverAnsibleVariables_types proves AC-01: typed values reach Stackweaver with their JSON
+// types on all five objects, settle with an empty plan, and a left-out argument settles as before.
+func TestAccStackweaverAnsibleVariables_types(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org, name := testAccOrganization(), testAccName("vars-types")
+	typed := `{ retries = 3, ratio = 0.1, delta = -2.5e-3, enabled = true, nothing = null, list = ["a", 1], obj = { a = { b = 1.5 } } }`
+	cfg := testAccVarsConfig(org, name, vcs[0], vcs[1], "d", testAccVarsAll(typed), "")
+	omitted := testAccVarsConfig(org, name+"-o", vcs[0], vcs[1], "d", nil, "")
+	var omittedChecks []statecheck.StateCheck
+	for _, tg := range testAccVarsTargets {
+		want := knownvalue.Check(knownvalue.MapExact(map[string]knownvalue.Check{}))
+		if tg.key == "schedule" {
+			want = knownvalue.Null()
+		}
+		omittedChecks = append(omittedChecks, statecheck.ExpectKnownValue(tg.addr, tfjsonpath.New(tg.argument), want))
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: testAccVarsCheckStored(map[string]any{
+					"retries": float64(3), "ratio": 0.1, "delta": -0.0025, "enabled": true, "nothing": nil,
+					"list": []any{"a", float64(1)}, "obj": map[string]any{"a": map[string]any{"b": 1.5}},
+				}),
+				ConfigStateChecks: testAccVarsStateChecks(map[string]knownvalue.Check{
+					"retries": knownvalue.Int64Exact(3), "ratio": knownvalue.Float64Exact(0.1), "delta": knownvalue.Float64Exact(-0.0025),
+					"enabled": knownvalue.Bool(true), "nothing": knownvalue.Null(),
+					"list": knownvalue.ListExact([]knownvalue.Check{knownvalue.StringExact("a"), knownvalue.Int64Exact(1)}),
+					"obj":  knownvalue.MapExact(map[string]knownvalue.Check{"a": knownvalue.MapExact(map[string]knownvalue.Check{"b": knownvalue.Float64Exact(1.5)})}),
+				}),
+			},
+			{Config: cfg, PlanOnly: true},
+			{Config: omitted, ConfigStateChecks: omittedChecks},
+			{Config: omitted, PlanOnly: true},
+		},
+	})
+}
+
+// testAccVarsOther is what another client writes in TestAccStackweaverAnsibleVariables_otherWriter, and
+// testAccVarsOtherHCL is the same value in a configuration.
+var testAccVarsOther = map[string]any{"s": "3", "n": float64(3), "b": true, "z": nil, "obj": map[string]any{"k": []any{float64(1), "x"}}}
+
+const testAccVarsOtherHCL = `{ s = "3", n = 3, b = true, z = null, obj = { k = [1, "x"] } }`
+
+// TestAccStackweaverAnsibleVariables_otherWriter proves AC-02: values of any JSON type another client
+// stored read into state with their type after a refresh and after an import, and a configuration
+// stating them plans nothing.
+func TestAccStackweaverAnsibleVariables_otherWriter(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org, name := testAccOrganization(), testAccName("vars-other")
+	first := testAccVarsConfig(org, name, vcs[0], vcs[1], "d", testAccVarsAll(`{ s = "a" }`), "")
+	stated := testAccVarsConfig(org, name, vcs[0], vcs[1], "d", testAccVarsAll(testAccVarsOtherHCL), "")
+	ids := map[string]string{}
+	steps := []resource.TestStep{
+		{
+			Config: first,
+			Check: func(s *terraform.State) error {
+				for _, tg := range testAccVarsTargets {
+					ids[tg.key] = s.RootModule().Resources[tg.addr].Primary.ID
+				}
+				return nil
+			},
+		},
+		{
+			// The other writer acts after step 1's final plan, before this step's refresh.
+			PreConfig: func() {
+				for _, tg := range testAccVarsTargets {
+					if err := testAccVarsPatch(ids[tg.key], tg, testAccVarsOther); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			Config:           stated,
+			ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			ConfigStateChecks: testAccVarsStateChecks(map[string]knownvalue.Check{
+				"s": knownvalue.StringExact("3"), "n": knownvalue.Int64Exact(3), "b": knownvalue.Bool(true), "z": knownvalue.Null(),
+				"obj": knownvalue.MapExact(map[string]knownvalue.Check{"k": knownvalue.ListExact([]knownvalue.Check{knownvalue.Int64Exact(1), knownvalue.StringExact("x")})}),
+			}),
+		},
+	}
+	for _, tg := range testAccVarsTargets {
+		steps = append(steps, resource.TestStep{
+			Config:          stated,
+			ResourceName:    tg.addr,
+			ImportState:     true,
+			ImportStateKind: resource.ImportBlockWithID,
+			ImportPlanChecks: resource.ImportPlanChecks{
+				PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(tg.addr, plancheck.ResourceActionNoop)},
+			},
+		})
+	}
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccStackweaverProviders(), Steps: steps})
+}
+
+// testAccWS turns a phrase into a pattern that matches it however Terraform wraps its lines.
+func testAccWS(phrase string) string {
+	return strings.Join(strings.Fields(regexp.QuoteMeta(phrase)), `\s+`)
+}
+
+// testAccVarsSecretVariables declares the sensitive key and number the redaction steps use.
+const testAccVarsSecretVariables = `
+variable "secret_key" {
+  type      = string
+  sensitive = true
+  default   = "k7Qsecret"
+}
+
+variable "secret_number" {
+  type      = number
+  sensitive = true
+  default   = 9007199254740993
+}
+`
+
+// testAccVarsLateInput is a terraform_data whose output is unknown at plan whenever its input changes.
+func testAccVarsLateInput(input string) string {
+	return fmt.Sprintf("\nresource \"terraform_data\" \"late\" {\n  input = %s\n}\n", input)
+}
+
+// TestAccStackweaverAnsibleVariables_inexactNumber proves AC-03: a known number Stackweaver cannot store
+// exactly is refused at plan on each of the five objects, including beside a member unknown until apply,
+// and a key and number from sensitive input variables never appear in the refusal, at plan or during
+// apply.
+func TestAccStackweaverAnsibleVariables_inexactNumber(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Run("known at plan", testAccVarsInexactKnown)
+	t.Run("from sensitive input variables", testAccVarsInexactSecret)
+}
+
+func testAccVarsInexactKnown(t *testing.T) {
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org, name := testAccOrganization(), testAccName("vars-inexact")
+	var steps []resource.TestStep
+	for _, tg := range testAccVarsTargets {
+		steps = append(steps, resource.TestStep{
+			Config:      testAccVarsConfig(org, name, vcs[0], vcs[1], "d", map[string]string{tg.key: `{ big = 9007199254740993 }`}, ""),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(testAccWS(tg.argument + " holds a number Stackweaver cannot store exactly")),
+		})
+	}
+	steps = append(steps, resource.TestStep{
+		Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "d",
+			map[string]string{"host": `{ big = 9007199254740993, ip = terraform_data.late.output }`}, testAccVarsLateInput(`"10.0.0.1"`)),
+		PlanOnly:    true,
+		ExpectError: regexp.MustCompile(testAccWS("variables holds a number Stackweaver cannot store exactly")),
+	})
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccStackweaverProviders(), Steps: steps})
+}
+
+// testAccPlanFlag is a plan check that runs check and records that it passed.
+type testAccPlanFlag struct {
+	check plancheck.PlanCheck
+	ok    *bool
+}
+
+func (c testAccPlanFlag) CheckPlan(ctx context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	c.check.CheckPlan(ctx, req, resp)
+	*c.ok = resp.Error == nil
+}
+
+// testAccVarsInexactSecret proves AC-03's redaction: a key and a number that reach variables through
+// sensitive input variables never appear in the refusal, at plan or during apply, and the late refusal
+// leaves the stored host unchanged.
+func testAccVarsInexactSecret(t *testing.T) {
+	org, name := testAccOrganization(), testAccName("vars-secret")
+	config := func(vars, late string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "web1"
+  variables    = %[3]s
+}
+`, org, name, vars) + testAccVarsSecretVariables + testAccVarsLateInput(late)
+	}
+	const addr = "stackweaver_ansible_host.h"
+	var hostID, updatedAt, stage string
+	var unknownAtPlan, planRefused, applyRefused bool
+	refusal := regexp.MustCompile(testAccWS("variables holds a number Stackweaver cannot store exactly"))
+	remedy := regexp.MustCompile(testAccWS(`Write such a value as a quoted string, for example "3" instead of 3.`))
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		ErrorCheck: func(err error) error {
+			msg := err.Error()
+			if !refusal.MatchString(msg) || !remedy.MatchString(msg) || strings.Contains(msg, "9007199254740993") || strings.Contains(msg, "k7Qsecret") {
+				return err
+			}
+			switch stage {
+			case "plan":
+				planRefused = true
+				return nil
+			case "apply":
+				if strings.Contains(msg, "Error running apply") && unknownAtPlan {
+					applyRefused = true
+					return nil
+				}
+			}
+			return err
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config(`{ s = "a" }`, `"one"`),
+				Check: func(s *terraform.State) error {
+					hostID = s.RootModule().Resources[addr].Primary.ID
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+hostID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						return fmt.Errorf("reading the host: status %d, %v", status, err)
+					}
+					updatedAt, _ = testAccAttribute(out, "updated-at").(string)
+					return nil
+				},
+			},
+			{
+				PreConfig: func() { stage = "plan" },
+				Config:    config(`{ (var.secret_key) = var.secret_number }`, `"one"`),
+				PlanOnly:  true,
+			},
+			{
+				PreConfig: func() { stage = "apply" },
+				Config:    config(`{ (var.secret_key) = terraform_data.late.output }`, `var.secret_number`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{testAccPlanFlag{
+					check: plancheck.ExpectUnknownValue(addr, tfjsonpath.New("variables").AtMapKey("k7Qsecret")), ok: &unknownAtPlan,
+				}}},
+			},
+			{
+				PreConfig: func() {
+					stage = ""
+					if !planRefused || !applyRefused {
+						t.Fatalf("refusals seen: at plan %v, during apply %v; want both", planRefused, applyRefused)
+					}
+				},
+				Config: config(`{ s = "a" }`, `"one"`),
+				Check: func(s *terraform.State) error {
+					out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+hostID, nil, os.Getenv("TFE_TOKEN"))
+					if err != nil || status != http.StatusOK {
+						return fmt.Errorf("reading the host: status %d, %v", status, err)
+					}
+					if vars := testAccAttribute(out, "variables"); !reflect.DeepEqual(vars, map[string]any{"s": "a"}) {
+						return fmt.Errorf("host variables = %#v after the refused apply, want the stored {s = a}", vars)
+					}
+					if got, _ := testAccAttribute(out, "updated-at").(string); got != updatedAt {
+						return fmt.Errorf("host updated-at = %q, was %q: a write reached Stackweaver", got, updatedAt)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// testAccVarsAddMember is a PreApply plan check that adds "n": 7 to the stored variables of each listed
+// object through the API after the plan is saved, as another writer would.
+type testAccVarsAddMember struct{ targets []testAccVarsTarget }
+
+func (c testAccVarsAddMember) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, tg := range c.targets {
+		for _, rc := range req.Plan.ResourceChanges {
+			if rc.Address != tg.addr {
+				continue
+			}
+			before, _ := rc.Change.Before.(map[string]any)
+			id, _ := before["id"].(string)
+			if err := testAccVarsPatch(id, tg, map[string]any{"retries": 3, "n": 7}); err != nil {
+				resp.Error = err
+				return
+			}
+		}
+	}
+}
+
+// testAccVarsDrift is a plan check that finds, for each listed object, a refreshed value holding the
+// other writer's number n = 7 and a planned value of the configured {retries = 3} alone.
+type testAccVarsDrift struct{ targets []testAccVarsTarget }
+
+func (c testAccVarsDrift) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, tg := range c.targets {
+		found := false
+		for _, rc := range req.Plan.ResourceChanges {
+			if rc.Address != tg.addr {
+				continue
+			}
+			found = true
+			before, _ := rc.Change.Before.(map[string]any)
+			after, _ := rc.Change.After.(map[string]any)
+			b, _ := before[tg.argument].(map[string]any)
+			a, _ := after[tg.argument].(map[string]any)
+			if n, ok := b["n"].(json.Number); !ok || n.String() != "7" {
+				if f, ok := b["n"].(float64); !ok || f != 7 {
+					resp.Error = fmt.Errorf("%s: refreshed %s = %#v, want the other writer's number n = 7", tg.addr, tg.argument, b)
+					return
+				}
+			}
+			if len(a) != 1 || a["retries"] == nil {
+				resp.Error = fmt.Errorf("%s: planned %s = %#v, want the configured {retries = 3}", tg.addr, tg.argument, a)
+				return
+			}
+		}
+		if !found {
+			resp.Error = fmt.Errorf("%s not in the plan", tg.addr)
+			return
+		}
+	}
+}
+
+// TestAccStackweaverAnsibleVariables_concurrentEdit proves AC-05: another writer's typed edit to a host's
+// or group's variables or a schedule's extra_vars between plan and a description-only apply leaves the
+// apply successful, is kept in Stackweaver, and shows on the next refresh.
+func TestAccStackweaverAnsibleVariables_concurrentEdit(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org, name := testAccOrganization(), testAccName("vars-concurrent")
+	var targets []testAccVarsTarget
+	vars := map[string]string{}
+	for _, tg := range testAccVarsTargets {
+		if tg.key == "host" || tg.key == "group" || tg.key == "schedule" {
+			targets = append(targets, tg)
+			vars[tg.key] = `{ retries = 3 }`
+		}
+	}
+	var post []plancheck.PlanCheck
+	for _, tg := range targets {
+		post = append(post, plancheck.ExpectResourceAction(tg.addr, plancheck.ResourceActionUpdate))
+	}
+	post = append(post, testAccVarsDrift{targets})
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "first", vars, "")},
+			{
+				Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "second", vars, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{testAccVarsAddMember{targets}},
+					PostApplyPostRefresh: post,
+				},
+				ExpectNonEmptyPlan: true,
+				Check: func(s *terraform.State) error {
+					for _, tg := range targets {
+						got, _, err := testAccVarsStored(s, tg)
+						if err != nil {
+							return err
+						}
+						if got["n"] != float64(7) {
+							return fmt.Errorf("%s stores %#v, want the other writer's n = 7 kept", tg.addr, got)
+						}
+					}
+					return nil
+				},
+			},
+		},
+	})
 }
