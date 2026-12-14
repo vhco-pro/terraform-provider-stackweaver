@@ -555,10 +555,10 @@ func TestGroupApplyRefusalsR24(t *testing.T) {
 func TestGroupInventorySpelling(t *testing.T) {
 	lower, upper := types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000001"), types.StringValue("5C1E0A3E-7D42-4B8F-9A10-000000000001")
 	other := types.StringValue("5c1e0a3e-7d42-4b8f-9a10-000000000002")
-	if groupReplaced(lower, upper) {
+	if inventoryChangeReplaces(lower, upper) {
 		t.Error("a case-only inventory_id edit counts as a move")
 	}
-	if !groupReplaced(lower, other) || !groupReplaced(lower, types.StringUnknown()) {
+	if !inventoryChangeReplaces(lower, other) || !inventoryChangeReplaces(lower, types.StringUnknown()) {
 		t.Error("another or an unknown inventory does not count as a move")
 	}
 	plan := modelStackweaverAnsibleGroup{ID: types.StringValue("g1"), InventoryID: upper, Name: types.StringValue("web"),

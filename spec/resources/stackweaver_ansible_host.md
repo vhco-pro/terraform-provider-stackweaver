@@ -35,7 +35,7 @@ Wire contract lists the exact keys.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
-| `inventory_id` | string (uuid) | Required | **yes** | - | no | owning inventory; URL path segment on create; `(inventory_id,name)` unique |
+| `inventory_id` | string (uuid) | Required | **yes** (another inventory) | - | no | owning inventory; URL path segment on create; `(inventory_id,name)` unique; compared by UUID value as for groups (`inventoryChangeReplaces` with `keepIDSpelling`): another spelling of the same UUID known at plan is not a replacement, and Create, Read and Update keep the configured spelling when the API answers the same UUID; for an existing host a value unknown at plan fails at plan (`hostUnknownInventoryError` in `ModifyPlan`), because it would replace the host and drop its group memberships even when it resolves to the same inventory; a first create may use one (#69) |
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `hostname` | string | Optional | no | `""` | no | actual hostname/IP if different from `name` |
@@ -86,7 +86,9 @@ Wire contract lists the exact keys.
 2. Re-`plan` after apply shows **no drift** - `port`/`variables`/`enabled` settle to defaults
    (`22`/`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
 3. Updating `name`/`description`/`hostname`/`port`/`variables`/`enabled` applies **in place**.
-4. Changing `inventory_id` forces **recreate** (ForceNew).
+4. Changing `inventory_id` to another inventory forces **recreate** (ForceNew); another spelling of the same
+   inventory UUID keeps the host, its id and its group memberships, and an existing host's `inventory_id`
+   unknown at plan fails at plan (`TestAccStackweaverAnsibleHost_inventoryIDKept`, #69).
 5. `source_id` always reads back null, since the API returns no source ownership, and it never appears in
    the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.

@@ -28,6 +28,7 @@ var (
 	_ resource.Resource                = &resourceStackweaverAnsibleHost{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleHost{}
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleHost{}
+	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleHost{}
 )
 
 // NewAnsibleHostResource is the factory registered in frameworkResources.
@@ -108,10 +109,18 @@ func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"inventory_id": schema.StringAttribute{
-				Description: "ID of the owning inventory. Changing this forces a new host.",
+				Description: "ID of the owning inventory. Changing it to another inventory forces a new host, which removes the host's group memberships; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing host, a value unknown at plan fails at plan, because it would replace the host and drop its group memberships even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
 				Required:    true,
+				// Two spellings of one inventory UUID are the same inventory: only another inventory
+				// replaces the host, as for groups (#69).
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							resp.RequiresReplace = inventoryChangeReplaces(req.StateValue, req.PlanValue)
+						},
+						"Moving the host to another inventory replaces it; another spelling of the same inventory UUID does not.",
+						"Moving the host to another inventory replaces it; another spelling of the same inventory UUID does not.",
+					),
 				},
 			},
 			"name": schema.StringAttribute{
@@ -223,6 +232,8 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The API answers canonical ids; a configured spelling of the same UUID stays (#69).
+	model.InventoryID = keepIDSpelling(plan.InventoryID, model.InventoryID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -258,6 +269,7 @@ func (r *resourceStackweaverAnsibleHost) Read(ctx context.Context, req resource.
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	model.InventoryID = keepIDSpelling(state.InventoryID, model.InventoryID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
@@ -336,7 +348,8 @@ func hostUpdateOptions(ctx context.Context, plan, state modelStackweaverAnsibleH
 // shows that writer's value instead.
 func hostStateAfterUpdate(plan, response modelStackweaverAnsibleHost) modelStackweaverAnsibleHost {
 	m := plan
-	m.ID, m.InventoryID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.InventoryID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	m.ID, m.CreatedAt, m.UpdatedAt, m.SourceID = response.ID, response.CreatedAt, response.UpdatedAt, response.SourceID
+	m.InventoryID = keepIDSpelling(plan.InventoryID, response.InventoryID)
 	if plan.Name.IsUnknown() {
 		m.Name = response.Name
 	}
@@ -388,6 +401,36 @@ func (r *resourceStackweaverAnsibleHost) Delete(ctx context.Context, req resourc
 	if err != nil && !errors.Is(err, stackweaver.ErrNotFound) {
 		resp.Diagnostics.AddError("Error deleting ansible host", err.Error())
 		return
+	}
+}
+
+// hostUnknownInventoryError refuses an existing host's inventory_id that is unknown at plan. Terraform
+// cannot compare it with state, so it would replace the host, and the replacement drops the host's
+// group memberships even when the value resolves to the same inventory; a first create, which has no
+// state, may use an unknown id (#69, the group rule of groupUnknownInventoryError).
+func hostUnknownInventoryError(state, plan types.String) string {
+	if state.IsNull() || !plan.IsUnknown() {
+		return ""
+	}
+	return "inventory_id must be known at plan for an existing host: an unknown value would replace the host, " +
+		"removing its group memberships, even if it resolves to the same inventory. " +
+		"Take the inventory id from a value known at plan (apply its source first, for example with -target); " +
+		"to move the host, give the destination's id as a known value."
+}
+
+// ModifyPlan refuses an existing host's inventory_id that is unknown at plan (hostUnknownInventoryError).
+func (r *resourceStackweaverAnsibleHost) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var state, plan types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("inventory_id"), &state)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("inventory_id"), &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if msg := hostUnknownInventoryError(state, plan); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
 	}
 }
 

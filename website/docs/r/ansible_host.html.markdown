@@ -51,8 +51,17 @@ with this resource in static or dynamic inventories.
 
 The following arguments are supported:
 
-* `inventory_id` - (Required) ID of the owning inventory. Changing this forces a
-  new host to be created.
+* `inventory_id` - (Required) ID of the owning inventory. Changing it to another
+  inventory forces a new host to be created, which removes the host's group
+  memberships; another spelling of the same inventory UUID, such as uppercase,
+  does not when it is known at plan, and state keeps your spelling. For an
+  existing host, a value unknown at plan, such as one taken from a resource
+  created in the same run, fails at plan: Terraform could not compare it with
+  the current inventory and would replace the host, dropping its group
+  memberships, even when it resolves to the same inventory. Make the inventory
+  id known at plan (apply its source first, for example with `-target`); a move
+  needs the destination's id as a known value. A new host may take its
+  inventory id from a resource created in the same run.
 * `name` - (Required) Name of the host, unique within the inventory.
 * `description` - (Optional) Human-readable description of the host.
 * `hostname` - (Optional) Actual hostname or IP if different from `name`.

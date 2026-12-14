@@ -65,7 +65,8 @@ The following arguments are supported:
   name: the next apply updates it in place.
 * `type` - (Required) What the schedule triggers: `job_template`, `inventory_source`, `playbook_sync`,
   `workflow`, or `inventory_sync`. Determines which target id is required. Changing this forces a new
-  schedule.
+  schedule. For an existing schedule, a value only known during apply fails at plan; see
+  [Replacing a schedule](#replacing-a-schedule).
 * `cron_expression` - (Required) Standard 5-field cron expression (`minute hour day month weekday`).
 * `job_template_id` - (Optional) Target job template (set iff `type = job_template`). Changing this forces
   a new schedule.
@@ -115,6 +116,10 @@ configuration removes it from the schedule, so the job uses the template's value
 
 Changing `type`, or the target that `type` names, replaces the schedule; another target argument
 never does, even one whose value is only known during apply, which the provider checks once known.
+For an existing schedule, `type` must be known at plan: a value only known during apply fails at plan,
+because Terraform could not compare it and would replace the schedule, which Stackweaver creates enabled
+and without its run history, even when it resolves to the current type. A new schedule may take its
+type from a value only known during apply.
 For an existing schedule, the target that `type` names must be known at plan: a value only known
 during apply, such as one taken from a resource created in the same run, fails at plan, because
 Terraform could not compare it and would replace the schedule, losing its status (for example
@@ -125,15 +130,27 @@ replaced anyway: the plan shows that replacement from the start, for example whe
 recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
 inventory that has synced at least once, and an inventory created in the same run has not, so a plan
 that would replace the schedule onto it fails. Create the inventory first (for example
-`terraform apply -target` on it), wait for its first sync, then apply again. When the configuration
-still names a deleted target by a known id, for example from a variable, the plan reads that target and
-fails while it does not exist, so the schedule and its run record stay: set an existing target, or
-recreate the target first.
+`terraform apply -target` on it), wait for its first sync, then apply again.
+
+Terraform's default order deletes the schedule before it creates the replacement, so a replacement
+Stackweaver refuses loses the schedule and its run record. Before any replacement whose new target is
+known at plan, a type change included, the plan reads that target and fails while it does not exist or
+belongs to another organization than the provider's, so the schedule stays: set an existing target of
+the organization, or create the target first. For an `inventory_sync` target the plan also checks that
+the inventory is a VCS inventory with a connection, a repository and a path, and that it has synced.
+Stackweaver's own check uses a sync record the API does not return, so the plan uses the inventory's
+last sync time instead; an inventory synced only before Stackweaver kept that record can pass the plan
+and still be refused at apply
+([michielvha/stackweaver#1333](https://github.com/michielvha/stackweaver/issues/1333)).
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
-the original, so the plan fails with the same guidance. A replacement you force with `terraform apply -replace`, and a
-destroy, are not checked: save the stored config first (see Import).
+the original, so the plan fails with the same guidance. This also holds for a replacement Terraform
+selects outside the schedule's own arguments, through `lifecycle.replace_triggered_by`,
+`terraform apply -replace` or a tainted schedule. That check needs the schedule id the provider records
+in Terraform state when it creates, updates or refreshes the schedule, so a plan run with
+`-refresh=false` on state last written by provider 0.7.x and earlier does not make it. A destroy is not
+checked: save the stored config first (see Import).
 
 The plan checks what the configuration says: that a known `name` is 1 to 255 characters, that a set
 `timezone` is not empty, that `type` is one of the five types, that exactly one target is set, that it
@@ -142,20 +159,13 @@ matches `type`, that it is a UUID (a mistyped id fails with Stackweaver's senten
 configuration breaks one of these rules and its values are known at plan, the plan fails and the
 schedule stays.
 
-The plan checks a target's syntax only. Four cases pass the plan and are refused only when the
-provider creates the new schedule:
+Three cases pass the plan and are refused only when the provider creates the new schedule:
 
-* A value that resolves during apply, such as a `type` or a `name` taken from a resource created in
-  the same run: the provider refuses an invalid one before it creates the new schedule, but by then
-  Terraform's default order has removed the old one.
-* A target that does not exist or belongs to another organization, for every target type: Stackweaver
-  checks this only on create, for example with `job template not found` for a well-formed id that
-  names no job template. The exception is a schedule whose own target was
-  deleted, which Stackweaver cleared: then the plan reads the configured target and fails while it
-  does not exist, or, for `inventory_sync`, until it has completed its first sync.
-* An `inventory_sync` target Stackweaver cannot sync: it checks only on create that the inventory is a
-  VCS inventory with a connection, a repository and a path that has synced once, with the same
-  exception for a schedule whose inventory was deleted.
+* A value other than `type` and the target that resolves during apply, such as a `name` taken from a
+  resource created in the same run: the provider refuses an invalid one before it creates the new
+  schedule, but by then Terraform's default order has removed the old one.
+* An `inventory_sync` inventory synced only before Stackweaver kept its sync record, which the plan
+  cannot tell apart (see above).
 * An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
@@ -247,8 +257,7 @@ apply. Remove or
 correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
 again.
 
-Terraform cannot keep a value it cannot represent. Before you force a replacement with
-`terraform apply -replace` or destroy a schedule whose stored config may hold such values, save that
-config first (read the schedule through the API, `GET /api/v2/ansible/schedules/<id>`): the provider
-refuses replacements your configuration causes, but it cannot tell a forced replacement or a destroy
+Terraform cannot keep a value it cannot represent. Before you destroy a schedule whose stored config
+may hold such values, save that config first (read the schedule through the API,
+`GET /api/v2/ansible/schedules/<id>`): the provider refuses replacements, but it cannot tell a destroy
 from an intended one.
