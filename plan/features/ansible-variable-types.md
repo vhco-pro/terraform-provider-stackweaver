@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Owner answered Q1 (dynamic value) and Q2 (all five resources) on 2026-12-14; revised for spec reviews R-1 to R-12, capped at R-12 by the orchestrator; waits for the owner's acceptance as an exception (G1 option B), since R-12 left one blocking test-fixture finding, applied in place."
+status: planned
+status_description: "Accepted by the owner at 3830f22 on 2026-12-14 under the option B exception after spec review R-12; ready for tasks and implementation."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/55
 goal: "An Ansible variable set through the provider on an inventory, host or group (`variables`), or on a job template or schedule (`extra_vars`), reaches Stackweaver and comes back into state with its JSON type: a number stays a number, a boolean a boolean, a list a list and an object an object."
 covers:
@@ -441,6 +441,14 @@ None yet; written once the document is planned.
 ## Open Questions
 
 None.
+
+The owner capped this feature's spec reviews after R-12 on 2026-12-14 (relayed by the orchestrating
+session): a pass whose only blocking findings are proof or wording points is applied in place and
+accepted as an owner exception, as G1's option B was. The owner accepted this feature at `3830f22` on
+2026-12-14 under option B, in their words: "accept #55 at 3830f22 under option B" (relayed by the
+orchestrating session). Option B is an owner exception to the rule that only a spec review with no
+blocking finding is accepted: R-12's one blocking finding, a test fixture the API refuses to create, and
+its two should-fix findings were applied in `3830f22` without a further review.
 
 ## Review Log
 
