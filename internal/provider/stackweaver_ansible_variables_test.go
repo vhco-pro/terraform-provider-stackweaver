@@ -1069,9 +1069,11 @@ func testAccVarsUpgradeMatching(t *testing.T, org string, vcs []string, version 
 			Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", testAccVarsOld(version, before), ""),
 		},
 		{
+			// An apply that plans nothing, so the upgraded state is stored: Terraform's state JSON refuses
+			// state at an older schema version than the provider's.
 			ProtoV6ProviderFactories: testAccStackweaverProviders(),
 			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", after, ""),
-			PlanOnly:                 true,
+			ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 		},
 	}})
 }

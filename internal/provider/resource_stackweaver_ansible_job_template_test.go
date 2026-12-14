@@ -267,7 +267,13 @@ func TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention(t *testing.T)
 		resource.Test(t, resource.TestCase{
 			Steps: []resource.TestStep{
 				{ExternalProviders: old, Config: with(-1), Check: testAccCheckJobTemplateRetention(addr, float64(-1))},
-				{ProtoV6ProviderFactories: testAccStackweaverProviders(), Config: with(-1), PlanOnly: true},
+				// An apply that plans nothing, not a plan-only step: it stores the state the new provider
+				// upgraded, which Terraform's state JSON needs once a resource's schema version has moved (#55).
+				{
+					ProtoV6ProviderFactories: testAccStackweaverProviders(),
+					Config:                   with(-1),
+					ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				},
 				{
 					ProtoV6ProviderFactories: testAccStackweaverProviders(),
 					Config:                   with(-1),
