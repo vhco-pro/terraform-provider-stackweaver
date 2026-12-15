@@ -1556,9 +1556,9 @@ func changedStringPtr(plan, state types.String) *string {
 	return &s
 }
 
-// scheduleCreateStatusMinimum names the Stackweaver API that creates a schedule disabled. Its release
-// number is written here once it publishes (#60).
-const scheduleCreateStatusMinimum = "a Stackweaver API (stackweaver-api) release later than 0.17.156"
+// scheduleCreateStatusMinimum names the first Stackweaver release whose API creates a schedule
+// disabled (#60).
+const scheduleCreateStatusMinimum = "Stackweaver 5.152.0 or later (API image 0.17.159)"
 
 // stringOrNull returns a null string for "" (computed fields the server omits),
 // else the value.

@@ -88,8 +88,8 @@ The following arguments are supported:
   `UTC` when left out. An explicit `""` fails at plan, or at apply before any request when it is only
   known then: leave the argument out for UTC.
 * `enabled` - (Optional) Whether the schedule runs. Defaults to `true`. With `false`, Stackweaver stores
-  the schedule disabled in its create, so it never runs before you enable it; that needs a Stackweaver
-  version that creates a schedule disabled, and on an older one the create fails without creating
+  the schedule disabled in its create, so it never runs before you enable it; that needs Stackweaver
+  5.152.0 or later (API image 0.17.159), and on an older one the create fails without creating
   anything. Changing it enables or disables the existing schedule in place. A schedule disabled in
   Stackweaver is enabled again by the next apply unless the configuration sets `enabled = false`.
 * `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing this

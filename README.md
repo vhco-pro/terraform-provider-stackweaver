@@ -92,6 +92,14 @@ The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later,
 `stackweaver_ansible_playbook`, and `source_commit` on `stackweaver_ansible_job`. Against an older
 API they read as empty and false.
 
+The column-scoped Ansible updates work with Stackweaver 5.152.0 and later, whose API image is
+0.17.159: `enabled` on `stackweaver_ansible_schedule`, which a disabled create needs (against an
+older API the provider stops a create with `enabled = false` before anything is written), and
+`sync_schedulable` on `stackweaver_ansible_inventory` and its data source, which reads as null on an
+older API. The changed-only updates of `stackweaver_ansible_schedule`,
+`stackweaver_ansible_job_template` and `stackweaver_ansible_inventory` rely on that release writing
+only the attributes it receives.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
