@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -101,7 +102,7 @@ func scheduleStoredState(description string) modelStackweaverAnsibleSchedule {
 		WorkflowID: types.StringNull(), InventoryID: types.StringNull(),
 		CronExpression: types.StringValue("0 4 * * *"), Timezone: types.StringValue("UTC"),
 		Description: types.StringValue(description), StartDateTime: types.StringNull(), EndDateTime: types.StringNull(),
-		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
+		ExtraVars: types.DynamicNull(), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
 		Status: types.StringValue("enabled"), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
 		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
 		LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(), RunCount: types.Int64Value(0),
@@ -112,7 +113,7 @@ func scheduleStoredState(description string) modelStackweaverAnsibleSchedule {
 func scheduleUpdate(t *testing.T, r *resourceStackweaverAnsibleSchedule, state, plan modelStackweaverAnsibleSchedule) (modelStackweaverAnsibleSchedule, *resource.UpdateResponse) {
 	t.Helper()
 	ctx := context.Background()
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	p, s := tfsdk.Plan{Schema: sch}, tfsdk.State{Schema: sch}
 	if d := p.Set(ctx, plan); d.HasError() {
 		t.Fatal(d)
@@ -235,13 +236,13 @@ func TestScheduleEmptyConfigNeedsNoUpdate(t *testing.T) {
 func TestScheduleUpdateRemovesOneLaunchValue(t *testing.T) {
 	full := func() modelStackweaverAnsibleSchedule {
 		m := scheduleStoredState("")
-		m.ExtraVars = types.MapValueMust(types.StringType, map[string]attr.Value{"env": types.StringValue("staging")})
+		m.ExtraVars = types.DynamicValue(types.ObjectValueMust(map[string]attr.Type{"env": types.StringType}, map[string]attr.Value{"env": types.StringValue("staging")}))
 		m.Limit, m.Tags, m.SkipTags = types.StringValue("web"), types.StringValue("deploy"), types.StringValue("slow")
 		return m
 	}
 	all := map[string]any{"extra_vars": map[string]any{"env": "staging"}, "limit": "web", "tags": "deploy", "skip_tags": "slow"}
 	for key, remove := range map[string]func(*modelStackweaverAnsibleSchedule){
-		"extra_vars": func(m *modelStackweaverAnsibleSchedule) { m.ExtraVars = types.MapNull(types.StringType) },
+		"extra_vars": func(m *modelStackweaverAnsibleSchedule) { m.ExtraVars = types.DynamicNull() },
 		"tags":       func(m *modelStackweaverAnsibleSchedule) { m.Tags = types.StringNull() },
 		"skip_tags":  func(m *modelStackweaverAnsibleSchedule) { m.SkipTags = types.StringNull() },
 	} {
@@ -322,5 +323,31 @@ func TestScheduleUpdateRefusesMistypedConfigRewrite(t *testing.T) {
 		if strings.HasPrefix(req, "PATCH") {
 			t.Errorf("sent %s, want no write", req)
 		}
+	}
+}
+
+// TestScheduleStateAfterUpdateKeepsPlan pins D3 and AC-05 for schedules: a description-only update sends
+// no config, and the state it writes keeps the planned extra_vars even though the response carries
+// another writer's extra_vars, so Terraform accepts the apply; the next refresh shows the other value.
+func TestScheduleStateAfterUpdateKeepsPlan(t *testing.T) {
+	api := &scheduleUpdateAPI{description: "old", cron: "0 4 * * *", config: `{"extra_vars":{"retries":3,"n":7}}`}
+	r := newScheduleUpdateResource(t, api)
+	planned := types.DynamicValue(types.ObjectValueMust(map[string]attr.Type{"retries": types.NumberType},
+		map[string]attr.Value{"retries": types.NumberValue(big.NewFloat(3))}))
+	state := scheduleStoredState("old")
+	state.ExtraVars = planned
+	plan := state
+	plan.Description = types.StringValue("new")
+	got, resp := scheduleUpdate(t, r, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	for _, b := range api.bodies {
+		if _, ok := b["config"]; ok {
+			t.Errorf("a description-only update sent config: %v", b)
+		}
+	}
+	if !got.ExtraVars.Equal(planned) {
+		t.Errorf("extra_vars = %s, want the planned %s", got.ExtraVars, planned)
 	}
 }

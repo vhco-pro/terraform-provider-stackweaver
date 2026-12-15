@@ -39,39 +39,45 @@ type resourceStackweaverAnsiblePlaybook struct {
 
 // modelStackweaverAnsiblePlaybook maps the resource schema to a struct.
 type modelStackweaverAnsiblePlaybook struct {
-	ID              types.String `tfsdk:"id"`
-	ProjectID       types.String `tfsdk:"project_id"`
-	Name            types.String `tfsdk:"name"`
-	Description     types.String `tfsdk:"description"`
-	VCSConnectionID types.String `tfsdk:"vcs_connection_id"`
-	VCSRepository   types.String `tfsdk:"vcs_repository"`
-	VCSBranch       types.String `tfsdk:"vcs_branch"`
-	PlaybookPath    types.String `tfsdk:"playbook_path"`
-	SourceMode      types.String `tfsdk:"source_mode"`
-	LastSyncAt      types.String `tfsdk:"last_sync_at"`
-	LastSyncStatus  types.String `tfsdk:"last_sync_status"`
-	LastSyncCommit  types.String `tfsdk:"last_sync_commit"`
-	CachedCommit    types.String `tfsdk:"cached_commit"`
-	CachedAt        types.String `tfsdk:"cached_at"`
+	ID                  types.String `tfsdk:"id"`
+	ProjectID           types.String `tfsdk:"project_id"`
+	Name                types.String `tfsdk:"name"`
+	Description         types.String `tfsdk:"description"`
+	VCSConnectionID     types.String `tfsdk:"vcs_connection_id"`
+	VCSRepository       types.String `tfsdk:"vcs_repository"`
+	VCSBranch           types.String `tfsdk:"vcs_branch"`
+	PlaybookPath        types.String `tfsdk:"playbook_path"`
+	SourceMode          types.String `tfsdk:"source_mode"`
+	LastSyncAt          types.String `tfsdk:"last_sync_at"`
+	LastSyncStatus      types.String `tfsdk:"last_sync_status"`
+	LastSyncCommit      types.String `tfsdk:"last_sync_commit"`
+	CachedCommit        types.String `tfsdk:"cached_commit"`
+	CachedCommitSubject types.String `tfsdk:"cached_commit_subject"`
+	CachedCommitAuthor  types.String `tfsdk:"cached_commit_author"`
+	SnapshotCurrent     types.Bool   `tfsdk:"snapshot_current"`
+	CachedAt            types.String `tfsdk:"cached_at"`
 }
 
 // modelFromPlaybook maps a native playbook into the resource model.
 func modelFromPlaybook(p *stackweaver.AnsiblePlaybook) modelStackweaverAnsiblePlaybook {
 	return modelStackweaverAnsiblePlaybook{
-		ID:              types.StringValue(p.ID),
-		ProjectID:       types.StringValue(p.ProjectID),
-		Name:            types.StringValue(p.Name),
-		Description:     types.StringValue(p.Description),
-		VCSConnectionID: types.StringValue(p.VCSConnectionID),
-		VCSRepository:   types.StringValue(p.VCSRepository),
-		VCSBranch:       types.StringValue(p.VCSBranch),
-		PlaybookPath:    types.StringValue(p.PlaybookPath),
-		SourceMode:      types.StringValue(p.SourceMode),
-		LastSyncAt:      types.StringValue(p.LastSyncAt),
-		LastSyncStatus:  types.StringValue(p.LastSyncStatus),
-		LastSyncCommit:  types.StringValue(p.LastSyncCommit),
-		CachedCommit:    types.StringValue(p.CachedCommit),
-		CachedAt:        types.StringValue(p.CachedAt),
+		ID:                  types.StringValue(p.ID),
+		ProjectID:           types.StringValue(p.ProjectID),
+		Name:                types.StringValue(p.Name),
+		Description:         types.StringValue(p.Description),
+		VCSConnectionID:     types.StringValue(p.VCSConnectionID),
+		VCSRepository:       types.StringValue(p.VCSRepository),
+		VCSBranch:           types.StringValue(p.VCSBranch),
+		PlaybookPath:        types.StringValue(p.PlaybookPath),
+		SourceMode:          types.StringValue(p.SourceMode),
+		LastSyncAt:          types.StringValue(p.LastSyncAt),
+		LastSyncStatus:      types.StringValue(p.LastSyncStatus),
+		LastSyncCommit:      types.StringValue(p.LastSyncCommit),
+		CachedCommit:        types.StringValue(p.CachedCommit),
+		CachedCommitSubject: types.StringValue(p.CachedCommitSubject),
+		CachedCommitAuthor:  types.StringValue(p.CachedCommitAuthor),
+		SnapshotCurrent:     types.BoolValue(p.SnapshotCurrent),
+		CachedAt:            types.StringValue(p.CachedAt),
 	}
 }
 
@@ -164,6 +170,18 @@ func (r *resourceStackweaverAnsiblePlaybook) Schema(_ context.Context, _ resourc
 			},
 			"cached_commit": schema.StringAttribute{
 				Description: "Git commit SHA of the cached playbook snapshot.",
+				Computed:    true,
+			},
+			"cached_commit_subject": schema.StringAttribute{
+				Description: "Subject line of the cached playbook snapshot's commit. Empty when the capture recorded none.",
+				Computed:    true,
+			},
+			"cached_commit_author": schema.StringAttribute{
+				Description: "Author name of the cached playbook snapshot's commit. Empty when the capture recorded none.",
+				Computed:    true,
+			},
+			"snapshot_current": schema.BoolAttribute{
+				Description: "Whether a cached playbook snapshot exists and was captured from the playbook's current repository, branch and path, so cached-mode jobs reuse it.",
 				Computed:    true,
 			},
 			"cached_at": schema.StringAttribute{

@@ -87,6 +87,11 @@ values and tracking attributes of `stackweaver_ansible_schedule` and its `invent
 the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
 inventory sync schedules and orders host and group edits against inventory syncs.
 
+The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later, whose API image is
+0.17.157: `cached_commit_subject`, `cached_commit_author` and `snapshot_current` on
+`stackweaver_ansible_playbook`, and `source_commit` on `stackweaver_ansible_job`. Against an older
+API they read as empty and false.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
@@ -113,9 +118,14 @@ history. To inherit, apply `0` first and then `-1`.
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
 `config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
 first plan and moves the stored values into the new attributes, so the plan shows no change once your
-configuration matches, except for a rounded number described below, which plans one in-place update. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Every `extra_vars` value becomes a string: a number or boolean its text, an object or array
-its JSON text. An integer larger than 9007199254740992 that an earlier provider or Stackweaver already stored as a JSON number may have been rounded, for example 9007199254740993 stored as 9007199254740992. The upgrade keeps the text state holds, and the next refresh reads the value Stackweaver stores. When your configuration holds the original digits, the first plan shows an update to that value; the provider sends it as a string, which Stackweaver keeps exactly, so the plan after that apply is empty. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
+configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
+values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
+stored as a JSON number may have been rounded, for example 9007199254740993 stored as
+9007199254740992. The next refresh reads the number Stackweaver stores. To keep it, write it as
+Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
+digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
+string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
 object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
 `skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
@@ -131,6 +141,44 @@ overwrite them; a plan that would replace the schedule fails for the same reason
 them in Stackweaver, then apply again. The provider cannot tell `terraform apply -replace` or
 `terraform destroy` from an intended destroy, so before you force either on such a schedule, save its
 stored config (`GET /api/v2/ansible/schedules/<id>`).
+
+### Upgrading from 0.7.x and earlier: Ansible variables keep their type
+
+`variables` on `stackweaver_ansible_inventory`, `stackweaver_ansible_host` and
+`stackweaver_ansible_group`, and `extra_vars` on `stackweaver_ansible_job_template` and
+`stackweaver_ansible_schedule`, take values of any JSON type. `retries = 3` is stored as the number 3,
+`roles = ["web", "db"]` as a list and `tls = { enabled = true }` as an object. Before this release,
+`variables` and the job template's `extra_vars` sent every value as a string, so `retries = 3` became
+`"3"`, and so did the schedule's `extra_vars` from 0.7.0; a 0.6.x schedule used `config` instead, as the
+section above describes.
+
+Configurations written for 0.7.x keep their syntax. The provider upgrades existing state on the first plan, keeping each
+stored value as the string it is, and the refresh that follows reads the type Stackweaver holds. The
+first plan then shows:
+
+- An in-place update of each object whose configuration writes a value as a number, boolean, list or
+  object where Stackweaver holds a string, such as `retries = 3` where it holds `"3"`. The update sends
+  the object's whole set of variables. After that apply, playbooks see the number. A playbook that
+  compared such a value with a string needs updating.
+- An in-place update of each object whose configuration writes a value as a string where Stackweaver
+  holds a number another client stored, such as `retries = "3"` where it holds `3`. Write the number to
+  keep it.
+- An in-place update that resends the same values of each object whose configuration builds them as a
+  typed map, such as a variable or module input of type `map(string)` or `tomap(...)`. The plan after
+  that apply is empty.
+
+Stackweaver stores numbers as 64-bit floating point, so it cannot hold every integer above
+9007199254740992 or every long decimal exactly. A configuration that writes such a number fails at
+plan or, when the number is only known during apply, at apply before the request that would send it; in a
+destroy-first replacement Terraform may already have deleted the old object by then. The old string map stored it as a string, so keep that string by quoting a literal
+(`big = "9007199254740993"`) or wrapping an expression in `tostring(...)` (`big = tostring(var.big)`).
+
+On a host of a VCS inventory, Stackweaver refuses a change of a variable's type, because the
+repository file owns the value. Write each variable with the file's type: `retries = 3` when the file
+holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
+
+A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
+the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
 
 ## Documentation
 

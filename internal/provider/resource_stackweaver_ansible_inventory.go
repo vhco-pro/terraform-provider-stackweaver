@@ -29,6 +29,7 @@ var (
 	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleInventory{}
 	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleInventory{}
 	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleInventory{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleInventory{}
 )
 
 // NewAnsibleInventoryResource is the factory registered in frameworkResources.
@@ -42,42 +43,44 @@ type resourceStackweaverAnsibleInventory struct {
 
 // modelStackweaverAnsibleInventory maps the resource schema to a struct.
 type modelStackweaverAnsibleInventory struct {
-	ID                      types.String `tfsdk:"id"`
-	Organization            types.String `tfsdk:"organization"`
-	ProjectID               types.String `tfsdk:"project_id"`
-	Name                    types.String `tfsdk:"name"`
-	Description             types.String `tfsdk:"description"`
-	Type                    types.String `tfsdk:"type"`
-	Variables               types.Map    `tfsdk:"variables"`
-	Source                  types.String `tfsdk:"source"`
-	VCSConnectionID         types.String `tfsdk:"vcs_connection_id"`
-	VCSRepository           types.String `tfsdk:"vcs_repository"`
-	VCSBranch               types.String `tfsdk:"vcs_branch"`
-	InventoryPath           types.String `tfsdk:"inventory_path"`
-	SourceVars              types.String `tfsdk:"source_vars"`
-	ConstructedLimit        types.String `tfsdk:"constructed_limit"`
-	ConstructedCacheTimeout types.Int64  `tfsdk:"constructed_cache_timeout"`
-	InputInventoryIDs       types.List   `tfsdk:"input_inventory_ids"`
-	LastSyncAt              types.String `tfsdk:"last_sync_at"`
-	LastSyncStatus          types.String `tfsdk:"last_sync_status"`
-	LastSyncError           types.String `tfsdk:"last_sync_error"`
-	LastSyncHostsDiscovered types.Int64  `tfsdk:"last_sync_hosts_discovered"`
-	LastSyncLog             types.String `tfsdk:"last_sync_log"`
-	CreatedAt               types.String `tfsdk:"created_at"`
-	UpdatedAt               types.String `tfsdk:"updated_at"`
-	IdentityBindingID       types.String `tfsdk:"identity_binding_id"`
-	SyncSchedulable         types.Bool   `tfsdk:"sync_schedulable"`
+	ID                      types.String  `tfsdk:"id"`
+	Organization            types.String  `tfsdk:"organization"`
+	ProjectID               types.String  `tfsdk:"project_id"`
+	Name                    types.String  `tfsdk:"name"`
+	Description             types.String  `tfsdk:"description"`
+	Type                    types.String  `tfsdk:"type"`
+	Variables               types.Dynamic `tfsdk:"variables"`
+	Source                  types.String  `tfsdk:"source"`
+	VCSConnectionID         types.String  `tfsdk:"vcs_connection_id"`
+	VCSRepository           types.String  `tfsdk:"vcs_repository"`
+	VCSBranch               types.String  `tfsdk:"vcs_branch"`
+	InventoryPath           types.String  `tfsdk:"inventory_path"`
+	SourceVars              types.String  `tfsdk:"source_vars"`
+	ConstructedLimit        types.String  `tfsdk:"constructed_limit"`
+	ConstructedCacheTimeout types.Int64   `tfsdk:"constructed_cache_timeout"`
+	InputInventoryIDs       types.List    `tfsdk:"input_inventory_ids"`
+	LastSyncAt              types.String  `tfsdk:"last_sync_at"`
+	LastSyncStatus          types.String  `tfsdk:"last_sync_status"`
+	LastSyncError           types.String  `tfsdk:"last_sync_error"`
+	LastSyncHostsDiscovered types.Int64   `tfsdk:"last_sync_hosts_discovered"`
+	LastSyncLog             types.String  `tfsdk:"last_sync_log"`
+	CreatedAt               types.String  `tfsdk:"created_at"`
+	UpdatedAt               types.String  `tfsdk:"updated_at"`
+	IdentityBindingID       types.String  `tfsdk:"identity_binding_id"`
+	SyncSchedulable         types.Bool    `tfsdk:"sync_schedulable"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
 // carries the attributes the backend never echoes (organization name, project id,
 // and - for non-constructed inventories - input_inventory_ids), preserving them
-// across reads without producing drift.
+// across reads without producing drift. A variables value equal to base's as JSON keeps base's type (D3).
 func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, base modelStackweaverAnsibleInventory) (modelStackweaverAnsibleInventory, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	vars, d := types.MapValueFrom(ctx, types.StringType, inv.Variables)
-	diags.Append(d...)
+	vars, err := ansibleVarsFromJSON(inv.Variables, base.Variables)
+	if err != nil {
+		diags.AddError("Error reading the inventory's variables", err.Error())
+	}
 
 	m := modelStackweaverAnsibleInventory{
 		ID:                      types.StringValue(inv.ID),
@@ -182,6 +185,9 @@ func inventoryEffectiveType(config, state types.String) types.String {
 // ValidateConfig refuses identity_binding_id with an explicit type other than vcs; with the type
 // omitted, ModifyPlan judges the effective type.
 func (r *resourceStackweaverAnsibleInventory) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var vars types.Dynamic
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("variables"), &vars)...)
+	resp.Diagnostics.Append(ansibleVarsValidate("variables", vars)...)
 	var typ, binding types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &typ)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
@@ -238,6 +244,8 @@ func (r *resourceStackweaverAnsibleInventory) Metadata(_ context.Context, req re
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		// Version 1: variables became a dynamic value (plan/features/ansible-variable-types.md, D5).
+		Version:     1,
 		Description: "Manages an Ansible inventory: a named collection of hosts and groups, either organization- or project-scoped, of one of four types (static, dynamic, vcs, constructed).",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -292,12 +300,7 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
 			},
-			"variables": schema.MapAttribute{
-				Description: "Global inventory variables. May carry secret values (not encrypted at rest).",
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-			},
+			"variables": ansibleVarsAttribute("Global inventory variables, as an object of variable names to values."),
 			"source": schema.StringAttribute{
 				Description: "Plugin config / legacy VCS URL (deprecated for VCS inventories).",
 				Optional:    true,
@@ -408,17 +411,6 @@ func (r *resourceStackweaverAnsibleInventory) service() (*stackweaver.AnsibleInv
 	return stackweaver.NewAnsibleInventoriesService(r.config.Stackweaver), nil
 }
 
-// mapVariables extracts a types.Map into a map[string]string, or nil when the map
-// is null/unknown (so the server applies its default).
-func mapVariables(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
-	if m.IsNull() || m.IsUnknown() {
-		return nil, nil
-	}
-	vars := map[string]string{}
-	diags := m.ElementsAs(ctx, &vars, false)
-	return vars, diags
-}
-
 // listStrings extracts a types.List into a []string, or nil when null/unknown.
 func listStrings(ctx context.Context, l types.List) ([]string, diag.Diagnostics) {
 	if l.IsNull() || l.IsUnknown() {
@@ -447,6 +439,11 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		resp.Diagnostics.Append(d...)
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -454,8 +451,11 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
-	resp.Diagnostics.Append(d...)
+	vars, err := ansibleVarsToRequest(plan.Variables)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
+		return
+	}
 	inputs, d := listStrings(ctx, plan.InputInventoryIDs)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
@@ -493,6 +493,10 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 	model, d := modelFromInventory(ctx, inventory, plan)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if model.Variables, err = ansibleVarsAfterWrite(plan.Variables, inventory.Variables); err != nil {
+		resp.Diagnostics.AddError("Error reading the inventory's variables", err.Error())
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
@@ -551,6 +555,11 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		resp.Diagnostics.Append(d...)
 		return
 	}
+	// A number that became known only now is checked before any request (D4).
+	if d := ansibleVarsValidate("variables", plan.Variables); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	var state modelStackweaverAnsibleInventory
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -564,8 +573,11 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		return
 	}
 
-	vars, d := mapVariables(ctx, plan.Variables)
-	resp.Diagnostics.Append(d...)
+	vars, err := ansibleVarsToRequest(plan.Variables)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("variables"), "Invalid variables", err.Error())
+		return
+	}
 	inputs, d := listStrings(ctx, plan.InputInventoryIDs)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
@@ -595,7 +607,7 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	}
 	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
 		if vars == nil {
-			vars = map[string]string{}
+			vars = map[string]any{}
 		}
 		options.Variables = vars
 	}
@@ -620,6 +632,10 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	model, d := modelFromInventory(ctx, inventory, plan)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if model.Variables, err = ansibleVarsAfterWrite(plan.Variables, inventory.Variables); err != nil {
+		resp.Diagnostics.AddError("Error reading the inventory's variables", err.Error())
 		return
 	}
 	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
@@ -649,6 +665,13 @@ func (r *resourceStackweaverAnsibleInventory) Delete(ctx context.Context, req re
 		resp.Diagnostics.AddError("Error deleting ansible inventory", err.Error())
 		return
 	}
+}
+
+// UpgradeState upgrades schema version 0 state, whose variables are a string map (D5).
+func (r *resourceStackweaverAnsibleInventory) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	var sr resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &sr)
+	return map[int64]resource.StateUpgrader{0: ansibleVarsStringMapUpgrader(ansibleVarsPriorSchema(sr.Schema, "variables"), "variables")}
 }
 
 // ImportState implements resource.ResourceWithImportState (import by id). The

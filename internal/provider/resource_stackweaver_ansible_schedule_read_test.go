@@ -80,14 +80,14 @@ func refreshScheduleDiags(t *testing.T, doc string, edit func(*modelStackweaverA
 	r := &resourceStackweaverAnsibleSchedule{}
 	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
 
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	prior := modelStackweaverAnsibleSchedule{
 		ID: types.StringValue("sch-1"), Name: types.StringValue("sync"), Type: types.StringValue("inventory_sync"),
 		JobTemplateID: types.StringNull(), InventorySourceID: types.StringNull(), PlaybookID: types.StringNull(),
 		WorkflowID: types.StringNull(), InventoryID: types.StringValue("inv-1"),
 		CronExpression: types.StringValue("0 4 * * *"), Timezone: types.StringValue("UTC"),
 		Description: types.StringNull(), StartDateTime: types.StringNull(), EndDateTime: types.StringNull(),
-		ExtraVars: types.MapNull(types.StringType), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
+		ExtraVars: types.DynamicNull(), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
 		Status: types.StringNull(), NextRunAt: types.StringNull(), LastRunAt: types.StringNull(),
 		LastRunStatus: types.StringNull(), LastJobID: types.StringNull(),
 		LastWorkItemID: types.StringValue("wi-1"), LastRunError: types.StringNull(), RunCount: types.Int64Null(),
@@ -124,7 +124,7 @@ func TestScheduleRefreshClearsDeletedInventory(t *testing.T) {
 }
 
 // TestScheduleRefreshKeepsNumberPrecision pins R-14 F-04 on the read path: a large integer in
-// extra_vars, alone or inside an object, reads back as its exact text.
+// extra_vars, alone or inside an object, reads back with every digit, as a number since #55.
 func TestScheduleRefreshKeepsNumberPrecision(t *testing.T) {
 	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
@@ -132,11 +132,12 @@ func TestScheduleRefreshKeepsNumberPrecision(t *testing.T) {
 	  "config":{"extra_vars":{"big":9007199254740993,"obj":{"n":9007199254740993}}}},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
 	got := refreshScheduleFromDoc(t, doc)
-	vars := got.ExtraVars.Elements()
-	for k, want := range map[string]string{"big": "9007199254740993", "obj": `{"n":9007199254740993}`} {
-		if v, ok := vars[k].(types.String); !ok || v.ValueString() != want {
-			t.Errorf("extra_vars.%s = %v, want %s", k, vars[k], want)
-		}
+	want := testDyn(t, map[string]attr.Value{
+		"big": testNumber(t, "9007199254740993"),
+		"obj": testObject(t, map[string]attr.Value{"n": testNumber(t, "9007199254740993")}),
+	})
+	if !got.ExtraVars.Equal(want) {
+		t.Errorf("extra_vars = %s, want %s", got.ExtraVars, want)
 	}
 }
 
@@ -183,17 +184,17 @@ func TestScheduleRefreshClearsDeletedTargets(t *testing.T) {
 	}
 }
 
-// TestScheduleUpgradeThenRefreshReadsStoredNumber pins R-18 F-04: when 0.4.1 or the API already
-// rounded a large extra_vars number, the state upgrade keeps the text it finds, and the next refresh
-// reads the value the API stores. A configuration holding the exact value then differs from state,
-// so the plan sends the configured value back as a corrective update.
+// TestScheduleUpgradeThenRefreshReadsStoredNumber pins R-18 F-04 and D5 of #55: when 0.4.1 or the API
+// already rounded a large extra_vars number, the state upgrade keeps the exact number the old config
+// held, and the next refresh reads the rounded number the API stores, so a configuration writing that
+// stored number plans nothing; writing the original digits quoted sends them as a string instead.
 func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 	upgraded, resp := upgradeScheduleState(t, scheduleStateV0(types.StringValue(`{"extra_vars":{"big":9007199254740993}}`)))
 	if resp.Diagnostics.HasError() {
 		t.Fatal(resp.Diagnostics)
 	}
-	if v := upgraded.ExtraVars.Elements()["big"].(types.String).ValueString(); v != "9007199254740993" {
-		t.Fatalf("upgraded extra_vars.big = %s, want the text state held, 9007199254740993", v)
+	if want := testDyn(t, map[string]attr.Value{"big": testNumber(t, "9007199254740993")}); !upgraded.ExtraVars.Equal(want) {
+		t.Fatalf("upgraded extra_vars = %s, want the exact number the old config held, %s", upgraded.ExtraVars, want)
 	}
 	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
@@ -201,16 +202,15 @@ func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
 	  "job-template":{"data":{"id":"jt-1","type":"job-templates"}}}}}`
 	got := refreshScheduleWith(t, doc, func(p *modelStackweaverAnsibleSchedule) { *p = upgraded })
-	if v := got.ExtraVars.Elements()["big"].(types.String).ValueString(); v != "9007199254740992" {
-		t.Errorf("refreshed extra_vars.big = %s, want the API's stored 9007199254740992, which differs from a configured 9007199254740993 and plans a correction", v)
+	stored := testDyn(t, map[string]attr.Value{"big": testNumber(t, "9007199254740992")})
+	if !got.ExtraVars.Equal(stored) {
+		t.Errorf("refreshed extra_vars = %s, want the API's stored number %s", got.ExtraVars, stored)
 	}
-	// The correction sends the configured value as a JSON string, which the API stores as text, so
-	// the refresh after it reads the configured digits and the next plan is empty.
 	configured := scheduleLaunchValues{
-		ExtraVars: types.MapValueMust(types.StringType, map[string]attr.Value{"big": types.StringValue("9007199254740993")}),
+		ExtraVars: testDyn(t, map[string]attr.Value{"big": types.StringValue("9007199254740993")}),
 		Limit:     types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull(),
 	}
-	cfg, err := configured.config(context.Background())
+	cfg, err := configured.config()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestScheduleUpgradeThenRefreshReadsStoredNumber(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := `{"extra_vars":{"big":"9007199254740993"}}`; string(body) != want {
-		t.Errorf("corrective config = %s, want %s", body, want)
+		t.Errorf("quoted digits send config %s, want %s", body, want)
 	}
 }
 
@@ -310,6 +310,6 @@ func nullStrings(p *modelStackweaverAnsibleSchedule) {
 		&p.SkipTags, &p.Status, &p.NextRunAt, &p.LastRunAt, &p.LastRunStatus, &p.LastJobID, &p.LastWorkItemID, &p.LastRunError} {
 		*f = types.StringNull()
 	}
-	p.ExtraVars = types.MapNull(types.StringType)
+	p.ExtraVars = types.DynamicNull()
 	p.RunCount = types.Int64Null()
 }

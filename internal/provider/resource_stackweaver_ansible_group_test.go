@@ -199,11 +199,11 @@ resource "stackweaver_ansible_group" "child" {
 func TestGroupStateAfterUpdateKeepsPlan(t *testing.T) {
 	plan := modelStackweaverAnsibleGroup{
 		ID: types.StringValue("g1"), InventoryID: types.StringValue("inv"), Name: types.StringValue("web"),
-		Description: types.StringValue("second"), Variables: types.MapUnknown(types.StringType),
+		Description: types.StringValue("second"), Variables: types.DynamicUnknown(),
 		ParentID: types.StringNull(), SourceID: types.StringNull(),
 		CreatedAt: types.StringValue("c"), UpdatedAt: types.StringUnknown(),
 	}
-	other, _ := types.MapValue(types.StringType, map[string]attr.Value{"zone": types.StringValue("b")})
+	other := types.DynamicValue(testObject(t, map[string]attr.Value{"zone": types.StringValue("b")}))
 	response := plan
 	response.Description = types.StringValue("written by another writer")
 	response.Variables = other
@@ -218,6 +218,12 @@ func TestGroupStateAfterUpdateKeepsPlan(t *testing.T) {
 	}
 	if got.UpdatedAt.ValueString() != "u2" {
 		t.Errorf("updated_at = %v, want the response's u2", got.UpdatedAt)
+	}
+
+	// A known typed plan stays even when the response carries another writer's variables (AC-05).
+	plan.Variables = types.DynamicValue(testObject(t, map[string]attr.Value{"retries": testNumber(t, "3")}))
+	if got := groupStateAfterUpdate(plan, response); !got.Variables.Equal(plan.Variables) {
+		t.Errorf("variables = %v, want the planned value", got.Variables)
 	}
 }
 

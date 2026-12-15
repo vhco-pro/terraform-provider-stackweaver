@@ -91,7 +91,7 @@ func newScheduleColumnResource(t *testing.T, api *scheduleColumnAPI) (*resourceS
 func scheduleCreate(t *testing.T, r *resourceStackweaverAnsibleSchedule, plan modelStackweaverAnsibleSchedule) *resource.CreateResponse {
 	t.Helper()
 	ctx := context.Background()
-	sch := scheduleSchema(1)
+	sch := scheduleSchema(2)
 	p := tfsdk.Plan{Schema: sch}
 	if d := p.Set(ctx, plan); d.HasError() {
 		t.Fatal(d)

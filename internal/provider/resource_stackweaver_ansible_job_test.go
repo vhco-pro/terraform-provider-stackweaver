@@ -57,7 +57,7 @@ func TestPlatformAnsibleJobPlacementSchema(t *testing.T) {
 func platformAnsibleJobTestRead(t *testing.T, placement string) tfsdk.State {
 	t.Helper()
 	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
-		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"placement":` + placement + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"source-commit":"abc123","placement":` + placement + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
 	})
 	r, ok := NewAnsibleJobResource().(*resourceStackweaverAnsibleJob)
 	if !ok {
@@ -100,6 +100,9 @@ func TestPlatformAnsibleJobPlacement(t *testing.T) {
 	}
 	if v := platformStateValue[types.String](t, st, path.Root("status")); v.ValueString() != "successful" {
 		t.Errorf("status = %s", v)
+	}
+	if v := platformStateValue[types.String](t, st, path.Root("source_commit")); v.ValueString() != "abc123" {
+		t.Errorf("source_commit = %s, want abc123", v)
 	}
 
 	st = platformAnsibleJobTestRead(t, workItemTestPlacementQueued)

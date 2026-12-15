@@ -4,6 +4,7 @@
 package stackweaver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,7 +52,7 @@ type AnsibleInventory struct {
 	Description             string
 	Type                    string
 	Source                  string
-	Variables               map[string]string
+	Variables               map[string]any
 	VCSConnectionID         string
 	VCSRepository           string
 	VCSBranch               string
@@ -87,7 +88,7 @@ type AnsibleInventoryCreateOptions struct {
 	Description             string
 	Type                    string
 	Source                  string
-	Variables               map[string]string
+	Variables               map[string]any
 	VCSConnectionID         string
 	VCSRepository           string
 	VCSBranch               string
@@ -108,7 +109,7 @@ type AnsibleInventoryUpdateOptions struct {
 	Name                    *string
 	Description             *string
 	Source                  *string
-	Variables               map[string]string
+	Variables               map[string]any
 	VCSConnectionID         *string
 	VCSRepository           *string
 	VCSBranch               *string
@@ -129,27 +130,27 @@ type inventoryResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name                    string                 `json:"name"`
-		Description             string                 `json:"description"`
-		Type                    string                 `json:"inventory-type"`
-		Source                  string                 `json:"source"`
-		Variables               map[string]interface{} `json:"variables"`
-		VCSConnectionID         string                 `json:"vcs_connection_id"`
-		VCSRepository           string                 `json:"vcs_repository"`
-		VCSBranch               string                 `json:"vcs_branch"`
-		InventoryPath           string                 `json:"inventory_path"`
-		SourceVars              string                 `json:"source-vars"`
-		ConstructedLimit        string                 `json:"constructed-limit"`
-		ConstructedCacheTimeout int64                  `json:"constructed-cache-timeout"`
-		LastSyncAt              string                 `json:"last-sync-at"`
-		LastSyncStatus          string                 `json:"last-sync-status"`
-		LastSyncError           string                 `json:"last-sync-error"`
-		LastSyncHostsDiscovered int64                  `json:"last-sync-hosts-discovered"`
-		LastSyncLog             string                 `json:"last-sync-log"`
-		IdentityBindingID       *string                `json:"identity-binding-id"`
-		SyncSchedulable         *bool                  `json:"sync-schedulable"`
-		CreatedAt               string                 `json:"created-at"`
-		UpdatedAt               string                 `json:"updated-at"`
+		Name                    string        `json:"name"`
+		Description             string        `json:"description"`
+		Type                    string        `json:"inventory-type"`
+		Source                  string        `json:"source"`
+		Variables               jsonVariables `json:"variables"`
+		VCSConnectionID         string        `json:"vcs_connection_id"`
+		VCSRepository           string        `json:"vcs_repository"`
+		VCSBranch               string        `json:"vcs_branch"`
+		InventoryPath           string        `json:"inventory_path"`
+		SourceVars              string        `json:"source-vars"`
+		ConstructedLimit        string        `json:"constructed-limit"`
+		ConstructedCacheTimeout int64         `json:"constructed-cache-timeout"`
+		LastSyncAt              string        `json:"last-sync-at"`
+		LastSyncStatus          string        `json:"last-sync-status"`
+		LastSyncError           string        `json:"last-sync-error"`
+		LastSyncHostsDiscovered int64         `json:"last-sync-hosts-discovered"`
+		LastSyncLog             string        `json:"last-sync-log"`
+		IdentityBindingID       *string       `json:"identity-binding-id"`
+		SyncSchedulable         *bool         `json:"sync-schedulable"`
+		CreatedAt               string        `json:"created-at"`
+		UpdatedAt               string        `json:"updated-at"`
 		InputInventories        []struct {
 			ID string `json:"id"`
 		} `json:"input-inventories"`
@@ -164,7 +165,7 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		Description:             r.Attributes.Description,
 		Type:                    r.Attributes.Type,
 		Source:                  r.Attributes.Source,
-		Variables:               stringifyVars(r.Attributes.Variables),
+		Variables:               r.Attributes.Variables,
 		VCSConnectionID:         r.Attributes.VCSConnectionID,
 		VCSRepository:           r.Attributes.VCSRepository,
 		VCSBranch:               r.Attributes.VCSBranch,
@@ -192,22 +193,20 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 	return inv
 }
 
-// stringifyVars flattens a jsonb variables object (arbitrary JSON values) into a
-// map[string]string: string values pass through verbatim, everything else is
-// re-encoded as its JSON literal. A nil input yields a non-nil empty map so the
-// resource settles cleanly to {} instead of null.
-func stringifyVars(in map[string]interface{}) map[string]string {
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		if s, ok := v.(string); ok {
-			out[k] = s
-			continue
-		}
-		if raw, err := json.Marshal(v); err == nil {
-			out[k] = string(raw)
-		}
+// jsonVariables is a variables object (Ansible variables of any JSON type) decoded with UseNumber, so a
+// number keeps every digit Stackweaver wrote; the provider turns it into a typed Terraform value.
+type jsonVariables map[string]any
+
+// UnmarshalJSON decodes a variables object with UseNumber.
+func (v *jsonVariables) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return fmt.Errorf("decoding variables: %w", err)
 	}
-	return out
+	*v = m
+	return nil
 }
 
 // Create creates a new inventory under options.Organization.

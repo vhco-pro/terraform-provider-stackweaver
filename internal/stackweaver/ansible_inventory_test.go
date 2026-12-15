@@ -5,7 +5,9 @@ package stackweaver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 )
 
@@ -70,6 +72,49 @@ func TestInventoryUpdateSetsClearsAndOmitsIdentityBinding(t *testing.T) {
 	}
 	if _, ok := cs.last(t)["identity-binding-id"]; ok {
 		t.Error("an update without a binding change sent identity-binding-id")
+	}
+}
+
+// typedVars is the Test Plan's fixture as a request map. The capture server decodes a request body with
+// plain encoding/json, so a correctly typed request decodes back to this same map.
+var typedVars = map[string]any{
+	"retries": float64(3), "ratio": 0.1, "delta": -0.0025, "enabled": true, "nothing": nil,
+	"list": []any{"a", float64(1)}, "obj": map[string]any{"a": map[string]any{"b": 1.5}},
+}
+
+// typedVarsJSON is the same fixture as a response's variables member.
+const typedVarsJSON = `{"retries":3,"ratio":0.1,"delta":-0.0025,"enabled":true,"nothing":null,"list":["a",1],"obj":{"a":{"b":1.5}}}`
+
+// checkTypedVarsRead asserts that a decoded response kept each JSON type, numbers as json.Number.
+func checkTypedVarsRead(t *testing.T, got map[string]any) {
+	t.Helper()
+	want := map[string]any{
+		"retries": json.Number("3"), "ratio": json.Number("0.1"), "delta": json.Number("-0.0025"), "enabled": true, "nothing": nil,
+		"list": []any{"a", json.Number("1")}, "obj": map[string]any{"a": map[string]any{"b": json.Number("1.5")}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("decoded variables = %#v, want %#v", got, want)
+	}
+}
+
+// TestAnsibleInventoryVariablesRequestBody pins AC-01 at the client: create and update send the
+// variables with their JSON types, and a read keeps them.
+func TestAnsibleInventoryVariablesRequestBody(t *testing.T) {
+	c, cs := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","variables":`+typedVarsJSON+`}}}`)
+	svc := NewAnsibleInventoriesService(c)
+	got, err := svc.Create(context.Background(), AnsibleInventoryCreateOptions{Organization: "org", Name: "i", Variables: typedVars})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent := cs.last(t)["variables"]; !reflect.DeepEqual(sent, typedVars) {
+		t.Errorf("create sent variables %#v, want %#v", sent, typedVars)
+	}
+	checkTypedVarsRead(t, got.Variables)
+	if _, err := svc.Update(context.Background(), "inv1", AnsibleInventoryUpdateOptions{Variables: typedVars}); err != nil {
+		t.Fatal(err)
+	}
+	if sent := cs.last(t)["variables"]; !reflect.DeepEqual(sent, typedVars) {
+		t.Errorf("update sent variables %#v, want %#v", sent, typedVars)
 	}
 }
 

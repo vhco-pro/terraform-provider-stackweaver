@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -18,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // TestLevelRefForUpdate pins D1: a set value is sent, a removed value is cleared with "", and an
@@ -264,7 +267,13 @@ func TestAccStackweaverAnsibleJobTemplate_upgradeNegativeRetention(t *testing.T)
 		resource.Test(t, resource.TestCase{
 			Steps: []resource.TestStep{
 				{ExternalProviders: old, Config: with(-1), Check: testAccCheckJobTemplateRetention(addr, float64(-1))},
-				{ProtoV6ProviderFactories: testAccStackweaverProviders(), Config: with(-1), PlanOnly: true},
+				// An apply that plans nothing, not a plan-only step: it stores the state the new provider
+				// upgraded, which Terraform's state JSON needs once a resource's schema version has moved (#55).
+				{
+					ProtoV6ProviderFactories: testAccStackweaverProviders(),
+					Config:                   with(-1),
+					ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				},
 				{
 					ProtoV6ProviderFactories: testAccStackweaverProviders(),
 					Config:                   with(-1),
@@ -412,4 +421,23 @@ func TestAccStackweaverAnsibleJobTemplate_omittedRetentionNotSent(t *testing.T) 
 			},
 		},
 	})
+}
+
+// TestJobTemplateExtraVarsRead pins AC-02 for job templates: a stored object reads as an object and a
+// null as a null, not as Go's map[a:1] notation and "".
+func TestJobTemplateExtraVarsRead(t *testing.T) {
+	tpl := &stackweaver.AnsibleJobTemplate{ID: "jt1", Name: "jt", ExtraVars: map[string]any{
+		"obj": map[string]any{"a": json.Number("1")}, "n": nil,
+	}}
+	m, err := modelFromJobTemplate(tpl, "org", types.DynamicNull())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := types.DynamicValue(testObject(t, map[string]attr.Value{
+		"obj": testObject(t, map[string]attr.Value{"a": testNumber(t, "1")}),
+		"n":   types.DynamicNull(),
+	}))
+	if !m.ExtraVars.Equal(want) {
+		t.Errorf("extra_vars = %s, want %s", m.ExtraVars, want)
+	}
 }

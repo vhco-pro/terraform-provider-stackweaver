@@ -46,6 +46,13 @@ type AnsiblePlaybook struct {
 	LastSyncStatus  string
 	LastSyncCommit  string
 	CachedCommit    string
+	// CachedCommitSubject and CachedCommitAuthor are the subject line and author name of the
+	// published snapshot's commit; empty when the capture recorded neither.
+	CachedCommitSubject string
+	CachedCommitAuthor  string
+	// SnapshotCurrent is true when a published snapshot exists and was captured from the playbook's
+	// current repository, branch and path.
+	SnapshotCurrent bool
 	CachedAt        string
 }
 
@@ -89,17 +96,20 @@ type playbookResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name           string `json:"name"`
-		Description    string `json:"description"`
-		VCSRepository  string `json:"vcs-repository"`
-		VCSBranch      string `json:"vcs-branch"`
-		PlaybookPath   string `json:"playbook-path"`
-		SourceMode     string `json:"source-mode"`
-		LastSyncAt     string `json:"last-sync-at"`
-		LastSyncStatus string `json:"last-sync-status"`
-		LastSyncCommit string `json:"last-sync-commit"`
-		CachedCommit   string `json:"cached-commit"`
-		CachedAt       string `json:"cached-at"`
+		Name                string `json:"name"`
+		Description         string `json:"description"`
+		VCSRepository       string `json:"vcs-repository"`
+		VCSBranch           string `json:"vcs-branch"`
+		PlaybookPath        string `json:"playbook-path"`
+		SourceMode          string `json:"source-mode"`
+		LastSyncAt          string `json:"last-sync-at"`
+		LastSyncStatus      string `json:"last-sync-status"`
+		LastSyncCommit      string `json:"last-sync-commit"`
+		CachedCommit        string `json:"cached-commit"`
+		CachedCommitSubject string `json:"cached-commit-subject"`
+		CachedCommitAuthor  string `json:"cached-commit-author"`
+		SnapshotCurrent     bool   `json:"snapshot-current"`
+		CachedAt            string `json:"cached-at"`
 	} `json:"attributes"`
 	Relationships struct {
 		Project       jsonAPIRelationship `json:"project"`
@@ -110,18 +120,21 @@ type playbookResource struct {
 // toModel flattens the wire resource into the public AnsiblePlaybook.
 func (r *playbookResource) toModel() *AnsiblePlaybook {
 	p := &AnsiblePlaybook{
-		ID:             r.ID,
-		Name:           r.Attributes.Name,
-		Description:    r.Attributes.Description,
-		VCSRepository:  r.Attributes.VCSRepository,
-		VCSBranch:      r.Attributes.VCSBranch,
-		PlaybookPath:   r.Attributes.PlaybookPath,
-		SourceMode:     r.Attributes.SourceMode,
-		LastSyncAt:     r.Attributes.LastSyncAt,
-		LastSyncStatus: r.Attributes.LastSyncStatus,
-		LastSyncCommit: r.Attributes.LastSyncCommit,
-		CachedCommit:   r.Attributes.CachedCommit,
-		CachedAt:       r.Attributes.CachedAt,
+		ID:                  r.ID,
+		Name:                r.Attributes.Name,
+		Description:         r.Attributes.Description,
+		VCSRepository:       r.Attributes.VCSRepository,
+		VCSBranch:           r.Attributes.VCSBranch,
+		PlaybookPath:        r.Attributes.PlaybookPath,
+		SourceMode:          r.Attributes.SourceMode,
+		LastSyncAt:          r.Attributes.LastSyncAt,
+		LastSyncStatus:      r.Attributes.LastSyncStatus,
+		LastSyncCommit:      r.Attributes.LastSyncCommit,
+		CachedCommit:        r.Attributes.CachedCommit,
+		CachedCommitSubject: r.Attributes.CachedCommitSubject,
+		CachedCommitAuthor:  r.Attributes.CachedCommitAuthor,
+		SnapshotCurrent:     r.Attributes.SnapshotCurrent,
+		CachedAt:            r.Attributes.CachedAt,
 	}
 	if r.Relationships.Project.Data != nil {
 		p.ProjectID = r.Relationships.Project.Data.ID

@@ -17,13 +17,17 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,3 +290,96 @@ func testAccSlotSQL(t *testing.T, statement string) string {
 }
 
 var slotDBName = regexp.MustCompile(`^sw_wt_[1-9]\d*$`)
+
+// testAccProviderReleaseURL is where a released provider version's assets are published. The Terraform
+// Registry serves only 0.1.0 to 0.4.1 until the owner resyncs it, so later versions come from here.
+const testAccProviderReleaseURL = "https://github.com/vhco-pro/terraform-provider-stackweaver/releases/download/v%[1]s/terraform-provider-stackweaver_%[1]s_%[2]s"
+
+// testAccVerifySum checks data against the line for name in a goreleaser SHA256SUMS file.
+func testAccVerifySum(sums []byte, name string, data []byte) error {
+	want := ""
+	for _, line := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == name {
+			want = f[0]
+		}
+	}
+	if want == "" {
+		return fmt.Errorf("SHA256SUMS has no line for %s", name)
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return fmt.Errorf("%s has SHA-256 %s, SHA256SUMS says %s", name, got, want)
+	}
+	return nil
+}
+
+// testAccDownload fetches url, failing the test on any error or a non-200 answer.
+func testAccDownload(t *testing.T, url string) []byte {
+	t.Helper()
+	resp, err := http.Get(url) //nolint:gosec,noctx // a fixed release URL in a test helper
+	if err != nil {
+		t.Fatalf("downloading %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("downloading %s: status %d, %v", url, resp.StatusCode, err)
+	}
+	return b
+}
+
+// testAccProviderMirror builds a filesystem mirror holding the given released provider versions for this
+// platform, each zip checked against its release's SHA256SUMS, and points TF_CLI_CONFIG_FILE at a CLI
+// configuration that installs vhco-pro/stackweaver from that mirror or, for a version not in it, from the
+// Registry, and every other provider from the Registry. A test needing an old provider calls it before
+// resource.Test, and names the version in ExternalProviders.
+func testAccProviderMirror(t *testing.T, versions ...string) {
+	t.Helper()
+	platform := runtime.GOOS + "_" + runtime.GOARCH
+	root := t.TempDir()
+	dir := filepath.Join(root, "registry.terraform.io", "vhco-pro", "stackweaver")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range versions {
+		zipName := "terraform-provider-stackweaver_" + v + "_" + platform + ".zip"
+		sums := testAccDownload(t, fmt.Sprintf(testAccProviderReleaseURL, v, "SHA256SUMS"))
+		data := testAccDownload(t, fmt.Sprintf(testAccProviderReleaseURL, v, platform+".zip"))
+		if err := testAccVerifySum(sums, zipName, data); err != nil {
+			t.Fatalf("provider %s: %v", v, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, zipName), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := filepath.Join(root, "terraformrc")
+	body := fmt.Sprintf(`provider_installation {
+  filesystem_mirror {
+    path    = %q
+    include = ["registry.terraform.io/vhco-pro/stackweaver"]
+  }
+  direct {}
+}
+`, root)
+	if err := os.WriteFile(cfg, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TF_CLI_CONFIG_FILE", cfg)
+}
+
+// TestProviderMirrorRefusesWrongSum pins T9: a zip whose SHA-256 differs from SHA256SUMS, or one the
+// file does not list, is refused.
+func TestProviderMirrorRefusesWrongSum(t *testing.T) {
+	data := []byte("provider zip")
+	sum := sha256.Sum256(data)
+	sums := []byte(hex.EncodeToString(sum[:]) + "  terraform-provider-stackweaver_0.7.2_linux_amd64.zip\n")
+	if err := testAccVerifySum(sums, "terraform-provider-stackweaver_0.7.2_linux_amd64.zip", data); err != nil {
+		t.Errorf("matching sum refused: %v", err)
+	}
+	if err := testAccVerifySum(sums, "terraform-provider-stackweaver_0.7.2_linux_amd64.zip", []byte("tampered")); err == nil {
+		t.Error("a tampered zip was accepted")
+	}
+	if err := testAccVerifySum(sums, "terraform-provider-stackweaver_0.7.1_linux_amd64.zip", data); err == nil {
+		t.Error("a zip SHA256SUMS does not list was accepted")
+	}
+}
