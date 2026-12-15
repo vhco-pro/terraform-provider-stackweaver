@@ -1484,21 +1484,7 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		EndDateTime:       prior.EndDateTime,
 	}
 	if echoPlan {
-		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
-		// After a write, every attribute the plan knew keeps its planned value whether or not the request
-		// sent it, so a concurrent change to an unsent one does not fail the apply; the next refresh shows
-		// it as drift (#83, the update rule).
-		for _, f := range []struct{ dst, planned *types.String }{
-			{&m.Name, &prior.Name}, {&m.Description, &prior.Description},
-			{&m.CronExpression, &prior.CronExpression}, {&m.Timezone, &prior.Timezone},
-		} {
-			if !f.planned.IsUnknown() && !f.planned.IsNull() {
-				*f.dst = *f.planned
-			}
-		}
-		if !prior.Enabled.IsUnknown() && !prior.Enabled.IsNull() {
-			m.Enabled = prior.Enabled
-		}
+		scheduleKeepPlanned(&m, prior)
 	} else {
 		// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
 		// of it (R-29 F-02).
@@ -1554,6 +1540,24 @@ func changedStringPtr(plan, state types.String) *string {
 	}
 	s := plan.ValueString()
 	return &s
+}
+
+// scheduleKeepPlanned applies the update rule after a write: the launch values echo the plan, and
+// every attribute the plan knew keeps its planned value whether or not the request sent it, so a
+// concurrent change to an unsent one does not fail the apply; the next refresh shows it as drift (#83).
+func scheduleKeepPlanned(m *modelStackweaverAnsibleSchedule, planned modelStackweaverAnsibleSchedule) {
+	m.ExtraVars, m.Limit, m.Tags, m.SkipTags = planned.ExtraVars, planned.Limit, planned.Tags, planned.SkipTags
+	for _, f := range []struct{ dst, planned *types.String }{
+		{&m.Name, &planned.Name}, {&m.Description, &planned.Description},
+		{&m.CronExpression, &planned.CronExpression}, {&m.Timezone, &planned.Timezone},
+	} {
+		if !f.planned.IsUnknown() && !f.planned.IsNull() {
+			*f.dst = *f.planned
+		}
+	}
+	if !planned.Enabled.IsUnknown() && !planned.Enabled.IsNull() {
+		m.Enabled = planned.Enabled
+	}
 }
 
 // scheduleCreateStatusMinimum names the first Stackweaver release whose API creates a schedule
