@@ -56,6 +56,9 @@ type AnsibleJob struct {
 	HostsChanged     int
 	HostsFailed      int
 	HostsUnreachable int
+	// SourceCommit is the commit of the playbook snapshot the job ran; empty for ad hoc jobs and
+	// until the job's snapshot is fixed.
+	SourceCommit string
 	// Placement is where the job was placed, the record runs and work items carry.
 	Placement PlacementRecord
 }
@@ -102,6 +105,7 @@ type jobResource struct {
 		HostsChanged     int                    `json:"hosts-changed"`
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
+		SourceCommit     string                 `json:"source-commit"`
 		Placement        PlacementRecord        `json:"placement"`
 	} `json:"attributes"`
 	Relationships struct {
@@ -119,6 +123,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsChanged:     r.Attributes.HostsChanged,
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
+		SourceCommit:     r.Attributes.SourceCommit,
 		Placement:        r.Attributes.Placement,
 	}
 	if r.Attributes.StartedAt != nil {

@@ -57,6 +57,12 @@ In addition to all arguments above, the following attributes are exported:
 * `last_sync_status` - Status of the most recent VCS sync.
 * `last_sync_commit` - Git commit SHA of the most recent VCS sync.
 * `cached_commit` - Git commit SHA of the cached playbook snapshot.
+* `cached_commit_subject` - Subject line of the cached playbook snapshot's commit. Empty when the
+  capture recorded none.
+* `cached_commit_author` - Author name of the cached playbook snapshot's commit. Empty when the
+  capture recorded none.
+* `snapshot_current` - Whether a cached playbook snapshot exists and was captured from the
+  playbook's current repository, branch and path, so cached-mode jobs reuse it.
 * `cached_at` - Timestamp of the cached playbook snapshot.
 
 ## Import
