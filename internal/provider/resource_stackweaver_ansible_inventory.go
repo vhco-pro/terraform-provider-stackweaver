@@ -67,6 +67,7 @@ type modelStackweaverAnsibleInventory struct {
 	CreatedAt               types.String  `tfsdk:"created_at"`
 	UpdatedAt               types.String  `tfsdk:"updated_at"`
 	IdentityBindingID       types.String  `tfsdk:"identity_binding_id"`
+	SyncSchedulable         types.Bool    `tfsdk:"sync_schedulable"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
@@ -105,6 +106,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 		LastSyncLog:             types.StringValue(inv.LastSyncLog),
 		CreatedAt:               types.StringValue(inv.CreatedAt),
 		UpdatedAt:               types.StringValue(inv.UpdatedAt),
+		SyncSchedulable:         types.BoolPointerValue(inv.SyncSchedulable),
 	}
 
 	// The backend reports input-inventories only for constructed inventories
@@ -293,6 +295,10 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 					stringplanmodifier.RequiresReplace(),
 					stringplanmodifier.UseStateForUnknown(),
 				},
+			},
+			"sync_schedulable": schema.BoolAttribute{
+				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
+				Computed:    true,
 			},
 			"variables": ansibleVarsAttribute("Global inventory variables, as an object of variable names to values."),
 			"source": schema.StringAttribute{
@@ -579,33 +585,42 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	}
 
 	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	source := plan.Source.ValueString()
-	vcsConnectionID := plan.VCSConnectionID.ValueString()
-	vcsRepository := plan.VCSRepository.ValueString()
-	vcsBranch := plan.VCSBranch.ValueString()
-	inventoryPath := plan.InventoryPath.ValueString()
-	sourceVars := plan.SourceVars.ValueString()
-	constructedLimit := plan.ConstructedLimit.ValueString()
-	constructedCacheTimeout := plan.ConstructedCacheTimeout.ValueInt64()
-
+	// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
+	// included, so a value another writer stored since the plan stays (#63).
 	options := stackweaver.AnsibleInventoryUpdateOptions{
-		Name:                    &name,
-		Description:             &description,
-		Source:                  &source,
-		Variables:               vars,
-		VCSConnectionID:         &vcsConnectionID,
-		VCSRepository:           &vcsRepository,
-		VCSBranch:               &vcsBranch,
-		InventoryPath:           &inventoryPath,
-		SourceVars:              &sourceVars,
-		ConstructedLimit:        &constructedLimit,
-		ConstructedCacheTimeout: &constructedCacheTimeout,
-		InputInventoryIDs:       inputs,
+		Name:             changedStringPtr(plan.Name, state.Name),
+		Description:      changedStringPtr(plan.Description, state.Description),
+		Source:           changedStringPtr(plan.Source, state.Source),
+		VCSRepository:    changedStringPtr(plan.VCSRepository, state.VCSRepository),
+		VCSBranch:        changedStringPtr(plan.VCSBranch, state.VCSBranch),
+		InventoryPath:    changedStringPtr(plan.InventoryPath, state.InventoryPath),
+		SourceVars:       changedStringPtr(plan.SourceVars, state.SourceVars),
+		ConstructedLimit: changedStringPtr(plan.ConstructedLimit, state.ConstructedLimit),
 	}
-	options.IdentityBindingID, options.ClearIdentityBinding = inventoryIdentityForUpdate(
-		state.Type.ValueString(), plan.IdentityBindingID, state.IdentityBindingID)
+	if idChanged(plan.VCSConnectionID, state.VCSConnectionID) {
+		v := plan.VCSConnectionID.ValueString()
+		options.VCSConnectionID = &v
+	}
+	if !plan.ConstructedCacheTimeout.IsUnknown() && !plan.ConstructedCacheTimeout.Equal(state.ConstructedCacheTimeout) {
+		v := plan.ConstructedCacheTimeout.ValueInt64()
+		options.ConstructedCacheTimeout = &v
+	}
+	if !plan.Variables.IsUnknown() && !plan.Variables.Equal(state.Variables) {
+		if vars == nil {
+			vars = map[string]any{}
+		}
+		options.Variables = vars
+	}
+	if !plan.InputInventoryIDs.IsUnknown() && !plan.InputInventoryIDs.Equal(state.InputInventoryIDs) {
+		if inputs == nil {
+			inputs = []string{}
+		}
+		options.InputInventoryIDs = inputs
+	}
+	if idChanged(plan.IdentityBindingID, state.IdentityBindingID) {
+		options.IdentityBindingID, options.ClearIdentityBinding = inventoryIdentityForUpdate(
+			state.Type.ValueString(), plan.IdentityBindingID, state.IdentityBindingID)
+	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible inventory %s", id))
 	inventory, err := svc.Update(ctx, id, options)
@@ -623,6 +638,9 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		resp.Diagnostics.AddError("Error reading the inventory's variables", err.Error())
 		return
 	}
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it (#63).
+	keepKnownPlanned(&model, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 

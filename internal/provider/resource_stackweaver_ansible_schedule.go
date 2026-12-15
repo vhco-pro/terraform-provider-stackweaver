@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -71,6 +72,7 @@ type modelStackweaverAnsibleSchedule struct {
 	Limit             types.String  `tfsdk:"limit"`
 	Tags              types.String  `tfsdk:"tags"`
 	SkipTags          types.String  `tfsdk:"skip_tags"`
+	Enabled           types.Bool    `tfsdk:"enabled"`
 	Status            types.String  `tfsdk:"status"`
 	NextRunAt         types.String  `tfsdk:"next_run_at"`
 	LastRunAt         types.String  `tfsdk:"last_run_at"`
@@ -627,6 +629,7 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 	}
 	svc := stackweaver.NewAnsibleSchedulesService(client)
 	diags.Append(scheduleTargetRefusal(ctx, client, r.config.Organization, typ, targets)...)
+	diags.Append(scheduleInventorySyncRefusal(ctx, client, typ, targets.InventoryID)...)
 	if diags.HasError() {
 		return diags
 	}
@@ -647,6 +650,33 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 		diags.AddError("Schedule config holds values Terraform cannot manage",
 			scheduleLegacyConfigDetail(id.ValueString(), issues)+" A replacement creates the schedule from extra_vars, limit, "+
 				"tags and skip_tags only and deletes the original, so this plan is refused as well.")
+	}
+	return diags
+}
+
+// scheduleInventorySyncRefusal fails the plan of a replacement whose inventory_sync target Stackweaver
+// reports as not schedulable: the replacement would delete the schedule before Stackweaver refuses its
+// create (#82). An API that does not report sync-schedulable, an unknown target or another type is not
+// judged.
+func scheduleInventorySyncRefusal(ctx context.Context, client *stackweaver.Client, typ, inventoryID types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if typ.ValueString() != "inventory_sync" || inventoryID.IsUnknown() || inventoryID.IsNull() || inventoryID.ValueString() == "" {
+		return diags
+	}
+	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, inventoryID.ValueString())
+	if err != nil {
+		if errors.Is(err, stackweaver.ErrNotFound) {
+			return diags
+		}
+		diags.AddError("Error reading the schedule's inventory", err.Error())
+		return diags
+	}
+	if inv.SyncSchedulable != nil && !*inv.SyncSchedulable {
+		diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot take an inventory_sync schedule",
+			fmt.Sprintf("Stackweaver reports that inventory %s cannot be the target of an inventory_sync schedule: it must be a "+
+				"VCS inventory with a connection, a repository and a path whose file sync has applied once. Replacing the "+
+				"schedule would delete it before Stackweaver refuses the new one, so the plan stops here. Sync the inventory "+
+				"first, or choose an inventory whose sync_schedulable is true.", inventoryID.ValueString()))
 	}
 	return diags
 }
@@ -744,6 +774,12 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 		resp.Diagnostics.Append(d...)
 		if id := scheduleReplacedID(raw); id != "" && !resp.Diagnostics.HasError() {
 			resp.Diagnostics.Append(r.replacedConfigRefusal(ctx, id)...)
+			var typ, inventoryID types.String
+			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("inventory_id"), &inventoryID)...)
+			if client, err := r.client(); err == nil && !resp.Diagnostics.HasError() {
+				resp.Diagnostics.Append(scheduleInventorySyncRefusal(ctx, client, typ, inventoryID)...)
+			}
 		}
 		return
 	}
@@ -1021,6 +1057,15 @@ func scheduleSchema(version int64) schema.Schema {
 		}
 		return sch
 	}
+	sch.Attributes["enabled"] = schema.BoolAttribute{
+		Description: "Whether the schedule runs. Defaults to true. A schedule created with false is stored disabled in the " +
+			"create itself and never runs before it is enabled; that needs " + scheduleCreateStatusMinimum + ". A change enables or " +
+			"disables the existing schedule in place. A schedule disabled outside Terraform is enabled again by the next apply " +
+			"unless the configuration sets false.",
+		Optional: true,
+		Computed: true,
+		Default:  booldefault.StaticBool(true),
+	}
 	sch.Attributes["inventory_id"] = schema.StringAttribute{
 		Description: "Target VCS inventory (set iff type = inventory_sync). It must belong to the organization, have a VCS connection, " +
 			"a repository and a path, and have synced successfully once. Changing this forces a new schedule.",
@@ -1134,7 +1179,7 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
 					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
 					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
-					RunCount: old.RunCount,
+					RunCount: old.RunCount, Enabled: types.BoolValue(old.Status.ValueString() != "disabled"),
 				})...)
 			},
 		},
@@ -1207,10 +1252,30 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 		StartDateTime:     plan.StartDateTime.ValueString(),
 		EndDateTime:       plan.EndDateTime.ValueString(),
 		Config:            config,
+		Status:            "enabled",
+	}
+
+	svc := stackweaver.NewAnsibleSchedulesService(client)
+	// A schedule meant to start disabled is created disabled in one request, never created and then
+	// disabled, which would let it run in between (#60). An API that predates status would ignore it
+	// and create the schedule enabled, so the create stops first.
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
+		attrs, err := svc.CreateAttributes(ctx, r.config.Organization)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading the schedule create attributes", err.Error())
+			return
+		}
+		if !slices.Contains(attrs, "status") {
+			resp.Diagnostics.AddAttributeError(path.Root("enabled"), "Stackweaver cannot create a disabled schedule",
+				"enabled = false needs "+scheduleCreateStatusMinimum+", which stores a schedule disabled in its create. "+
+					"This Stackweaver would create the schedule enabled, so it could run before it is disabled; the provider "+
+					"does not create it. Upgrade Stackweaver, or create the schedule with enabled = true.")
+			return
+		}
+		options.Status = "disabled"
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible schedule %s", options.Name))
-	svc := stackweaver.NewAnsibleSchedulesService(client)
 	schedule, err := svc.Create(ctx, options)
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating ansible schedule", err.Error())
@@ -1323,15 +1388,25 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
 		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) {
 		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
+		// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
+		// included, so a value another writer stored since the plan stays (#83).
 		schedule, err = svc.Update(ctx, id, stackweaver.AnsibleScheduleUpdateOptions{
-			Name:           knownStringPtr(plan.Name),
-			Description:    knownStringPtr(plan.Description),
-			CronExpression: knownStringPtr(plan.CronExpression),
-			Timezone:       knownStringPtr(plan.Timezone),
+			Name:           changedStringPtr(plan.Name, state.Name),
+			Description:    changedStringPtr(plan.Description, state.Description),
+			CronExpression: changedStringPtr(plan.CronExpression, state.CronExpression),
+			Timezone:       changedStringPtr(plan.Timezone, state.Timezone),
 			Config:         config,
 		})
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
+			return
+		}
+	}
+
+	// A change of enabled goes through Stackweaver's enable or disable action (#60).
+	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.Equal(state.Enabled) {
+		if schedule, err = svc.SetEnabled(ctx, id, plan.Enabled.ValueBool()); err != nil {
+			resp.Diagnostics.AddError("Error changing whether the ansible schedule is enabled", err.Error())
 			return
 		}
 	}
@@ -1389,6 +1464,7 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		CronExpression: types.StringValue(s.CronExpression),
 		Timezone:       types.StringValue(s.Timezone),
 		Status:         stringOrNull(s.Status),
+		Enabled:        types.BoolValue(s.Status == "enabled"),
 		NextRunAt:      stringOrNull(s.NextRunAt),
 		LastRunAt:      stringOrNull(s.LastRunAt),
 		LastRunStatus:  stringOrNull(s.LastRunStatus),
@@ -1408,7 +1484,7 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		EndDateTime:       prior.EndDateTime,
 	}
 	if echoPlan {
-		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = prior.ExtraVars, prior.Limit, prior.Tags, prior.SkipTags
+		scheduleKeepPlanned(&m, prior)
 	} else {
 		// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
 		// of it (R-29 F-02).
@@ -1456,14 +1532,37 @@ func scheduleStringChanged(plan, state types.String) bool {
 	return !plan.IsUnknown() && !plan.Equal(state)
 }
 
-// knownStringPtr returns a pointer to a known value, or nil, which omits it from the PATCH.
-func knownStringPtr(v types.String) *string {
-	if v.IsUnknown() {
+// changedStringPtr returns a pointer to a known planned value that differs from state, or nil, which
+// omits it from the PATCH.
+func changedStringPtr(plan, state types.String) *string {
+	if !scheduleStringChanged(plan, state) {
 		return nil
 	}
-	s := v.ValueString()
+	s := plan.ValueString()
 	return &s
 }
+
+// scheduleKeepPlanned applies the update rule after a write: the launch values echo the plan, and
+// every attribute the plan knew keeps its planned value whether or not the request sent it, so a
+// concurrent change to an unsent one does not fail the apply; the next refresh shows it as drift (#83).
+func scheduleKeepPlanned(m *modelStackweaverAnsibleSchedule, planned modelStackweaverAnsibleSchedule) {
+	m.ExtraVars, m.Limit, m.Tags, m.SkipTags = planned.ExtraVars, planned.Limit, planned.Tags, planned.SkipTags
+	for _, f := range []struct{ dst, planned *types.String }{
+		{&m.Name, &planned.Name}, {&m.Description, &planned.Description},
+		{&m.CronExpression, &planned.CronExpression}, {&m.Timezone, &planned.Timezone},
+	} {
+		if !f.planned.IsUnknown() && !f.planned.IsNull() {
+			*f.dst = *f.planned
+		}
+	}
+	if !planned.Enabled.IsUnknown() && !planned.Enabled.IsNull() {
+		m.Enabled = planned.Enabled
+	}
+}
+
+// scheduleCreateStatusMinimum names the first Stackweaver release whose API creates a schedule
+// disabled (#60).
+const scheduleCreateStatusMinimum = "Stackweaver 5.152.0 or later (API image 0.17.159)"
 
 // stringOrNull returns a null string for "" (computed fields the server omits),
 // else the value.

@@ -114,6 +114,9 @@ The following arguments are supported:
 `run_image_id` and `identity_binding_id` read back as the template's own setting, not the inherited one.
 A value set outside Terraform shows as a change in the next plan.
 
+An update sends only the arguments whose value changed, so a value set in Stackweaver after the plan,
+for another argument, is kept; the next plan shows it as a change.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:

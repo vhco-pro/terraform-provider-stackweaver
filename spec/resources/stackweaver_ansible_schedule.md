@@ -50,7 +50,8 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `limit` | string | Optional | no | - | no | launch value, `job_template` only; key `limit` of `config`; `""` is a value (empty limit) |
 | `tags` | string | Optional | no | - | no | launch value, `job_template` only; key `tags` of `config`; `""` is a value (no tags) |
 | `skip_tags` | string | Optional | no | - | no | launch value, `job_template` only; key `skip_tags` of `config`; `""` is a value (skips none) |
-| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; read only, changed by the enable/disable actions; a new schedule is `enabled`. Managing it waits for Stackweaver to create a schedule disabled ([michielvha/stackweaver#1324](https://github.com/michielvha/stackweaver/issues/1324)) |
+| `enabled` | bool | Optional+Computed | no | `true` | no | create sends `status` (`enabled` or `disabled`), stored in the create's insert; `false` first reads the schedule list meta `schedule-create-attributes` and, when it does not name `status`, fails before any write naming the API release that creates a schedule disabled, never creating and then disabling; an update toggles it through `POST /ansible/schedules/:id/actions/enable` or `actions/disable`; refresh reads `status == "enabled"`; a v0 state upgrades to `status != "disabled"` (#60) |
+| `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; `enabled` sets it |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
@@ -126,6 +127,14 @@ is not a string fails the upgrade with an error naming the schedule, rather than
   is a fire-once trigger with no Terraform analogue - document as an optional action, never a lifecycle
   step.
 - **Envelope:** JSON:API with hyphenated attribute keys. Native client owns marshalling.
+
+**Update rule (#63, #83).** An update sends only the attributes whose planned value differs from prior state, a configured, unchanged one included. After the PATCH, every attribute the plan knew keeps its planned value in state and the response supplies only planned-unknown ones, so the apply matches the plan; the next refresh shows a concurrent change to an unsent attribute as drift (`keepKnownPlanned`, `stackweaver_changed_only.go`). Proven by `TestJobTemplateUpdateSendsOnlyChanged`, `TestInventoryUpdateSendsOnlyChanged`, `TestScheduleUpdateSendsOnlyChanged` and the saved-plan acceptance tests `TestAccStackweaverAnsibleColumnScoped_*`.
+
+**Replacement of an `inventory_sync` schedule (#82).** Before a replacement, the plan, as for a
+replacement Terraform selects through `-replace` or `replace_triggered_by`, reads the target inventory and fails
+when its `sync-schedulable` is false (`scheduleInventorySyncRefusal`); an API that does not report it is not judged.
+Not handled: a saved replacement plan applied after the inventory lost eligibility deletes the old schedule before
+the create is refused (Stackweaver feature spec D-01).
 
 ## Acceptance criteria (these ARE the test)
 

@@ -108,10 +108,18 @@ The following arguments are supported:
 * `input_inventory_ids` - (Optional) For a `constructed` inventory, an ordered
   list of input inventory IDs.
 
+## Updates
+
+An update sends only the arguments whose value changed, so a value set in Stackweaver after the plan,
+for another argument, is kept; the next plan shows it as a change.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
 
+* `sync_schedulable` - Whether an `inventory_sync` schedule may target the inventory: a VCS inventory
+  with a connection, a repository and a path whose file sync has applied once. Null on a Stackweaver
+  version that does not report it.
 * `id` - The inventory ID.
 * `last_sync_at` - Timestamp of the most recent sync.
 * `last_sync_status` - Status of the most recent sync (`syncing`, `successful`,

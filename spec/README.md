@@ -230,6 +230,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_runners` | self-hosted runner fleet + stats (runners self-register → no resource) |
 | `stackweaver_vcs_repositories` / `_repository_branches` / `_yaml_files` | VCS browse/discovery (`_yaml_files` folds in inventory-files via `file_type`) |
 | `stackweaver_ansible_vcs_playbook_files` | playbook discovery in a repo |
+| `stackweaver_ansible_inventory` | one inventory by id, with `sync_schedulable` ([spec](./data-sources/stackweaver_ansible_inventory.md)) |
 | `stackweaver_ansible_inventory_syncs` | inventory sync history |
 | `stackweaver_ansible_collections` | pre-installed Galaxy collections (search is a backend stub) |
 | `stackweaver_ansible_adhoc_modules` | effective org ad-hoc allowlist |

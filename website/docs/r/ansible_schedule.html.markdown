@@ -87,6 +87,11 @@ The following arguments are supported:
 * `timezone` - (Optional) IANA timezone for the cron expression (e.g. `America/New_York`). Defaults to
   `UTC` when left out. An explicit `""` fails at plan, or at apply before any request when it is only
   known then: leave the argument out for UTC.
+* `enabled` - (Optional) Whether the schedule runs. Defaults to `true`. With `false`, Stackweaver stores
+  the schedule disabled in its create, so it never runs before you enable it; that needs Stackweaver
+  5.152.0 or later (API image 0.17.159), and on an older one the create fails without creating
+  anything. Changing it enables or disables the existing schedule in place. A schedule disabled in
+  Stackweaver is enabled again by the next apply unless the configuration sets `enabled = false`.
 * `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing this
   forces a new schedule (not updatable in place).
 * `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
@@ -187,13 +192,22 @@ values come from first (for example with `-target`), so they are known at plan; 
 target exists in your organization; check the cron expression, timezone and date window; and read the new inventory of an `inventory_sync` schedule (its
 type, its VCS connection and its last sync).
 
+## Updates and replacements
+
+An update sends only the arguments whose value changed, so a value set in Stackweaver after the plan,
+for another argument, is kept; the next plan shows it as a change.
+
+Before a plan replaces an `inventory_sync` schedule, it checks that Stackweaver reports the target
+inventory's `sync_schedulable` as true. When it is false, the plan fails, so the old schedule is never
+deleted for a replacement Stackweaver would refuse. A plan saved while the inventory was eligible and
+applied after it lost eligibility still deletes the old schedule before the create is refused.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The schedule ID.
-* `status` - `enabled` or `disabled`, as Stackweaver reports it. Read only: Stackweaver's enable and
-  disable actions change it. Stackweaver creates every schedule enabled.
+* `status` - `enabled` or `disabled`, as Stackweaver reports it; `enabled` sets it.
 * `next_run_at` - Next calculated run time.
 * `last_run_at` - Most recent execution time.
 * `last_run_status` - Status of the most recent execution.

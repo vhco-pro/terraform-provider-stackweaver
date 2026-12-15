@@ -6,6 +6,7 @@ package stackweaver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -114,5 +115,28 @@ func TestAnsibleInventoryVariablesRequestBody(t *testing.T) {
 	}
 	if sent := cs.last(t)["variables"]; !reflect.DeepEqual(sent, typedVars) {
 		t.Errorf("update sent variables %#v, want %#v", sent, typedVars)
+	}
+}
+
+// TestInventoryReadsSyncSchedulable pins #82 at the client: sync-schedulable is read, nil when an older
+// API leaves it out.
+func TestInventoryReadsSyncSchedulable(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","sync-schedulable":true}}}`:  "true",
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","sync-schedulable":false}}}`: "false",
+		`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i"}}}`:                          "absent",
+	} {
+		c, _ := newCaptureClient(t, doc)
+		got, err := NewAnsibleInventoriesService(c).Read(context.Background(), "inv1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := "absent"
+		if got.SyncSchedulable != nil {
+			read = fmt.Sprint(*got.SyncSchedulable)
+		}
+		if read != want {
+			t.Errorf("%s: sync schedulable = %s, want %s", doc, read, want)
+		}
 	}
 }

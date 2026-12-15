@@ -99,6 +99,8 @@ request struct - it is **not** a manageable attribute today (flag below).
   `run-image-id` and `identity-binding-id` read back as the id or null; read stores null for an unset
   level.
 
+**Update rule (#63, #83).** An update sends only the attributes whose planned value differs from prior state, a configured, unchanged one included. After the PATCH, every attribute the plan knew keeps its planned value in state and the response supplies only planned-unknown ones, so the apply matches the plan; the next refresh shows a concurrent change to an unsent attribute as drift (`keepKnownPlanned`, `stackweaver_changed_only.go`). Proven by `TestJobTemplateUpdateSendsOnlyChanged`, `TestInventoryUpdateSendsOnlyChanged`, `TestScheduleUpdateSendsOnlyChanged` and the saved-plan acceptance tests `TestAccStackweaverAnsibleColumnScoped_*`.
+
 ## Acceptance criteria (these ARE the test)
 
 1. `apply` of `{organization, playbook_id, inventory_id, name}` creates the template; `id`, `name`,
