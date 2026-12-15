@@ -59,6 +59,7 @@ type modelStackweaverAnsibleJob struct {
 	HostsChanged      types.Int64  `tfsdk:"hosts_changed"`
 	HostsFailed       types.Int64  `tfsdk:"hosts_failed"`
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
+	SourceCommit      types.String `tfsdk:"source_commit"`
 	Placement         types.Object `tfsdk:"placement"`
 }
 
@@ -151,6 +152,10 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 			},
 			"hosts_unreachable": schema.Int64Attribute{
 				Description: "Number of unreachable hosts.",
+				Computed:    true,
+			},
+			"source_commit": schema.StringAttribute{
+				Description: "Commit of the playbook snapshot the job ran. Empty until the job's snapshot is fixed, which can be after launch when it waits for a capture.",
 				Computed:    true,
 			},
 			"placement": schema.SingleNestedAttribute{
@@ -307,6 +312,7 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsChanged:      types.Int64Value(int64(job.HostsChanged)),
 		HostsFailed:       types.Int64Value(int64(job.HostsFailed)),
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
+		SourceCommit:      types.StringValue(job.SourceCommit),
 		Placement:         placement,
 	}
 	// job_template_id is echoed from prior when known; the job read also carries

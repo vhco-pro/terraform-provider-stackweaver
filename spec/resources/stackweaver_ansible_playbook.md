@@ -41,6 +41,8 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
 | `playbook_path` | string | Optional+Computed | no | `site.yml` | no | path within the repo |
 | `source_mode` | string | Optional+Computed | no | `cached` | no | `cached` \| `fresh` |
 | `last_sync_at` / `last_sync_status` / `last_sync_commit` / `cached_commit` / `cached_at` | (various) | Computed | - | - | no | sync-status readback |
+| `cached_commit_subject` / `cached_commit_author` | string | Computed | - | - | no | subject line and author name of the cached snapshot's commit, from `cached-commit-subject` and `cached-commit-author`; empty when the capture recorded neither |
+| `snapshot_current` | bool | Computed | - | - | no | from `snapshot-current`: true when a cached snapshot exists and was captured from the playbook's current repository, branch and path |
 
 ## Wire contract
 
@@ -62,6 +64,10 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
 3. `playbook_path`/`vcs_branch`/`source_mode` defaults settle to `site.yml`/`main`/`cached` when omitted.
 4. Updating `description`/`playbook_path` applies in place; changing `project_id` forces recreate.
 5. `destroy` removes it; a subsequent `GET /ansible/playbooks/:id` returns 404.
+6. **Snapshot commit:** after a job from a template over a VCS playbook runs and the playbook is
+   refreshed, `snapshot_current` is true, `cached_commit_subject` and `cached_commit_author` are set,
+   all three match the API, and `cached_commit` equals the job's `source_commit`
+   (`TestAccStackweaverAnsiblePlaybook_snapshotCommit`).
 
 ## Runtime criterion
 

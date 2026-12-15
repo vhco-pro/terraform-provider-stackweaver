@@ -65,6 +65,7 @@ that server change.
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
 | `hosts_ok` / `hosts_changed` / `hosts_failed` / `hosts_unreachable` | int | Computed | - | - | no | recap stats (optional to surface) |
+| `source_commit` | string | Computed | - | - | no | from `source-commit`: the commit of the playbook snapshot the job ran; empty until the job's snapshot is fixed, which can be after launch when the job waits for a capture |
 | `placement` | object | Computed | - | - | no | where the job was placed: the placement record `attempt`, `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`, `queue_cap`, `queue_in_flight`, `queue_position` (the queue fields null off a hosted pool; a null `queue_cap` never reads as 0). From the job's `placement` attribute. `queue_reason` exists only inside `placement`, with no top-level copy |
 
 Everything that defines the launch is **ForceNew**: a job is immutable, so changing any input means a
@@ -122,6 +123,9 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
 8. **Placement:** after the job runs, `placement.driver` is set and matches the job's `placement`
    attribute read through the API; null placement members stay null in state
    (`TestAccStackweaverAnsibleJob_placement`).
+9. **Source commit:** after a job from a template over a VCS playbook runs, `source_commit` is set
+   and matches the job's `source-commit` attribute read through the API
+   (`TestAccStackweaverAnsiblePlaybook_snapshotCommit`).
 
 ## Runtime criterion
 

@@ -67,6 +67,8 @@ In addition to all arguments above, the following attributes are exported:
 * `hosts_changed` - Number of hosts with changed results.
 * `hosts_failed` - Number of hosts with failed results.
 * `hosts_unreachable` - Number of unreachable hosts.
+* `source_commit` - Commit of the playbook snapshot the job ran. Empty until the job's snapshot is
+  fixed, which can be after launch when the job waits for a capture.
 * `placement` - Where the job was placed:
   * `attempt` - Attempt number of the placement.
   * `driver` - Driver that placed the work: in-process, container or Kubernetes.

@@ -87,6 +87,11 @@ values and tracking attributes of `stackweaver_ansible_schedule` and its `invent
 the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
 inventory sync schedules and orders host and group edits against inventory syncs.
 
+The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later, whose API image is
+0.17.157: `cached_commit_subject`, `cached_commit_author` and `snapshot_current` on
+`stackweaver_ansible_playbook`, and `source_commit` on `stackweaver_ansible_job`. Against an older
+API they read as empty and false.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
