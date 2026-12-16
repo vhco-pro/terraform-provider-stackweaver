@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: michielvha/go-ci-action@7d5d693ed95045102da4b2537b22d14c03f97408 # v0.1.6
+      - uses: michielvha/go-ci-action@287fb749175237391a3513e87eb1a1cba9a84a49 # v0.1.8
 
   build:
     runs-on: ubuntu-latest
