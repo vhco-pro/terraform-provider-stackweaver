@@ -73,9 +73,9 @@ type AnsibleInventory struct {
 	UpdatedAt               string
 	// IdentityBindingID is a VCS inventory's own identity binding; empty means it inherits.
 	IdentityBindingID string
-	// ProjectReported is true when the response carries the project relationship, which every
-	// Stackweaver API with michielvha/stackweaver#1340 does; ProjectID is then the inventory's project,
-	// or empty for none. An older API leaves the member out, and the resource keeps its prior value (#84).
+	// ProjectReported is true when the response carries the project relationship, which Stackweaver
+	// 5.152.7 (API image 0.17.164) and later always do; ProjectID is then the inventory's project, or
+	// empty for none. An older API leaves the member out, and the resource keeps its prior value (#84).
 	ProjectReported bool
 	ProjectID       string
 	// SyncSchedulable reports whether an inventory_sync schedule may target the inventory; nil when the
