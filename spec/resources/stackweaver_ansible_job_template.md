@@ -59,6 +59,9 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the template's own identity binding. Not Computed: null inherits. The template's agent pool must offer it, else the API's 422 reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
 | `become_enabled` | bool | Optional | no | `false` | no | `become-enabled`; sudo escalation |
 | `diff_mode` | bool | Optional | no | `false` | no | `diff-mode` |
+| `job_type` | string | Optional+Computed | no | `run` | no | `job-type` |
+| `ask_job_type_on_launch` | bool | Optional+Computed | no | `false` | no | `ask-job-type-on-launch` |
+| `ask_diff_mode_on_launch` | bool | Optional+Computed | no | `false` | no | `ask-diff-mode-on-launch` |
 | `enabled` | bool | Optional+Computed | no | `true` | no | inverse of model `Disabled`; omit → stays enabled |
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = no timeout |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
