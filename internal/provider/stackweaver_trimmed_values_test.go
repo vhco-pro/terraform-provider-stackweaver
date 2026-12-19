@@ -22,6 +22,7 @@ func TestTrimmedValuesRefusedAtPlan(t *testing.T) {
 		NewIdentityBindingResource(): {"name", "service_account"},
 		NewPullSecretResource():      {"name", "secret_name", "registry"},
 		NewRunImageResource():        {"name", "image", "digest"},
+		NewGitCredentialResource():   {"organization", "name", "username"},
 	}
 	for r, attrs := range cases {
 		var resp resource.SchemaResponse
@@ -64,6 +65,7 @@ func TestCanonicalIDsRefusedAtPlan(t *testing.T) {
 		NewIdentityBindingResource(): {"agent_pool_id"},
 		NewPullSecretResource():      {"agent_pool_id", "registry_credential_id"},
 		NewRunImageResource():        {"registry_credential_id"},
+		NewGitCredentialResource():   {"vcs_connection_id"},
 	}
 	const canonical = "0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c"
 	for r, attrs := range cases {

@@ -38,7 +38,7 @@ divergence is captured as a documented usage/migration note in its per-resource 
 |---|---|---|
 | `go-tfe (clean)` | 39 (5 with a documented value-level divergence note) | 22 (3 with a note) |
 | `go-tfe + wrapper` | **0** | **0** |
-| `native client` | 21 (the Stackweaver-native Ansible/AWX, runner and platform surface), plus 1 ephemeral resource | 20 |
+| `native client` | 22 (the Stackweaver-native Ansible/AWX, runner, platform and Git credential surface), plus 1 ephemeral resource | 21 |
 
 This verdict is provisional on each per-resource spec confirming its wire contract; the signal (0
 struct-shape divergences across 39 resources) is overwhelming, but each `spec/<name>.md` re-checks it.
@@ -177,7 +177,7 @@ Surfaced while writing the per-resource specs; worth an eyeball before `implemen
 ## Native surface (`origin: native`, `client: native-client`)
 
 Stackweaver-only resources with **no** TFE equivalent - mostly a full AWX-style Ansible subsystem plus
-runner/VCS observability and platform administration. **Spec'd (21 resources + 20 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 18 native resources in build scope.** Unlike the forked resources
+runner/VCS observability and platform administration. **Spec'd (22 resources + 21 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 19 native resources in build scope.** Unlike the forked resources
 these are real codegen against a new `internal/stackweaver` client. Built after the forked v0.1 waves
 (they depend on the native client existing). See `plan/tasks.md` for the native waves.
 
@@ -197,7 +197,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (21)
+### Native resources (22)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -222,8 +222,9 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
+| `stackweaver_git_credential` | vcs | private Git module credential (`github-app`, `https-token`, `ssh-key`); `kind` ForceNew; write-only `token` and `private_key`; grants as `global`, `workspace_ids`, `project_ids`; import by id ([spec](./resources/stackweaver_git_credential.md)) |
 
-### Native data sources (20)
+### Native data sources (21)
 
 | Data source | Notes |
 |---|---|
@@ -244,6 +245,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_identity_binding` | binding lookup by name across the organization, narrowed by `agent_pool_id` or `hosted` ([spec](./data-sources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | pull Secret by id, or by name within a pool ([spec](./data-sources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | run image by id or name within an organization ([spec](./data-sources/stackweaver_run_image.md)) |
+| `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
 

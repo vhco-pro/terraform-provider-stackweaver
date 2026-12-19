@@ -106,6 +106,10 @@ importing an inventory plans no change when the configuration names its project 
 `project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
 it empty, and a configured project then plans a replacement.
 
+`stackweaver_git_credential` and its data source need the Stackweaver release that adds private Git
+module credentials, which serves the `/git-credentials` routes. Against an older API every
+operation on them fails with a 404.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
