@@ -32,6 +32,7 @@ inventory resource.
 | `name` | string | Computed | `name` |
 | `description` | string | Computed | `description` |
 | `type` | string | Computed | `inventory-type`: static, dynamic, vcs or constructed |
+| `project_id` | string | Computed | the `project` relationship: the inventory's project; null for an inventory without one and on a Stackweaver API that does not report it |
 | `sync_schedulable` | bool | Computed | `sync-schedulable`: true exactly when an `inventory_sync` schedule may target the inventory (a VCS inventory with a connection, repository and path whose file sync has applied once); null on a Stackweaver API that does not report it |
 
 ## Acceptance criteria
@@ -39,3 +40,5 @@ inventory resource.
 1. Reading an inventory by id returns its name, type and `sync_schedulable` as the API reports them
    (`TestAnsibleInventorySyncSchedulable`, `TestAccStackweaverAnsibleColumnScoped_syncSchedulable`).
 2. An unknown id fails with "no Ansible inventory has id".
+3. `project_id` is the inventory's project, null without one or when the API does not report it
+   (`TestAnsibleInventoryDataSourceProject`, #84).

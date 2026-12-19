@@ -100,6 +100,12 @@ older API. The changed-only updates of `stackweaver_ansible_schedule`,
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory` rely on that release writing
 only the attributes it receives.
 
+The inventory project works with Stackweaver 5.152.7 and later, whose API image is 0.17.164:
+`project_id` on `stackweaver_ansible_inventory` and its data source is read from the inventory, so
+importing an inventory plans no change when the configuration names its project or leaves
+`project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
+it empty, and a configured project then plans a replacement.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and

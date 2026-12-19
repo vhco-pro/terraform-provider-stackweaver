@@ -44,8 +44,8 @@ func NewAnsibleInventoriesService(c *Client) *AnsibleInventoriesService {
 
 // AnsibleInventory is the native representation of an Ansible inventory, flattened
 // from the JSON:API resource object into the shape the Terraform resource
-// consumes. Fields the backend never echoes (organization name, project id) are
-// intentionally absent - the resource preserves those from prior state/plan.
+// consumes. The organization name is never echoed, so the resource preserves it from prior
+// state/plan.
 type AnsibleInventory struct {
 	ID                      string
 	Name                    string
@@ -73,6 +73,11 @@ type AnsibleInventory struct {
 	UpdatedAt               string
 	// IdentityBindingID is a VCS inventory's own identity binding; empty means it inherits.
 	IdentityBindingID string
+	// ProjectReported is true when the response carries the project relationship, which Stackweaver
+	// 5.152.7 (API image 0.17.164) and later always do; ProjectID is then the inventory's project, or
+	// empty for none. An older API leaves the member out, and the resource keeps its prior value (#84).
+	ProjectReported bool
+	ProjectID       string
 	// SyncSchedulable reports whether an inventory_sync schedule may target the inventory; nil when the
 	// API predates the attribute.
 	SyncSchedulable *bool
@@ -155,6 +160,11 @@ type inventoryResource struct {
 			ID string `json:"id"`
 		} `json:"input-inventories"`
 	} `json:"attributes"`
+	Relationships struct {
+		// Project is nil when the response leaves the member out, and has no data for an
+		// inventory without a project.
+		Project *jsonAPIRelationship `json:"project"`
+	} `json:"relationships"`
 }
 
 // toModel flattens the wire resource into the public AnsibleInventory.
@@ -182,6 +192,12 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		UpdatedAt:               r.Attributes.UpdatedAt,
 		IdentityBindingID:       derefString(r.Attributes.IdentityBindingID),
 		SyncSchedulable:         r.Attributes.SyncSchedulable,
+	}
+	if p := r.Relationships.Project; p != nil {
+		inv.ProjectReported = true
+		if p.Data != nil {
+			inv.ProjectID = p.Data.ID
+		}
 	}
 	if r.Attributes.InputInventories != nil {
 		ids := make([]string, len(r.Attributes.InputInventories))

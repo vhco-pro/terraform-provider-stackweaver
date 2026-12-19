@@ -76,8 +76,10 @@ The following arguments are supported:
 * `organization` - (Required) Name of the owning organization. Changing this
   forces a new inventory to be created.
 * `name` - (Required) Name of the inventory, unique within the organization.
-* `project_id` - (Optional) ID of the owning project. When null the inventory is
-  organization-scoped. Changing this forces a new inventory to be created.
+* `project_id` - (Optional) ID of the owning project. Left out, Stackweaver places the inventory in the
+  organization's `default` project, and this attribute reads that project. An inventory's project
+  cannot change, so setting a different project forces a new inventory to be created; removing the
+  argument keeps the inventory and its project.
 * `description` - (Optional) Human-readable description of the inventory.
 * `type` - (Optional) Inventory type: `static` (default), `dynamic`, `vcs`, or
   `constructed`. Changing this forces a new inventory to be created.
@@ -160,5 +162,5 @@ Ansible inventories can be imported using their ID. For example:
 terraform import stackweaver_ansible_inventory.production 7a8b9c0d-1e2f-3a4b-5c6d-7e8f9a0b1c2d
 ```
 
-The optional `project_id` is not returned by the native API; set it only when
-it matches the intended project scope and review any proposed replacement.
+The import reads the inventory's project into `project_id`, so a configuration that names the same
+project, or leaves `project_id` out, plans no change.

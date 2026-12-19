@@ -119,8 +119,22 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 	}
 
 	m.IdentityBindingID = keepIDSpelling(base.IdentityBindingID, levelRefValue(inv.IdentityBindingID))
+	m.ProjectID = inventoryProjectID(inv, base.ProjectID)
 
 	return m, diags
+}
+
+// inventoryProjectID is project_id after a read: the API's project relationship when the response
+// carries it, a project or null, keeping prior's spelling of the same id; prior when an older API leaves
+// the member out, so a refresh never empties it, or null when prior is unknown (#84).
+func inventoryProjectID(inv *stackweaver.AnsibleInventory, prior types.String) types.String {
+	if inv.ProjectReported {
+		return keepIDSpelling(prior, stringOrNull(inv.ProjectID))
+	}
+	if prior.IsUnknown() {
+		return types.StringNull()
+	}
+	return prior
 }
 
 // inventoryIdentityRule is the API's exact sentence for identity-binding-id
@@ -263,10 +277,13 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				},
 			},
 			"project_id": schema.StringAttribute{
-				Description: "ID of the owning project. Null = organization-scoped. Changing this forces a new inventory.",
-				Optional:    true,
+				Description: "ID of the owning project. Left out, Stackweaver places the inventory in the organization's default project, which this attribute then reads. " +
+					"An inventory's project cannot change, so setting a different project forces a new inventory.",
+				Optional: true,
+				Computed: true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
 			"name": schema.StringAttribute{

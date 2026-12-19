@@ -42,7 +42,7 @@ marshalling; confirm exact keys against the handler at implement time.
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
 | `organization` | string | Required | yes | - | no | org **name**; URL scoping segment (`/organizations/:name/...`); maps to model `organization_id` |
-| `project_id` | string (uuid) | Optional | yes | - | no | `relationships.project`; null = org-scoped, set = project-scoped; `(organization,name)` unique |
+| `project_id` | string (uuid) | Optional+Computed | yes, when configured | - | no | `relationships.project` on create, read from the response's `project` relationship; left out, Stackweaver assigns the organization's `default` project. An API that leaves the member out keeps the prior value (#84). `(organization,name)` unique |
 | `name` | string | Required | no | - | no | not-null; unique within org; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `type` | string | Optional+Computed | **yes** | `static` | no | `static` \| `dynamic` \| `vcs` \| `constructed`; **not in update body → ForceNew** |
@@ -102,9 +102,13 @@ schedule may target the inventory; null when the API does not report it. Also on
    `constructed_cache_timeout` settle to their defaults (`{}`/`main`/`static`/`0`) when omitted.
 3. Updating `name`/`description`/`variables`/`vcs_*`/`inventory_path`/`source_vars`/
    `constructed_limit`/`constructed_cache_timeout` applies **in place**.
-4. Changing `type`, `organization`, or `project_id` forces **recreate** (ForceNew).
-5. A project-scoped apply (`project_id` set) lands under that project; an org-scoped apply
-   (`project_id` unset) is null-scoped and both re-`plan` clean.
+4. Changing `type` or `organization`, or setting `project_id` to a different project, forces
+   **recreate** (ForceNew); removing `project_id` from the configuration keeps the inventory.
+5. A project-scoped apply (`project_id` set) lands under that project; an apply with `project_id`
+   unset reads the `default` project Stackweaver assigned. Both re-`plan` clean, and importing either
+   with a configuration that names the same project or leaves it out plans no change
+   (`TestInventoryProjectFromAPI`, `TestAccStackweaverAnsibleInventory_projectID`). State written by
+   provider 0.10.0 plans no change (`TestAccStackweaverAnsibleInventory_projectIDUpgrade`, #84).
 6. For `type="constructed"`, `input_inventory_ids` round-trips as an ordered set of inventory ids.
 7. `destroy` removes it; a subsequent `GET /ansible/inventories/:id` returns 404.
 8. `variables` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `variables = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
