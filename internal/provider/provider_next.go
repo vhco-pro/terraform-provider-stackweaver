@@ -207,6 +207,7 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewProjectResource,
 		NewRegistryGPGKeyResource,
 		NewRegistryProviderResource,
+		NewSSHKey,
 		NewResourceVariable,
 		NewResourceWorkspaceSettings,
 		NewTeamNotificationConfigurationResource,

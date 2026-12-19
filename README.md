@@ -110,6 +110,10 @@ it empty, and a configured project then plans a replacement.
 module credentials, which serves the `/git-credentials` routes. Against an older API every
 operation on them fails with a 404.
 
+`stackweaver_ssh_key` (and `tfe_ssh_key`), its data source and a workspace's `ssh_key_id` need the same
+release, which serves TFE's `ssh-keys` routes. The key must be a private key without a passphrase;
+Stackweaver refuses any other value.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and

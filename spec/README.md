@@ -131,11 +131,18 @@ settings were hardcoded. The Stackweaver API closed both on 2026-08-26 (monorepo
 surface end to end with the stock provider, so these are now spec'd from the same forked code. Each
 passed its acceptance fixture (`test/fixtures/organization/run.sh`) against the dev stack.
 
+`tfe_ssh_key` was stripped in v0.1 because Stackweaver had no `ssh-keys` API. Stackweaver now serves it
+over the `ssh-key` kind of organization Git credentials, with workspace assignment through
+`tfe_workspace.ssh_key_id`, so the forked resource and data source are registered again. Both passed
+their acceptance fixture (`test/fixtures/tfe_ssh_key/run.sh`) against a worktree slot.
+
 | Name | Kind | Wire divergence (→ spec) | Status |
 |---|---|---|---|
 | `tfe_organization` | resource | none on the wire; declined attributes echoed null/empty/false, user token required to create ([spec](./resources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organization` | data source | none; `two_factor_conformant` always false ([spec](./data-sources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organizations` | data source | none; `admin = true` needs a platform administrator token ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
+| `tfe_ssh_key` | resource | none on the wire; a value that is not an unencrypted private key is refused with 422; import by id or `<organization>/<id>` and an in-place rename with the provider's organization are Stackweaver deltas ([spec](./resources/tfe_ssh_key.md)) | implemented |
+| `tfe_ssh_key` | data source | none ([spec](./data-sources/tfe_ssh_key.md)) | implemented |
 
 ## Native endpoints on JSON:API documents (v0.4.0)
 
@@ -206,7 +213,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_host` | ansible | static-inventory member; `source_id` computed |
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
-| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
+| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; `vault_id` not settable (API gap) |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |
@@ -266,5 +273,5 @@ the resource still ships without the unwired field.
 
 VCS Connection → the `tfe_github_app_installation` family (its listing endpoints became the native VCS
 data sources above). Runner → `tfe_agent_pool` + `tfe_agent_token` (its listing became
-`stackweaver_runners`). `tfe_ssh_key` → a later thin face over `stackweaver_ansible_credential`'s
-`ssh` type.
+`stackweaver_runners`). `tfe_ssh_key` → served over the `ssh-key` kind of
+`stackweaver_git_credential`, not the Ansible SSH credential (see Added after v0.1).
