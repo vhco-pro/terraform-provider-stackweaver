@@ -140,3 +140,28 @@ func TestInventoryReadsSyncSchedulable(t *testing.T) {
 		}
 	}
 }
+
+// TestInventoryReadsProject pins #84 at the client: a project relationship naming a project is read, a
+// null one is reported as no project, and a response without the member is reported as unknown.
+func TestInventoryReadsProject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc      string
+		reported bool
+		id       string
+	}{
+		"project":    {`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i"},"relationships":{"project":{"data":{"id":"prj-1","type":"projects"}}}}}`, true, "prj-1"},
+		"no project": {`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i"},"relationships":{"project":{"data":null}}}}`, true, ""},
+		"older API":  {`{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i"},"relationships":{}}}`, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newCaptureClient(t, tc.doc)
+			got, err := NewAnsibleInventoriesService(c).Read(context.Background(), "inv1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ProjectReported != tc.reported || got.ProjectID != tc.id {
+				t.Errorf("project reported %v, id %q; want %v, %q", got.ProjectReported, got.ProjectID, tc.reported, tc.id)
+			}
+		})
+	}
+}

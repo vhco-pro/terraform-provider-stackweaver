@@ -39,6 +39,8 @@ resource "stackweaver_ansible_schedule" "nightly_sync" {
 * `name` - Name of the inventory.
 * `description` - Description of the inventory.
 * `type` - Inventory type: `static`, `dynamic`, `vcs` or `constructed`.
+* `project_id` - ID of the inventory's project. Null for an inventory without a project, and on a
+  Stackweaver version that does not report it.
 * `sync_schedulable` - Whether an `inventory_sync` schedule may target the inventory: a VCS inventory
   with a connection, a repository and a path whose file sync has applied once. Null on a Stackweaver
   version that does not report it.

@@ -35,6 +35,7 @@ type modelStackweaverAnsibleInventoryDataSource struct {
 	Name            types.String `tfsdk:"name"`
 	Description     types.String `tfsdk:"description"`
 	Type            types.String `tfsdk:"type"`
+	ProjectID       types.String `tfsdk:"project_id"`
 	SyncSchedulable types.Bool   `tfsdk:"sync_schedulable"`
 }
 
@@ -52,6 +53,10 @@ func (d *dataSourceStackweaverAnsibleInventory) Schema(_ context.Context, _ data
 			"name":        schema.StringAttribute{Description: "Name of the inventory.", Computed: true},
 			"description": schema.StringAttribute{Description: "Description of the inventory.", Computed: true},
 			"type":        schema.StringAttribute{Description: "Inventory type: static, dynamic, vcs or constructed.", Computed: true},
+			"project_id": schema.StringAttribute{
+				Description: "ID of the inventory's project. Null for an inventory without a project, and on a Stackweaver API that does not report it.",
+				Computed:    true,
+			},
 			"sync_schedulable": schema.BoolAttribute{
 				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
@@ -99,6 +104,7 @@ func (d *dataSourceStackweaverAnsibleInventory) Read(ctx context.Context, req da
 	m.Name = types.StringValue(inv.Name)
 	m.Description = types.StringValue(inv.Description)
 	m.Type = types.StringValue(inv.Type)
+	m.ProjectID = stringOrNull(inv.ProjectID)
 	m.SyncSchedulable = types.BoolPointerValue(inv.SyncSchedulable)
 	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }
