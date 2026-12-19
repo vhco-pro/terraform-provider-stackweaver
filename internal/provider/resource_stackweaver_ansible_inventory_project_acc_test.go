@@ -17,7 +17,8 @@ import (
 const testAccInvProjectAddr = "stackweaver_ansible_inventory.test"
 
 // testAccInvProjectConfig is two projects and one static inventory; project names the project_id
-// expression, or "" to leave project_id out.
+// expression, or "" to leave project_id out. The inventory depends on both projects, so destroy
+// deletes it first: Stackweaver refuses to delete a project that still has inventories.
 func testAccInvProjectConfig(org, name, project string) string {
 	arg := ""
 	if project != "" {
@@ -41,7 +42,10 @@ resource "stackweaver_project" "b" {
 resource "stackweaver_ansible_inventory" "test" {
   organization = %[1]q
   name         = %[2]q
-%[3]s}
+%[3]s
+  # Destroy removes the inventory before either project, also when project_id is left out.
+  depends_on = [stackweaver_project.a, stackweaver_project.b]
+}
 `, org, name, arg)
 }
 
