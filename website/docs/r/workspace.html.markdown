@@ -154,6 +154,24 @@ reset value.
 * `run_image_id` - (Optional) The ID of the OpenTofu run image the workspace's runs run in. Reset value: `""`.
 * `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. To move the workspace to another pool, change `agent_pool_id` and `identity_binding_id` in the same apply, and set `execution_mode = "agent"` in that apply when the workspace's own `execution_mode` is `remote`, as it is for a workspace that runs on an agent pool through its project's or organization's default execution settings. Moving the workspace out of agent mode, to `remote` for example, while clearing its binding also works in one apply. A new workspace can select its own binding on another pool than the binding its project or organization supplies, as long as that project's or organization's default execution runs on the pool of the binding it supplies. Reset value: `""`.
 
+The plan security scan settings choose how Stackweaver scans the workspace's plans with Trivy and
+Checkov. They need a Stackweaver release with plan security scanning. Each is optional: leaving one
+out of the configuration keeps the value the workspace has on the server, and a new workspace starts
+with the defaults listed.
+
+* `plan_scan_mode` - (Optional) `off`, `advisory` or `mandatory`. In `advisory` mode findings show and
+  nothing blocks; in `mandatory` mode a finding at or above the threshold holds the run until someone
+  overrides it. Default: `advisory`.
+* `plan_scan_scanners` - (Optional) The set of scanners to run, `trivy` and `checkov`, at least one.
+  Default: `["trivy"]`.
+* `plan_scan_severity_threshold` - (Optional) The lowest severity that fails a scan: `low`, `medium`,
+  `high` or `critical`. Default: `high`.
+* `plan_scan_checkov_severity` - (Optional) The severity every Checkov finding takes, because Checkov
+  rates nothing itself: `low`, `medium`, `high` or `critical`. Default: `high`.
+* `plan_scan_ignored_rules` - (Optional) The set of rule IDs to ignore, such as `AWS-0080` or
+  `CKV_AWS_16`, up to 200. Each is letters, digits, `_`, `.` and `-`, up to 64 characters. Ignored
+  findings stay visible as ignored and never fail a scan. Default: `[]`.
+
 When Stackweaver refuses one of these settings while the workspace is created, the apply still
 creates the workspace and reports the refusal as a warning; the next plan shows the setting as an
 in-place update.

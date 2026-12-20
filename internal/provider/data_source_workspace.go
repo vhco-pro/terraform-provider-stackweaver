@@ -9,6 +9,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -21,6 +22,15 @@ import (
 )
 
 func dataSourceTFEWorkspace() *schema.Resource {
+	r := dataSourceTFEWorkspaceUpstream()
+	// Stackweaver delta: the plan security scan settings, read-only.
+	for k, v := range workspacePlanScanDataSchema() {
+		r.Schema[k] = v
+	}
+	return r
+}
+
+func dataSourceTFEWorkspaceUpstream() *schema.Resource {
 	return &schema.Resource{
 		Read: dataSourceTFEWorkspaceRead,
 
@@ -492,6 +502,16 @@ func dataSourceTFEWorkspaceRead(d *schema.ResourceData, meta interface{}) error 
 	d.Set("vcs_repo", vcsRepo)
 
 	d.SetId(workspace.ID)
+
+	// Stackweaver delta: the plan security scan settings, from the native read. A failed native
+	// read leaves them empty, so a configuration that reads only the TFE attributes still plans.
+	if attrs, err := config.nativeRead(context.Background(), "/workspaces/"+workspace.ID); err == nil {
+		if err := setWorkspacePlanScan(d, attrs); err != nil {
+			return err
+		}
+	} else {
+		log.Printf("[WARN] reading the plan scan settings of workspace %s: %v", workspace.ID, err)
+	}
 
 	return nil
 }

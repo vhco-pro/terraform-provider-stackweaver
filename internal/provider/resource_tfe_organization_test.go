@@ -1506,6 +1506,12 @@ func levelNewWorkspaceNative() map[string]any {
 		"run-timeout":         int64(0),
 		"run-image-id":        nil,
 		"identity-binding-id": nil,
+		// The plan security scan defaults a new workspace reads.
+		"plan-scan-mode":               "advisory",
+		"plan-scan-scanners":           []any{"trivy"},
+		"plan-scan-severity-threshold": "high",
+		"plan-scan-checkov-severity":   "high",
+		"plan-scan-ignored-rules":      []any{},
 	}
 }
 
@@ -1839,6 +1845,28 @@ func levelConfigValue(t *testing.T, r *schema.Resource, config map[string]any) c
 				vals[name] = cty.NumberIntVal(n)
 			default:
 				t.Fatalf("attribute %s: unsupported number %T", name, v)
+			}
+		case cty.Set(cty.String), cty.List(cty.String):
+			items, ok := v.([]any)
+			if !ok {
+				t.Fatalf("attribute %s: want []any for a %s", name, at.FriendlyName())
+			}
+			if len(items) == 0 {
+				if at.IsSetType() {
+					vals[name] = cty.SetValEmpty(cty.String)
+				} else {
+					vals[name] = cty.ListValEmpty(cty.String)
+				}
+				continue
+			}
+			elems := make([]cty.Value, 0, len(items))
+			for _, item := range items {
+				elems = append(elems, cty.StringVal(item.(string)))
+			}
+			if at.IsSetType() {
+				vals[name] = cty.SetVal(elems)
+			} else {
+				vals[name] = cty.ListVal(elems)
 			}
 		default:
 			t.Fatalf("attribute %s has a type the test does not build: %s", name, at.FriendlyName())
