@@ -289,3 +289,57 @@ func TestAccStackweaverAnsibleInventorySource_upgradeKeepsAPISettings(t *testing
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved proves AC-07: a source the published
+// provider created plans no change under this provider, and a configuration that still sets
+// sync_schedule fails at plan with Terraform's unsupported argument error.
+func TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("inv-nosync")
+	config := func(extra string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+%[3]s}
+`, org, name, extra)
+	}
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.10.1"},
+				},
+				Config: config(""),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				}},
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config("  sync_schedule = \"0 * * * *\"\n"),
+				PlanOnly:                 true,
+				ExpectError:              regexp.MustCompile(`Unsupported\s+argument`),
+			},
+		},
+	})
+}
