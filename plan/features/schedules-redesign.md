@@ -189,35 +189,35 @@ dates; state written by this version is still valid for it.
 - [x] AC-01: Changing `start_date_time` or `end_date_time` of an existing schedule updates it in place:
   the plan shows an update, not a replacement, and after apply the schedule keeps its ID and its run
   count and the API returns the new date.
-  - Evidence: `TestAccStackweaverAnsibleSchedule_windowInPlace` passed against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2: each date change planned an update (`plancheck.ExpectResourceAction` update), and the schedule kept its id, a run count of 1 and the API returned the new dates.
+      Evidence: `TestAccStackweaverAnsibleSchedule_windowInPlace` passed against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2: each date change planned an update (`plancheck.ExpectResourceAction` update), and the schedule kept its id, a run count of 1 and the API returned the new dates.
 - [x] AC-02: Removing either date from the configuration, or setting it to `""`, clears that date in
   place while the other date stays, and the API then returns no value for it. A schedule configured
   with `""` dates plans no change after an upgrade from the published provider.
-  - Evidence: `_windowInPlace` cleared the start by removal while the end stayed, then the end by `""`, both read back as absent from the API; `_upgradeEmptyDates` planned no change after provider 0.10.1 created a schedule with `""` dates; `TestAnsibleScheduleUpdateSendsDates` and `TestScheduleDateChangeIsNoReplacement` pass (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
+      Evidence: `_windowInPlace` cleared the start by removal while the end stayed, then the end by `""`, both read back as absent from the API; `_upgradeEmptyDates` planned no change after provider 0.10.1 created a schedule with `""` dates; `TestAnsibleScheduleUpdateSendsDates` and `TestScheduleDateChangeIsNoReplacement` pass (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
 - [x] AC-03: A date changed outside Terraform by a second or more shows as a planned in-place update
   of that date on the next plan, while a stored date the API returns in another spelling of the same
   instant plans no change.
-  - Evidence: `_windowInPlace` set the end through the API, and the next plan was an update with `end_date_time` planned as `""` and `start_date_time` null; `TestScheduleRefreshDates` keeps a `+02:00` spelling and a fractional-second spelling of the API's instant and takes a different instant (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
+      Evidence: `_windowInPlace` set the end through the API, and the next plan was an update with `end_date_time` planned as `""` and `start_date_time` null; `TestScheduleRefreshDates` keeps a `+02:00` spelling and a fractional-second spelling of the API's instant and takes a different instant (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
 - [x] AC-04: A workflow schedule imports by ID with its `workflow_id`, and a matching configuration then
   plans no change.
-  - Evidence: `TestAccStackweaverAnsibleSchedule_importWorkflow` imported a workflow schedule by id with its `workflow_id` (`ImportStatePersist`, `ImportStateCheck`), then the matching configuration planned no change (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
+      Evidence: `TestAccStackweaverAnsibleSchedule_importWorkflow` imported a workflow schedule by id with its `workflow_id` (`ImportStatePersist`, `ImportStateCheck`), then the matching configuration planned no change (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
 - [x] AC-05: After the schedule's workflow is deleted outside Terraform, the next plan for a
   configuration that still names it fails with the missing-target refusal, and the schedule keeps its
   ID and run count. A replacement to a workflow of the same organization passes the target check, and
   one of another organization is refused.
-  - Evidence: `TestAccStackweaverAnsibleSchedule_deletedWorkflow`: after the workflow was deleted through the API the plan failed with "Schedule target not found", and the schedule kept its id and its stored run count; `TestSchedulePlanChecksWorkflowOrganization` passes a same-organization workflow and refuses another organization's (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
+      Evidence: `TestAccStackweaverAnsibleSchedule_deletedWorkflow`: after the workflow was deleted through the API the plan failed with "Schedule target not found", and the schedule kept its id and its stored run count; `TestSchedulePlanChecksWorkflowOrganization` passes a same-organization workflow and refuses another organization's (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
 - [x] AC-06: Against a schedule read without `recent-run-counts`, `workflow_id` keeps its state value
   and the ID-only import of a workflow schedule is refused as it is today.
-  - Evidence: `TestScheduleRefreshReadsWorkflow` keeps `workflow_id` from state for a read without `recent-run-counts`, and `TestScheduleImportRefusesWorkflow` still refuses the ID-only import from such a read (`make test`).
+      Evidence: `TestScheduleRefreshReadsWorkflow` keeps `workflow_id` from state for a read without `recent-run-counts`, and `TestScheduleImportRefusesWorkflow` still refuses the ID-only import from such a read (`make test`).
 - [x] AC-07: `stackweaver_ansible_inventory_source` has no `sync_schedule`: a configuration that sets it
   fails at plan with the unsupported argument error, and an inventory source created by the published
   provider plans no change after the upgrade.
-  - Evidence: `TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved`: a source created by provider 0.10.1 planned no change under this provider, and a configuration setting `sync_schedule` failed with "Unsupported argument"; `TestInventorySourceSendsNoSyncSchedule` passes (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
+      Evidence: `TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved`: a source created by provider 0.10.1 planned no change under this provider, and a configuration setting `sync_schedule` failed with "Unsupported argument"; `TestInventorySourceSendsNoSyncSchedule` passes (against Stackweaver worktree slot 13 at michielvha/stackweaver `58802091f` (the 5.157.0 merge plus docs), Terraform 1.17.2).
 - [x] AC-08: The schedule and inventory source specs, website pages and example describe the changes;
   the README names Stackweaver 5.157.0 as the minimum for them; the README, the inventory source page
   and the removing commit's subject tell users to use `stackweaver_ansible_schedule` with
   `type = "inventory_source"`.
-  - Evidence: `8af7f39`: the specs, both website pages, the example and the README carry the changes and 5.157.0 (API 0.17.173) as the minimum; the README, the inventory source page and the subject of `d4632a5` name `stackweaver_ansible_schedule` with `type = "inventory_source"`; build, `make test`, and `golangci-lint run --new-from-rev=origin/main` pass.
+      Evidence: `8af7f39`: the specs, both website pages, the example and the README carry the changes and 5.157.0 (API 0.17.173) as the minimum; the README, the inventory source page and the subject of `d4632a5` name `stackweaver_ansible_schedule` with `type = "inventory_source"`; build, `make test`, and `golangci-lint run --new-from-rev=origin/main` pass.
 
 ## Test Plan
 
