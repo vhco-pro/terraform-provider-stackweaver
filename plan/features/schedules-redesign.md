@@ -1,6 +1,6 @@
 ---
-status: in-progress
-status_description: "T1 to T8 done and every criterion ticked on feat/schedules-redesign; implementation review next."
+status: complete
+status_description: "Complete: every criterion met in implementation review R-3; completion acceptance passed against Stackweaver 5.157.0; PR open, merge waits for the owner."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/81
 branch: feat/schedules-redesign
 goal: "A schedule's start and end dates change and clear in place, a workflow schedule reads its workflow back and imports by ID, and an inventory source no longer offers sync_schedule."
