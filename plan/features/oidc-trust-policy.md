@@ -196,3 +196,27 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | R-1 | spec | `40f71be` | claude-opus-5-5 | procedural | 3 findings: 1 blocking, 1 should-fix, 1 nit |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design (Resource schema table, `conditions` row); Acceptance Criteria AC-07; Test Plan AC-07 row
+EVIDENCE: This is raised under the api-parity lens (nullability). The document makes `conditions` "optional" with "removal sends `[]`", and AC-07 asks that "removed conditions send an empty list". At stackweaver `b637e05bf`, `backend/internal/services/oidctrust/policy.go:233-235` refuses every policy, of every kind, that has no condition pinning its identity claim to one value: "a %s policy must pin %s to exactly one value". Create (`service.go:242`) and every update (`service.go:319`) run that rule. The Stackweaver spec agrees: "A policy is refused unless it has a condition on its kind's identity claim" (ci-oidc-login.md, Identity claim by kind). So a configuration without `conditions` passes plan and always fails at apply with a 422. The AC-07 "removed conditions" case encodes a request the API always refuses, and its unit proof passes regardless.
+PROPOSAL: Make `conditions` required, with at least one element (`listvalidator.SizeAtLeast(1)`), and remove the "removed conditions send an empty list" case from AC-07 and its Test Plan row. Keep only "a changed list is sent whole".
+
+FINDING: F-02
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context (Owner summary, "so the provider refuses an `audience` argument on the other kinds at plan instead of letting the API refuse it at apply"); Design (Resource schema `audience` row; Refusals); Test Plan AC-06 row
+EVIDENCE: The API does not refuse every audience on non-generic kinds. It accepts the fixed value. `oidc_trust_policies.go:356-360` passes a non-empty audience through ("validated against the fixed audience, so a different value is refused"). `policy.go:173-180` refuses only a value that differs from the organization audience or `api://AzureADTokenExchange`. So the planned validator also refuses `audience = "api://AzureADTokenExchange"` on an azure-devops policy, and the organization audience on github or gitlab, both of which the API accepts. A user copying the documented audience into the configuration would hit a plan error the API would not raise. AC-06's proof ("fails for github, gitlab and azure-devops with it") fixes that stricter behaviour as the expected result.
+PROPOSAL: Either correct the Context and Refusals wording to say the provider deliberately refuses a value the API would accept, or let the validator accept the fixed audience for azure-devops and leave github and gitlab to the API. Then align the AC-06 test cases with that choice.
+
+FINDING: F-03
+KIND: judgement
+SEVERITY: nit
+WHERE: Design (Resource schema `audience` row); Test Plan AC-06 row
+EVIDENCE: The design says "a config validator refuses it unless `kind` is `generic`". It does not say what happens when `kind` or `audience` is unknown at validation time, for example when it comes from another resource's computed value. The AC-06 cases cover only known values.
+PROPOSAL: State that the validator skips when either value is unknown, and add that case to `TestOIDCTrustPolicyAudienceValidator`.
