@@ -199,6 +199,7 @@ None.
 | 2026-12-21 | R-1 | spec | `40f71be` | claude-opus-5-5 | procedural | 3 findings: 1 blocking, 1 should-fix, 1 nit |
 | 2026-12-21 | R-2 | spec | `bebe2a9` | claude-opus-5-5 | procedural | 2 findings: 1 should-fix, 1 nit |
 | 2026-12-21 | R-3 | spec | `b5479ea` | claude-opus-5-5 | procedural | NO FINDINGS (scoped re-review) |
+| 2026-12-22 | R-3 | spec | `69950ad` | n/a | n/a | accepted by owner |
 
 ### R-3
 
