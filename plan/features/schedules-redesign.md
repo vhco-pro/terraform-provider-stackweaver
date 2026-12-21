@@ -1,7 +1,8 @@
 ---
-status: planned
-status_description: "Accepted by the owner at 8e68081 on 2026-12-21; tasks next."
+status: in-progress
+status_description: "Claimed on feat/schedules-redesign; implementing T1 to T8."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/81
+branch: feat/schedules-redesign
 goal: "A schedule's start and end dates change and clear in place, a workflow schedule reads its workflow back and imports by ID, and an inventory source no longer offers sync_schedule."
 covers:
   - internal/provider/resource_stackweaver_ansible_schedule.go
