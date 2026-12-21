@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Revised after R-1 and R-2; waiting for the scoped follow-up review and the owner's acceptance."
+status_description: "R-3 clean at b5479ea; waiting for the owner's acceptance."
 issue: null
 goal: "An organization owner can create, change, import and delete the organization's OIDC trust policies with the provider, and any configuration can read a policy's settings by name, matching the Stackweaver API."
 covers:
@@ -198,6 +198,11 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | R-1 | spec | `40f71be` | claude-opus-5-5 | procedural | 3 findings: 1 blocking, 1 should-fix, 1 nit |
 | 2026-12-21 | R-2 | spec | `bebe2a9` | claude-opus-5-5 | procedural | 2 findings: 1 should-fix, 1 nit |
+| 2026-12-21 | R-3 | spec | `b5479ea` | claude-opus-5-5 | procedural | NO FINDINGS (scoped re-review) |
+
+### R-3
+
+NO FINDINGS
 
 ### R-2
 
