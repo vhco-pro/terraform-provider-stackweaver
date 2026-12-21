@@ -106,6 +106,14 @@ importing an inventory plans no change when the configuration names its project 
 `project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
 it empty, and a configured project then plans a replacement.
 
+The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
+`start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
+instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be
+imported. Against an older API a date change after create leaves the stored date, the next plan shows
+the difference again, and a workflow schedule cannot be imported. `stackweaver_ansible_inventory_source`
+no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
+sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and

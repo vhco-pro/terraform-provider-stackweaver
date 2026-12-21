@@ -78,7 +78,8 @@ The following arguments are supported:
 * `playbook_id` - (Optional) Target playbook (set iff `type = playbook_sync`). Changing this forces a new
   schedule.
 * `workflow_id` - (Optional) Target workflow (set iff `type = workflow`). Changing this forces a new
-  schedule.
+  schedule. On Stackweaver 5.157.0 and later each refresh reads it, so a workflow deleted outside
+  Terraform shows up in the next plan.
 * `inventory_id` - (Optional) Target inventory (set iff `type = inventory_sync`). The inventory must be a
   VCS inventory of the organization with a VCS connection, a repository and a path, and must have
   synced successfully at least once; otherwise the apply fails with the API's reason, such as "only a
@@ -92,10 +93,14 @@ The following arguments are supported:
   5.152.0 or later (API image 0.17.159), and on an older one the create fails without creating
   anything. Changing it enables or disables the existing schedule in place. A schedule disabled in
   Stackweaver is enabled again by the next apply unless the configuration sets `enabled = false`.
-* `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing this
-  forces a new schedule (not updatable in place).
-* `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Changing this forces a new
-  schedule (not updatable in place).
+* `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing it
+  updates the schedule in place, which keeps its run history; removing it, or setting it to `""`,
+  clears it. A refresh reads the date, so one changed outside Terraform shows as drift, to the whole
+  second; the same instant written another way plans no change. Changing it after create needs
+  Stackweaver 5.157.0 or later: an older one keeps the stored date, and the next plan shows the
+  difference again.
+* `end_date_time` - (Optional) RFC3339 instant after which the schedule stops. Updated, cleared and
+  read like `start_date_time`.
 * `extra_vars` - (Optional) Object of extra variables merged over the job template's, key by key, when
   the schedule launches: a key set here wins, a template key left out still applies, and leaving the
   argument out (or an empty object) launches with the template's variables. Variable sets marked
@@ -179,7 +184,7 @@ Three cases pass the plan and are refused only when the provider creates the new
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
   update, so an invalid value in an in-place edit fails that apply and leaves the schedule and its
-  timing as they were; it checks the date window on create.
+  timing as they were; it checks the dates on create and on update.
 
 In Terraform's default order the old schedule is destroyed before that create, so the apply fails
 with the old schedule already gone. With `create_before_destroy`, the failed apply leaves the old
@@ -261,12 +266,10 @@ Ansible schedules can be imported using their ID. For example:
 terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e7a8b1c2d34
 ```
 
-Match the existing target and date window in configuration and review the plan.
-Current schedule responses expose job template, inventory source, playbook and
-inventory targets, but not a workflow target, so importing a `workflow` schedule fails: after the
-import Terraform would see no `workflow_id` and plan to replace the schedule, losing its status and run
-history. Manage workflow schedules outside Terraform until Stackweaver returns the workflow
-([michielvha/stackweaver#1327](https://github.com/michielvha/stackweaver/issues/1327)).
+Match the existing target and dates in configuration and review the plan. Stackweaver 5.157.0 and
+later return every target, the workflow included. Against an older Stackweaver, importing a `workflow`
+schedule fails: the read has no workflow, so Terraform would see no `workflow_id` and plan to replace the
+schedule, losing its status and run history. Upgrade Stackweaver, then import again.
 
 A schedule an older Stackweaver stored with other `config` keys than these four, or with one of them
 of the wrong type (such as a number for `limit`), keeps them on the server, and Stackweaver refuses to
@@ -274,7 +277,7 @@ launch it until they are fixed. Terraform cannot show such values: each refresh 
 valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
 that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
 provider refuses it before any write rather than drop or overwrite them, and a plan that would replace
-the schedule, such as a change of `start_date_time`, fails for the same reason; other in-place edits
+the schedule, such as a change of `type`, fails for the same reason; other in-place edits
 apply. Remove or
 correct them in Stackweaver, keeping any launch values you need in your configuration, then apply
 again.
