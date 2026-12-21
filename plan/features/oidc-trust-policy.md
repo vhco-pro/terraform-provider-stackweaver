@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Draft revised after R-1 (conditions required, no audience validator); waiting for the follow-up review and the owner's acceptance."
+status_description: "Revised after R-1 and R-2; waiting for the scoped follow-up review and the owner's acceptance."
 issue: null
 goal: "An organization owner can create, change, import and delete the organization's OIDC trust policies with the provider, and any configuration can read a policy's settings by name, matching the Stackweaver API."
 covers:
@@ -41,7 +41,7 @@ conditions, the two confirmation switches (wildcards, privileged team), the team
 as, the token lifetime and whether it is enabled. The kind cannot change after create, so changing
 it replaces the policy. The audience is fixed by the API for every kind except generic; the
 provider adds no plan-time rule for it, so a configuration that repeats the fixed value is
-accepted and a different one gets the API's refusal at apply. The policy's service account is read-only. Import takes the policy ID alone,
+accepted and a different one gets the API's refusal at apply. A policy needs at least one condition, which the provider checks at plan; the API refuses at apply a policy that does not pin its kind's identity claim to one value. The policy's service account is read-only. Import takes the policy ID alone,
 because the API returns the organization's name with every read.
 
 The data source finds a policy by organization and name, so a configuration that writes pipeline
@@ -181,7 +181,7 @@ with CI OIDC login.
 | --- | --- |
 | AC-01, AC-02, AC-03, AC-05 | Acceptance `TestAccStackweaverOIDCTrustPolicy_basic` on a worktree slot running Stackweaver `feat/ci-oidc-login`: a throwaway organization and team created by the test's setup through the API and deleted after; create with a generic policy, an RSA public JWK and one condition; update the description and the condition values; `ImportStateVerify` by ID; `CheckDestroy` reads 404 through the client. |
 | AC-04 | Acceptance `TestAccStackweaverOIDCTrustPolicyDataSource_basic` on the same slot: reads the policy created in the same configuration by name and compares its attributes with the resource. |
-| AC-06 | Unit `TestOIDCTrustPolicyResourceSchema` asserts `kind` has `RequiresReplace` and `conditions` is required with `SizeAtLeast(1)`; a `resource.UnitTest` step with an empty `conditions` list expects a plan error matching `(?s)conditions.*at\s+least\s+1`. |
+| AC-06 | Unit `TestOIDCTrustPolicyResourceSchema` asserts `kind` has `RequiresReplace` and `conditions` is required with `SizeAtLeast(1)`; a `resource.UnitTest` step with an empty `conditions` list expects a plan error matching `(?s)conditions.*at\s+least\s+1`. Must pass: `Attribute conditions list must contain at least 1 elements, got: 0`, and the same message wrapped after "at". Must fail: `The argument "conditions" is required, but no definition was found.`, and the API detail `conditions: a generic policy must pin sub to exactly one value`. |
 | AC-07 | Unit `TestOIDCTrustPolicyDocuments` in `internal/stackweaver` and `internal/provider` compares the marshalled create and update documents with expected JSON for each case. |
 
 ## Tasks
