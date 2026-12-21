@@ -1,6 +1,6 @@
 ---
 status: draft
-status_description: "Draft for the provider part of Stackweaver's CI OIDC login; waiting for a spec review and the owner's acceptance before implementation."
+status_description: "Draft revised after R-1 (conditions required, no audience validator); waiting for the follow-up review and the owner's acceptance."
 issue: null
 goal: "An organization owner can create, change, import and delete the organization's OIDC trust policies with the provider, and any configuration can read a policy's settings by name, matching the Stackweaver API."
 covers:
@@ -39,9 +39,9 @@ This feature adds both. The resource manages one policy: its name, description, 
 gitlab, azure-devops or generic), issuer URL, audience, an optional static key set, the claim
 conditions, the two confirmation switches (wildcards, privileged team), the team its tokens act
 as, the token lifetime and whether it is enabled. The kind cannot change after create, so changing
-it replaces the policy. The audience is fixed by the API for every kind except generic, so the
-provider refuses an `audience` argument on the other kinds at plan instead of letting the API
-refuse it at apply. The policy's service account is read-only. Import takes the policy ID alone,
+it replaces the policy. The audience is fixed by the API for every kind except generic; the
+provider adds no plan-time rule for it, so a configuration that repeats the fixed value is
+accepted and a different one gets the API's refusal at apply. The policy's service account is read-only. Import takes the policy ID alone,
 because the API returns the organization's name with every read.
 
 The data source finds a policy by organization and name, so a configuration that writes pipeline
@@ -124,7 +124,7 @@ docs say to set it explicitly to change it.
 attribute, `TeamID`, `ServiceAccountID` and `Organization` (the name from the relationship).
 `OIDCTrustPolicyOptions` uses pointers so an update sends only what changed; `StaticJWKS` is a
 nullable value that tells "not sent", null and a value apart, and `Conditions` is a pointer to a
-slice so an empty list can be sent. The team goes in `relationships.team.data` as `teams`. `List`
+slice so an update sends the list only when it changed. The team goes in `relationships.team.data` as `teams`. `List`
 reads every page.
 
 **Resource schema.**
@@ -137,9 +137,9 @@ reads every page.
 | `description` | optional | null and `""` are the same; removal sends `""` |
 | `kind` | required | `OneOf(github, gitlab, azure-devops, generic)`, `RequiresReplace` |
 | `issuer_url` | required | in place |
-| `audience` | optional, computed | `UseStateForUnknown`; a config validator refuses it unless `kind` is `generic` |
+| `audience` | optional, computed | `UseStateForUnknown`; the API decides: for a kind other than generic it accepts only the fixed audience |
 | `static_jwks` | optional | not sensitive (public keys); removal sends null |
-| `conditions` | optional list of objects `{claim, values}` | sent whole when changed; removal sends `[]` |
+| `conditions` | required list of objects `{claim, values}` | `SizeAtLeast(1)`, because the API refuses a policy without its identity claim pinned (`policy.go:233-235`); sent whole when changed |
 | `allow_wildcards` | optional, computed | default false |
 | `allow_privileged_team` | optional, computed | default false |
 | `team_id` | required | in place through the relationship |
@@ -150,9 +150,9 @@ reads every page.
 `conditions` is a list nested attribute because the API keeps the order it is given
 (`oidc_trust_policies.go:97-103`), so a list reads back without a diff.
 
-**Refusals.** The provider adds no rule the API does not have except the `audience` check, which
-saves an apply that would fail. Every other refusal is the API's: the error shows the API detail,
-which starts with the attribute's API name.
+**Refusals.** The provider adds no rule the API does not have, apart from the schema's own
+types, `OneOf`, `Between` and `SizeAtLeast`. Every other refusal is the API's: the error shows
+the API detail, which starts with the attribute's API name.
 
 **Read and import.** A 404 removes the resource from state. Import takes the ID alone and the read
 fills every attribute, including `organization`.
@@ -172,8 +172,8 @@ with CI OIDC login.
 - [ ] AC-03: `terraform import` with the policy ID alone produces state equal to the managed resource's.
 - [ ] AC-04: The `stackweaver_oidc_trust_policy` data source returns a policy's attributes by organization and name.
 - [ ] AC-05: Destroy deletes the policy, and the API answers 404 for its ID afterwards.
-- [ ] AC-06: Changing `kind` plans a replacement, and setting `audience` with a kind other than generic fails at plan.
-- [ ] AC-07: The create and update documents carry only the intended attributes: an update sends only changed ones, a removed static key set sends null, removed conditions send an empty list, and the team goes in the team relationship.
+- [ ] AC-06: Changing `kind` plans a replacement, and a configuration without a condition fails at plan.
+- [ ] AC-07: The create and update documents carry only the intended attributes: an update sends only changed ones, a removed static key set sends null, a changed condition list is sent whole, and the team goes in the team relationship.
 
 ## Test Plan
 
@@ -181,7 +181,7 @@ with CI OIDC login.
 | --- | --- |
 | AC-01, AC-02, AC-03, AC-05 | Acceptance `TestAccStackweaverOIDCTrustPolicy_basic` on a worktree slot running Stackweaver `feat/ci-oidc-login`: a throwaway organization and team created by the test's setup through the API and deleted after; create with a generic policy, an RSA public JWK and one condition; update the description and the condition values; `ImportStateVerify` by ID; `CheckDestroy` reads 404 through the client. |
 | AC-04 | Acceptance `TestAccStackweaverOIDCTrustPolicyDataSource_basic` on the same slot: reads the policy created in the same configuration by name and compares its attributes with the resource. |
-| AC-06 | Unit `TestOIDCTrustPolicyResourceSchema` asserts `kind` has `RequiresReplace`; unit `TestOIDCTrustPolicyAudienceValidator` runs the config validator for each kind with and without `audience` (fails for github, gitlab and azure-devops with it; passes for generic, and for every kind without it). |
+| AC-06 | Unit `TestOIDCTrustPolicyResourceSchema` asserts `kind` has `RequiresReplace` and `conditions` is required with `SizeAtLeast(1)`; a `resource.UnitTest` step with an empty `conditions` list expects a plan error matching `(?s)conditions.*at\s+least\s+1`. |
 | AC-07 | Unit `TestOIDCTrustPolicyDocuments` in `internal/stackweaver` and `internal/provider` compares the marshalled create and update documents with expected JSON for each case. |
 
 ## Tasks
