@@ -1,6 +1,6 @@
 ---
-status: draft
-status_description: "Revised after spec review R-1; not yet accepted."
+status: planned
+status_description: "Accepted by the owner at 8e68081 on 2026-12-21; tasks next."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/81
 goal: "A schedule's start and end dates change and clear in place, a workflow schedule reads its workflow back and imports by ID, and an inventory source no longer offers sync_schedule."
 covers:
