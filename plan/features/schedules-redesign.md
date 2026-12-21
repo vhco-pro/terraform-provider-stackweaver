@@ -241,6 +241,7 @@ None.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | R-1 | spec | `11c3c09` | gpt-6.2-sol | procedural | 5 blocking, 5 should-fix, 1 nit; all applied in the next commit, F-05 as a stated limit (D-01) |
 | 2026-12-21 | R-2 | spec | `8e68081` | claude-opus-5-5 | procedural | 1 nit, no blocking or should-fix; host vh-adlc-reviewer route under the owner's standing decision while vh-adlc#378 is open (the Codex run returned nothing) |
+| 2026-12-21 | R-2 | spec | `8e68081` | n/a | n/a | accepted by owner |
 
 ### R-2
 
