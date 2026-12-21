@@ -340,6 +340,12 @@ resource "stackweaver_ansible_inventory_source" "src" {
 				PlanOnly:                 true,
 				ExpectError:              regexp.MustCompile(`Unsupported\s+argument`),
 			},
+			{
+				// The test's destroy runs with the last configuration, so it ends on a valid one.
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config(""),
+				PlanOnly:                 true,
+			},
 		},
 	})
 }
