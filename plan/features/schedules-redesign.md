@@ -1,15 +1,18 @@
 ---
 status: draft
-status_description: "Being written; not yet reviewed."
+status_description: "Revised after spec review R-1; not yet accepted."
 issue: https://github.com/vhco-pro/terraform-provider-stackweaver/issues/81
 goal: "A schedule's start and end dates change and clear in place, a workflow schedule reads its workflow back and imports by ID, and an inventory source no longer offers sync_schedule."
 covers:
   - internal/provider/resource_stackweaver_ansible_schedule.go
   - internal/provider/resource_stackweaver_ansible_schedule_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_modifyplan_test.go
+  - internal/provider/resource_stackweaver_ansible_schedule_read_test.go
   - internal/provider/resource_stackweaver_ansible_inventory_source.go
   - internal/provider/resource_stackweaver_ansible_inventory_source_test.go
   - internal/stackweaver/ansible_schedule.go
   - internal/stackweaver/ansible_schedule_test.go
+  - internal/stackweaver/schedule_target_org.go
   - internal/stackweaver/ansible_inventory_source.go
   - internal/stackweaver/ansible_inventory_source_test.go
   - spec/resources/stackweaver_ansible_schedule.md
@@ -30,46 +33,56 @@ and the inventory source drops `sync_schedule`.
 
 ### Owner summary
 
-Stackweaver 5.157.0 shipped the Schedules redesign. Three of its API changes need provider work;
-the fourth, `enabled`, already shipped through provider PR #85.
+Stackweaver 5.157.0 (API 0.17.173) shipped the Schedules redesign. Three of its API changes need
+provider work; the fourth, `enabled`, already shipped through provider PR #85.
 
 - **Dates in place.** Today a change to `start_date_time` or `end_date_time` replaces the schedule,
-  which deletes it and creates a new one, enabled and without its run history. After this feature
-  the provider sends the change in the update, and removing a date clears it. A date changed
-  outside Terraform shows as drift.
+  which deletes it and creates a new one without its run history and with the status the
+  configuration gives it. After this feature the provider sends the change in the update, and
+  removing a date clears it. A date changed outside Terraform shows as drift, to the second, which is
+  as precise as the API reports dates. An empty string keeps meaning "no date", as it does today.
 - **Workflow read back.** Today the provider cannot see a schedule's workflow, so it keeps
   `workflow_id` from state, refuses to import a workflow schedule by ID, and cannot notice a deleted
-  workflow. After this feature all three work as they do for the other targets.
+  workflow. After this feature a workflow schedule imports by ID, and a deleted workflow is noticed
+  the way a deleted job template is: the plan fails and the schedule stays as it is.
 - **`sync_schedule` removed.** The attribute never started a sync, and the API now refuses a
   non-empty value. A configuration that still sets it fails at plan with Terraform's unsupported
-  argument error; the release notes point to `stackweaver_ansible_schedule` with
-  `type = "inventory_source"`. Existing state needs no migration.
+  argument error. The README, the inventory source page and the release note tell users to create a
+  `stackweaver_ansible_schedule` with `type = "inventory_source"` instead. Existing state needs no
+  migration.
 
 Against a Stackweaver older than 5.157.0, the provider keeps `workflow_id` from state as it does
-today, because such an API never returns the workflow. Without that guard every workflow schedule
+today, because such an API never returns the workflow; without that guard every workflow schedule
 would plan a replacement. A date update against an older API changes nothing, and the next plan
-shows the difference again; the README states 5.157.0 as the minimum for these changes.
+shows the difference again; the README names 5.157.0 as the minimum for these changes.
 
-Planned proof: unit tests for the update document and the read, and acceptance tests against a
-Stackweaver slot running 5.157.0 or later. None has run yet. Acceptance authorizes the tasks and the
-implementation on a feature branch; the release and the merge stay separate decisions.
+Planned proof: unit tests for the update document, the read and the plan, and acceptance tests
+against a Stackweaver slot on 5.157.0 or later, including an upgrade from the published provider. None
+has run yet. Acceptance authorizes the tasks and the implementation on a feature branch; the release
+and the merge stay separate decisions.
 
 ### Background
 
-A schedule replacement loses what the API keeps per schedule: its status, run count and run history.
-The provider replaces a schedule for any date change, because both dates carry `RequiresReplace`
+A schedule replacement loses what the API keeps per schedule: its run count and run history. The
+provider replaces a schedule for any date change, because both dates carry `RequiresReplace`
 (`internal/provider/resource_stackweaver_ansible_schedule.go:1016-1024`) and
 `scheduleReplacementPlanned` counts a date change as a replacement (`:592-597`). The update options
 say why: the window was create-only (`internal/stackweaver/ansible_schedule.go:107-115`). Stackweaver
-now accepts both dates in a PATCH, with an omitted date left alone and `null` clearing it
-(`backend/internal/api/v2/handlers/ansible/schedules.go:134-147` in michielvha/stackweaver at
-`f97719948`), and lists them in the schedule list's `schedule-patch-attributes` (`:45`).
+now accepts both dates in a PATCH, with an omitted date left alone, `null` clearing it and any other
+value parsed as RFC 3339 (`backend/internal/api/v2/handlers/ansible/schedules.go:134-162` in
+michielvha/stackweaver at `f97719948`), and lists them in the schedule list's
+`schedule-patch-attributes` (`:45`). The schema accepts an empty date string today, and the create
+leaves an empty date out (`resource_stackweaver_ansible_schedule.go:1016-1024`,
+`internal/stackweaver/ansible_schedule.go:138-139`).
 
 The read has no workflow relationship in the provider's client
 (`internal/stackweaver/ansible_schedule.go:172-201`), so a refresh keeps `workflow_id` from state
-(`resource_stackweaver_ansible_schedule.go:1474-1484`), a deleted workflow never plans a replacement
-(`:585`), and an ID-only import of a workflow schedule is refused (`:1316-1328`). Stackweaver now
-relates the workflow as `ansible-workflows` (`schedules.go:422`).
+(`resource_stackweaver_ansible_schedule.go:1474-1484`), a deleted workflow is never noticed (`:585`),
+and an ID-only import of a workflow schedule is refused (`:1316-1328`). Stackweaver now relates the
+workflow as `ansible-workflows` (`schedules.go:422`), and a workflow's read relates its organization
+by UUID (`backend/internal/api/v2/handlers/ansible/workflows.go:1194-1197`). The provider's
+organization check for a replacement target has no workflow case
+(`internal/stackweaver/schedule_target_org.go:26-46`).
 
 `sync_schedule` is stored and sent by the provider
 (`internal/provider/resource_stackweaver_ansible_inventory_source.go:63`, `:232`, `:343`, `:437`;
@@ -89,11 +102,12 @@ the API now allows.
 In scope:
 
 - `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` update in place, are cleared
-  by removal, and are read from the API on refresh.
-- `workflow_id` read from the `workflow` relationship on refresh and import; a deleted workflow plans
-  a replacement as a deleted job template does; the ID-only import of a workflow schedule works.
+  by removal or by an empty string, and are read from the API on refresh.
+- `workflow_id` read from the `workflow` relationship on refresh and import; a deleted workflow fails
+  the plan as a deleted job template does; the ID-only import of a workflow schedule works; the
+  replacement target check covers workflows.
 - `sync_schedule` removed from `stackweaver_ansible_inventory_source`, its client options and its
-  documentation.
+  documentation, with migration guidance.
 - The per-resource specs, website pages, example and README minimum-release note.
 
 Out of scope, by name:
@@ -109,31 +123,42 @@ Out of scope, by name:
 Not handled: a date update against a Stackweaver older than 5.157.0 changes nothing on the server;
 the next plan shows the same difference, and the README names the minimum release.
 
+Not handled: a date changed outside Terraform by less than a second, because the API reports dates
+to the whole second (R-1 F-05).
+
 ## Design
+
+**Empty dates.** An empty string and null both mean "no date", as the create already treats them.
+Every comparison below uses that rule: a plan value of `""` against a state of null, or the reverse,
+is no change, and a refresh that reads no date keeps a prior `""`.
 
 **Update document.** `AnsibleScheduleUpdateOptions` gains `StartDateTime` and `EndDateTime` of a
 nullable type that tells three cases apart: not sent, `null`, and a value. `scheduleUpdateAttributes`
 writes `null` for a cleared date and leaves an unsent one out, which the API reads as "leave it"
 (`schedules.go:143`). The resource's `Update` sends a date only when its planned value differs from
-state, as it does for the other attributes (`changedStringPtr`), and a removed date is a null plan
-value against a non-null state.
+state under the empty-date rule: a planned date sends that value, and a planned null or `""` against a
+stored date sends `null`. An empty string is never sent.
 
 **Plan.** Both dates lose `RequiresReplace`, and `scheduleReplacementPlanned` stops counting them, so
-`replacementRefusals` no longer runs for a date change. An update that changes only the dates calls
-the update; `Update`'s condition that decides whether to send a PATCH includes them.
+`replacementRefusals` no longer runs for a date change. `Update`'s condition that decides whether to
+send a PATCH includes the dates. `TestSchedulePlanRefusesLegacyConfigReplacement`, which uses a date
+change as its replacement, changes the type instead.
 
-**Refresh of the dates.** The read returns each date in RFC 3339 UTC to the second
-(`backend/internal/api/v2/jsonapi/time.go:15-17`), which may be spelled differently from the
-configured value. On refresh the provider keeps the state's string when it names the same instant, to
-the second, as the API's value, and otherwise takes the API's value, so a
-date changed outside Terraform appears as drift and a reformatted spelling does not. A date the API
-does not return reads as null.
+**Refresh of the dates.** The read returns each date in RFC 3339 UTC to the whole second
+(`backend/internal/api/v2/jsonapi/time.go:15-17`). On refresh the provider keeps the state's string
+when it names the same instant as the API's value, compared to the second, and otherwise takes the
+API's value, so a date changed outside Terraform appears as drift and a stored offset spelling does
+not. A configuration that changes only the spelling of a date plans an update, which sends the same
+instant and changes nothing on the server; that is the ordinary behavior of a string attribute.
 
 **Workflow.** The client reads `relationships.workflow.data.id` into `AnsibleSchedule.WorkflowID`. The
 refresh treats `workflow_id` like the other targets (`refreshTarget`), and the import reads it with the
-others, so the import refusal and its test `TestAccStackweaverAnsibleSchedule_importWorkflowRefused`
-are removed. `scheduleTargetPaths` gains `workflow_id: /ansible/workflows/`, so a planned replacement
-checks a configured workflow as it checks the other targets.
+others, so the import refusal goes. `scheduleTargetPaths` gains `workflow_id: /ansible/workflows/`, and
+`ScheduleTargetOrganization` gains a `workflow_id` case that reads the workflow's `organization`
+relationship, a UUID like an inventory's. A workflow deleted outside Terraform clears `workflow_id` on
+refresh; a configuration that still names it then needs a replacement, and the target check refuses
+the plan because the workflow is missing, so the schedule and its run history stay as they are, as
+they do for a deleted job template (`resource_stackweaver_ansible_schedule_test.go:1687-1709`).
 
 **Older APIs.** A read from Stackweaver before 5.157.0 has no workflow relationship for any schedule.
 Treating that absence as a deleted workflow would plan a replacement of every workflow schedule. The
@@ -146,47 +171,57 @@ need no such guard: older APIs return them too.
 **Inventory source.** `sync_schedule` leaves the model, the schema, the create and update options and
 the read. A configuration that sets it fails at plan with Terraform's unsupported argument error,
 which names the argument. Stored state that holds it loads, because the framework ignores attributes
-the schema lacks.
+the schema lacks. The commit that removes it names the replacement in its subject, so the release
+note goreleaser generates from commit subjects carries the migration:
+"remove sync_schedule from stackweaver_ansible_inventory_source; use stackweaver_ansible_schedule
+with type inventory_source". The README and the inventory source page say the same.
 
 **Concurrency, retry and upgrade.** A date update is one PATCH, as the other in-place attributes are,
 and Stackweaver applies it under the schedule's row lock. A retried apply resends the same values, and
 the API keeps a due run when the sent timing equals the stored timing. Upgrading the provider over
-existing state plans no change for a schedule whose dates and workflow match the API. Downgrading
-puts `RequiresReplace` back on the dates; state written by this version is still valid for it.
+existing state plans no change for a schedule whose dates and workflow match the API, and for an
+inventory source whose state holds `sync_schedule`. Downgrading puts `RequiresReplace` back on the
+dates; state written by this version is still valid for it.
 
 ## Acceptance Criteria
 
 - [ ] AC-01: Changing `start_date_time` or `end_date_time` of an existing schedule updates it in place:
-  the plan shows an update, not a replacement, and after apply the schedule keeps its ID and run count
-  and the API returns the new date.
-- [ ] AC-02: Removing `start_date_time` or `end_date_time` from the configuration clears that date in
-  place, and the API then returns no value for it.
-- [ ] AC-03: A date changed outside Terraform shows as a planned update on the next plan, while a
-  configured date the API returns in another spelling of the same instant plans no change.
+  the plan shows an update, not a replacement, and after apply the schedule keeps its ID and its run
+  count and the API returns the new date.
+- [ ] AC-02: Removing either date from the configuration, or setting it to `""`, clears that date in
+  place while the other date stays, and the API then returns no value for it. A schedule configured
+  with `""` dates plans no change after an upgrade from the published provider.
+- [ ] AC-03: A date changed outside Terraform by a second or more shows as a planned in-place update
+  of that date on the next plan, while a stored date the API returns in another spelling of the same
+  instant plans no change.
 - [ ] AC-04: A workflow schedule imports by ID with its `workflow_id`, and a matching configuration then
   plans no change.
-- [ ] AC-05: After the schedule's workflow is deleted, the next plan for a configuration that still names
-  it plans a replacement and checks the workflow as it checks other targets.
+- [ ] AC-05: After the schedule's workflow is deleted outside Terraform, the next plan for a
+  configuration that still names it fails with the missing-target refusal, and the schedule keeps its
+  ID and run count. A replacement to a workflow of the same organization passes the target check, and
+  one of another organization is refused.
 - [ ] AC-06: Against a schedule read without `recent-run-counts`, `workflow_id` keeps its state value
   and the ID-only import of a workflow schedule is refused as it is today.
 - [ ] AC-07: `stackweaver_ansible_inventory_source` has no `sync_schedule`: a configuration that sets it
-  fails at plan with the unsupported argument error, and state that holds it loads and plans no
-  change.
-- [ ] AC-08: The schedule and inventory source specs, website pages and example describe the changes,
-  and the README names Stackweaver 5.157.0 as the minimum for them.
+  fails at plan with the unsupported argument error, and an inventory source created by the published
+  provider plans no change after the upgrade.
+- [ ] AC-08: The schedule and inventory source specs, website pages and example describe the changes;
+  the README names Stackweaver 5.157.0 as the minimum for them; the README, the inventory source page
+  and the removing commit's subject tell users to use `stackweaver_ansible_schedule` with
+  `type = "inventory_source"`.
 
 ## Test Plan
 
 | Criterion | Proof |
 | --- | --- |
-| AC-01 | Acceptance test `TestAccStackweaverAnsibleSchedule_windowInPlace` against a slot on 5.157.0 or later: create with both dates, change each, `plancheck.ExpectResourceAction` update, ID unchanged, API read returns the new dates. Unit test on `newScheduleUpdateAttributes` for a changed date. |
-| AC-02 | The same acceptance test removes one date and reads the API; unit test that a cleared date marshals as `null` and an unsent one is absent. |
-| AC-03 | The same acceptance test changes a date through the API and expects a non-empty plan; a step with an offset spelling of the stored instant expects an empty plan. |
-| AC-04 | Acceptance test `TestAccStackweaverAnsibleSchedule_importWorkflow`: create a workflow and its schedule outside the configuration, import by ID, `ImportStateVerify`, then an empty plan. Replaces `TestAccStackweaverAnsibleSchedule_importWorkflowRefused`. |
-| AC-05 | Acceptance test `TestAccStackweaverAnsibleSchedule_deletedWorkflow`: delete the workflow through the API, expect a planned replacement and the target check's refusal for the missing workflow. |
-| AC-06 | Unit tests on the refresh and import with a read fixture that has no `recent-run-counts`: `workflow_id` kept, import refused. |
-| AC-07 | Acceptance test `TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved`: a configuration with `sync_schedule` expects the unsupported argument error; a unit test loads raw state that holds `sync_schedule` through the resource's schema. |
-| AC-08 | Review of the changed files against this document; `go build ./... && go vet ./...`, `make test` and `golangci-lint run` pass. |
+| AC-01 | Acceptance test `TestAccStackweaverAnsibleSchedule_windowInPlace` against a slot on 5.157.0 or later: create a schedule with both dates, run it once through `actions/run-now` so its run count is 1, change each date in turn with `plancheck.ExpectResourceAction` update, and check the ID, a run count of 1 and the API's dates. Unit test on `newScheduleUpdateAttributes` for a changed date. |
+| AC-02 | The same acceptance test removes the start date and checks that the API has no start and keeps the end, then sets the end to `""` and checks the API has no end. Unit tests: a cleared date marshals as `null`, an unsent one is absent, and `""` against null is no change. Acceptance test `TestAccStackweaverAnsibleSchedule_upgradeEmptyDates`: the published provider creates a schedule with `""` dates, the new provider plans `plancheck.ExpectEmptyPlan`. |
+| AC-03 | The same acceptance test changes the end date through the API by one hour and expects an update of `end_date_time` only (`plancheck.ExpectResourceAction` update and `ExpectKnownValue` on the planned date); a unit test on the refresh keeps a stored `+02:00` spelling when the API returns the same instant in UTC. |
+| AC-04 | Acceptance test `TestAccStackweaverAnsibleSchedule_importWorkflow`: create a workflow and its schedule through the API, import by ID with `ImportStatePersist` and an `ImportStateCheck` of the schedule and workflow IDs, then a step with the matching configuration expects `plancheck.ExpectEmptyPlan`. Replaces `TestAccStackweaverAnsibleSchedule_importWorkflowRefused`. |
+| AC-05 | Acceptance test `TestAccStackweaverAnsibleSchedule_deletedWorkflow`: delete the workflow through the API, expect the plan to fail with the missing-target error, then read the schedule through the API and check its ID and run count. Unit tests on `ScheduleTargetOrganization` for `workflow_id`, and on the replacement check with a workflow of the same organization (passes) and of another (refused). |
+| AC-06 | `TestScheduleImportRefusesWorkflow` (`resource_stackweaver_ansible_schedule_read_test.go`) keeps its read fixture without `recent-run-counts` and still expects the refusal; a new unit test with the same fixture checks a managed refresh keeps `workflow_id`; a fixture with `recent-run-counts` and a workflow relationship reads it. |
+| AC-07 | Acceptance test `TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved`: the published provider creates a source without `sync_schedule`, the new provider with the same configuration expects `plancheck.ExpectEmptyPlan`, and a configuration with `sync_schedule` expects the unsupported argument error. |
+| AC-08 | Review of the changed files and the commit subject against this document; `go build ./... && go vet ./...`, `make test` and `golangci-lint run` pass. |
 
 ## Tasks
 
@@ -196,11 +231,15 @@ None yet; written once the document is planned.
 
 None.
 
+## Deferred
+
+- D-01: drift detection for a date changed outside Terraform by less than a second. From: R-1 F-05, stated limit. Verdict: pending.
+
 ## Review Log
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-21 | R-1 | spec | `11c3c09` | gpt-6.2-sol | procedural | 5 blocking, 5 should-fix, 1 nit |
+| 2026-12-21 | R-1 | spec | `11c3c09` | gpt-6.2-sol | procedural | 5 blocking, 5 should-fix, 1 nit; all applied in the next commit, F-05 as a stated limit (D-01) |
 
 ### R-1
 
