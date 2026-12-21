@@ -200,6 +200,86 @@ None.
 
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | R-1 | spec | `11c3c09` | gpt-6.2-sol | procedural | 5 blocking, 5 should-fix, 1 nit |
+
+### R-1
+
+FINDING: F-01
+KIND: factual
+SEVERITY: blocking
+WHERE: Design, Workflow. AC-05 and its Test Plan row. Frontmatter `covers`.
+EVIDENCE: Adding `workflow_id` to `scheduleTargetPaths` activates `scheduleTargetOrganizationRefusal` (`internal/provider/resource_stackweaver_ansible_schedule.go:495-512`). However, `internal/stackweaver/schedule_target_org.go:26-46` has no workflow case and returns an error. Valid workflow replacements would consequently fail. Stackweaver at `f97719948`, `backend/internal/api/v2/handlers/ansible/workflows.go:1194-1197`, returns the workflow's organization relationship directly.
+PROPOSAL: Extend the organization lookup to workflows, include its implementation in `covers`, and prove that same-organization replacements pass while foreign-organization replacements are refused.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary. Design, Update document, Refresh of the dates, Concurrency, retry and upgrade. AC-02 and AC-03.
+EVIDENCE: The current schema accepts empty date strings, and the create document omits them (`internal/provider/resource_stackweaver_ansible_schedule.go:1016-1024`, `internal/stackweaver/ansible_schedule.go:138-139`). The proposed refresh converts an absent date to null, leaving an existing configuration containing `""` with a difference. Sending that empty string through PATCH fails the API's RFC 3339 validation (`f97719948:backend/internal/api/v2/handlers/ansible/schedules.go:150-162`).
+PROPOSAL: Define compatible handling of explicit empty strings on refresh and update, including existing state. Prove that upgrading a schedule configured with an empty date produces no persistent difference or rejected update.
+
+FINDING: F-03
+KIND: factual
+SEVERITY: blocking
+WHERE: Test Plan, AC-04.
+EVIDENCE: The proposed test creates the schedule outside Terraform and then uses `ImportStateVerify`. Terraform Plugin Testing v1.16.0, `helper/resource/testing_new_import_state.go:299-355`, compares imported resources against prior Terraform state and fails when the imported ID is absent there. `helper/resource/testing.go:759-763` also establishes that imported state is discarded unless `ImportStatePersist` is enabled.
+PROPOSAL: Use an explicit import-state check for the expected schedule and workflow IDs, persist the imported state, and check an empty plan against that state.
+
+FINDING: F-04
+KIND: factual
+SEVERITY: blocking
+WHERE: Context, Owner summary and Background. Scope, workflow readback. Design, Workflow. AC-05 and its Test Plan row.
+EVIDENCE: AC-05 requires a planned replacement for a deleted workflow, while its proof also requires the missing-target refusal. The existing target guard returns an error diagnostic before a replacement plan succeeds (`internal/provider/resource_stackweaver_ansible_schedule.go:505-510`). The equivalent existing acceptance test expects a failed plan and checks that the original schedule remains intact (`resource_stackweaver_ansible_schedule_test.go:1687-1709`).
+PROPOSAL: Specify that refresh clears the deleted workflow and the resulting replacement requirement causes planning to fail safely. Verify the refusal and preservation of the original schedule and its run record.
+
+FINDING: F-05
+KIND: factual
+SEVERITY: blocking
+WHERE: Design, Refresh of the dates. AC-03 and its Test Plan row.
+EVIDENCE: The API accepts RFC 3339 timestamps containing fractional seconds but formats responses to whole seconds (`f97719948:backend/internal/api/v2/handlers/ansible/schedules.go:158-162`, `backend/internal/api/v2/jsonapi/time.go:15-17`). A change from `08:00:00Z` to `08:00:00.500Z` is therefore invisible to the proposed refresh, although the scheduler compares window boundaries as full instants (`core/services/ansible/scheduler.go:910-913`). AC-03 promises detection of externally changed dates without stating this precision limit.
+PROPOSAL: Resolve the precision contract explicitly and align the drift criterion with the observable API contract. Record the owner's decision if accepting whole-second drift detection limits the requested outcome.
+
+FINDING: F-06
+KIND: factual
+SEVERITY: should-fix
+WHERE: Frontmatter `covers`. Design, Plan and Older APIs. Test Plan, AC-06.
+EVIDENCE: `internal/provider/resource_stackweaver_ansible_schedule_modifyplan_test.go:128-149` uses a date change to prove the legacy-config replacement guard. This test must change when dates cease requiring replacement. The existing workflow import and refresh regression is in `resource_stackweaver_ansible_schedule_read_test.go:282-305`. Neither file is covered.
+PROPOSAL: Include both files in `covers`, adapt the replacement test to a genuine replacement, and retain the old-API workflow regression alongside the new read tests.
+
+FINDING: F-07
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan, AC-01, AC-02 and AC-03.
+EVIDENCE: AC-01 requires preservation of the run count, but its proof checks only the resource ID and dates. AC-02's proof removes one unspecified date, allowing a broken clearing path for the other date to pass. AC-03 accepts any non-empty plan, including a replacement.
+PROPOSAL: Establish a nonzero run count and verify its preservation. Prove clearing each date independently and assert that external date drift produces an update with the expected changed attribute.
+
+FINDING: F-08
+KIND: factual
+SEVERITY: should-fix
+WHERE: Design, Refresh of the dates. Test Plan, AC-03.
+EVIDENCE: The design preserves a prior state's spelling when the API returns an equivalent instant. The test row also expects an empty plan after a configuration step uses an offset spelling of an already stored instant. The current schema uses ordinary string attributes (`internal/provider/resource_stackweaver_ansible_schedule.go:1016-1024`), so the latter scenario requires behavior beyond the proposed refresh rule.
+PROPOSAL: Establish the offset spelling in configuration before applying and refreshing it. If changing the configured spelling itself must produce an empty plan, define and test that behavior separately.
+
+FINDING: F-09
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan, AC-07.
+EVIDENCE: Loading raw state through the schema establishes that the obsolete attribute can be discarded. It cannot establish the criterion's promised empty Terraform plan after upgrading. The pinned `conventions/testing.md`, Test against the real system, requires verification from representative previous-release state for persistent schema changes.
+PROPOSAL: Add an upgrade scenario using previous-release inventory source state containing `sync_schedule`. Remove the argument from configuration and assert an empty plan with the new provider.
+
+FINDING: F-10
+KIND: factual
+SEVERITY: should-fix
+WHERE: Context, Owner summary. Scope, inventory source and documentation. AC-08 and its Test Plan row.
+EVIDENCE: Issue [#81](https://github.com/vhco-pro/terraform-provider-stackweaver/issues/81) explicitly requires release notes directing users to `stackweaver_ansible_schedule` with `type = "inventory_source"`. The owner summary promises this guidance, but the normative documentation requirements and proof omit it.
+PROPOSAL: Include the migration guidance in the documentation criterion and require it in the release note text.
+
+FINDING: F-11
+KIND: factual
+SEVERITY: nit
+WHERE: Context, Owner summary.
+EVIDENCE: The summary says a replacement creates an enabled schedule. The current provider already creates disabled schedules when `enabled = false` is configured (`internal/provider/resource_stackweaver_ansible_schedule.go:1258-1276`).
+PROPOSAL: Qualify the enabled-state statement to reflect the existing default and explicit configuration behavior.
 
 ## Sources
 
