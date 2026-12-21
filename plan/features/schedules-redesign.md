@@ -268,6 +268,51 @@ None.
 | 2026-12-21 | R-2 | spec | `8e68081` | claude-opus-5-5 | procedural | 1 nit, no blocking or should-fix; host vh-adlc-reviewer route under the owner's standing decision while vh-adlc#378 is open (the Codex run returned nothing) |
 | 2026-12-21 | R-2 | spec | `8e68081` | n/a | n/a | accepted by owner |
 | 2026-12-21 | R-3 | implementation | `5d8bf00` | claude-opus-5-5 | procedural | every criterion met, no findings; host vh-adlc-reviewer route under the owner's standing decision while vh-adlc#378 is open; acceptance tests run against Stackweaver worktree slot 13 |
+| 2026-12-21 | R-4 | implementation | `53dd3e7` | claude-opus-5-5 | procedural | every criterion met, no findings; reviewed after the refactor that cleared CI's whole-module nestif lint; host vh-adlc-reviewer route under the owner's standing decision while vh-adlc#378 is open |
+
+### R-4
+
+TARGET: 53dd3e7498d66530b9ffc023e979ce9a62cabe9f
+
+CRITERION: AC-01 Changing `start_date_time` or `end_date_time` of an existing schedule updates it in place: the plan shows an update, not a replacement, and after apply the schedule keeps its ID and its run count and the API returns the new date.
+VERDICT: met
+EVIDENCE: I ran `/tmp/sched-review/acc13/acc-env.sh go test ./internal/provider/ -run 'TestAccStackweaverAnsibleSchedule_(windowInPlace|upgradeEmptyDates|importWorkflow|deletedWorkflow)$|TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved$' -count=1 -v` against slot 13 (Stackweaver 58802091f) at target 53dd3e7. Result: `--- PASS: TestAccStackweaverAnsibleSchedule_windowInPlace (39.34s)`. The test runs the schedule once through `actions/run-now`, then changes the start and then the end. Each step asserts `plancheck.ExpectResourceAction(update)`, an unchanged id, an API `run-count` of 1 and the new dates read from the API. In the code, both dates no longer carry `forceNewString`, and `scheduleReplacementPlanned` checks only the type and the targets. Under `go test -v`, `TestAnsibleScheduleUpdateSendsDates` and `TestScheduleDateChangeIsNoReplacement` pass. Since R-3, 53dd3e7 only moves code: comparing removed and added lines shows the refresh branch moved unchanged into `scheduleRefreshRead`. Limitations: none.
+
+CRITERION: AC-02 Removing either date from the configuration, or setting it to `""`, clears that date in place while the other date stays, and the API then returns no value for it. A schedule configured with `""` dates plans no change after an upgrade from the published provider.
+VERDICT: met
+EVIDENCE: Same run, target 53dd3e7. `_windowInPlace` passed. Removing the start planned an update, and the API then returned no start while keeping the end `2027-11-30T00:00:00Z`. Setting the end to `""` planned an update, and the API then returned neither date. Result: `--- PASS: TestAccStackweaverAnsibleSchedule_upgradeEmptyDates (15.17s)`. Provider 0.10.1 created the schedule with `""` dates, and this provider's plan met `plancheck.ExpectEmptyPlan`. Unit tests pass. `TestAnsibleScheduleUpdateSendsDates` sends a cleared date as `null`, checked against the exact PATCH body. `TestScheduleDateChangeIsNoReplacement` treats `""` against null as no change and a removed date as a change. `TestScheduleRefreshDates` keeps a prior `""` when the API has no date. Limitations: end to end, the start is cleared only by removal and the end only by `""`. Both dates go through the same `changedDatePtr` and `scheduleDateNone`, and the unit tests cover both forms.
+
+CRITERION: AC-03 A date changed outside Terraform by a second or more shows as a planned in-place update of that date on the next plan, while a stored date the API returns in another spelling of the same instant plans no change.
+VERDICT: met
+EVIDENCE: Same run, target 53dd3e7. The last step of `_windowInPlace` PATCHes `end-date-time` through the API. The next plan met three checks: `ExpectResourceAction(update)`, `ExpectKnownValue(end_date_time, "")` and `ExpectKnownValue(start_date_time, null)`. After the apply, the API returns no dates. `--- PASS: TestScheduleRefreshDates`: stored `2027-01-01T08:00:00+02:00` and stored `06:00:00.600Z` are both kept against an API value of `06:00:00Z`, and a stored `09:00:00Z` takes the API value. `refreshDate` truncates both instants to the whole second before comparing them. Limitations: the end-to-end drift case differs by months. The one-second boundary is covered only at unit level through `refreshDate`'s comparison. Sub-second drift is the stated limit D-01.
+
+CRITERION: AC-04 A workflow schedule imports by ID with its `workflow_id`, and a matching configuration then plans no change.
+VERDICT: met
+EVIDENCE: Same run, target 53dd3e7. Result: `--- PASS: TestAccStackweaverAnsibleSchedule_importWorkflow (5.12s)`. A workflow and its schedule are created through the API and imported by schedule id with `ImportStatePersist`. `ImportStateCheck` asserts the id, `workflow_id` equal to the created workflow, and `type` workflow. The next step, with the matching configuration, meets `plancheck.ExpectEmptyPlan`. The import case of `TestScheduleRefreshReadsWorkflow` passes. Against Stackweaver f97719948, `schedules.go:420-422` relates `ansible-workflows`, and `writeScheduleDocument` calls `applyRecentRuns`, which always sets `recent-run-counts`. Limitations: none.
+
+CRITERION: AC-05 After the schedule's workflow is deleted outside Terraform, the next plan for a configuration that still names it fails with the missing-target refusal, and the schedule keeps its ID and run count. A replacement to a workflow of the same organization passes the target check, and one of another organization is refused.
+VERDICT: met
+EVIDENCE: Same run, target 53dd3e7. Result: `--- PASS: TestAccStackweaverAnsibleSchedule_deletedWorkflow (4.46s)`. After `DELETE /ansible/workflows/<id>`, the plan fails matching `Schedule\s+target\s+not\s+found`. The test then GETs the same schedule id: it answers 200 with the `run-count` read before the deletion. Result: `--- PASS: TestSchedulePlanChecksWorkflowOrganization`. A same-organization workflow passes, and another organization's is refused with "Schedule target in another organization". `--- PASS: TestScheduleTargetOrganizationWorkflow` covers the client's `workflow_id` case, which reads the `organization` relationship of `/ansible/workflows/<id>`. That relationship is a UUID in `formatWorkflowResponse` at f97719948. Limitations: the stored run count is 0, because Stackweaver refuses run-now on an empty workflow. Run-count preservation therefore rests on the same id answering with an unchanged count, not on a nonzero count.
+
+CRITERION: AC-06 Against a schedule read without `recent-run-counts`, `workflow_id` keeps its state value and the ID-only import of a workflow schedule is refused as it is today.
+VERDICT: met
+EVIDENCE: I ran `go test ./internal/provider/ -v -run '...TestScheduleRefreshReadsWorkflow|TestScheduleImportRefusesWorkflow...'` at target 53dd3e7, and both pass. In the "older API" case the read has no `recent-run-counts` and no workflow, and `workflow_id` keeps `wf-1` from state. `TestScheduleImportRefusesWorkflow` uses a read fixture without `recent-run-counts` and still gets the import refusal. `TestAnsibleScheduleReadsWorkflowAndRecentRuns` passes and reads `HasRecentRuns` false for the older shape. In the code, `Read` gates the refusal on `!schedule.HasRecentRuns`, and `scheduleRefreshRead` gates both the workflow refresh and the import read on `s.HasRecentRuns`. Limitations: unit level only. No Stackweaver older than 5.157.0 is available here, so the fixtures reproduce the older read shape.
+
+CRITERION: AC-07 `stackweaver_ansible_inventory_source` has no `sync_schedule`: a configuration that sets it fails at plan with the unsupported argument error, and an inventory source created by the published provider plans no change after the upgrade.
+VERDICT: met
+EVIDENCE: Same acceptance run, target 53dd3e7. Result: `--- PASS: TestAccStackweaverAnsibleInventorySource_syncScheduleRemoved (23.59s)`. Provider 0.10.1 creates the source, and this provider's plan then meets `ExpectEmptyPlan`. A configuration with `sync_schedule = "0 * * * *"` fails matching `Unsupported\s+argument`. `TestInventorySourceSendsNoSyncSchedule` passes: no `sync-schedule` key appears in the create or update document. The diff removes the field from the model, the schema, the create and update calls, the client options and the read. Outside `plan/`, `grep -rn sync_schedule` finds the name only in migration text (README, inventory source page, spec note) and in tests. Limitations: none.
+
+CRITERION: AC-08 The schedule and inventory source specs, website pages and example describe the changes; the README names Stackweaver 5.157.0 as the minimum for them; the README, the inventory source page and the removing commit's subject tell users to use `stackweaver_ansible_schedule` with `type = "inventory_source"`.
+VERDICT: met
+EVIDENCE: I read `git diff origin/main..53dd3e7` for README.md, both `spec/resources/` files, both `website/docs/r/` pages and `examples/resources/stackweaver_ansible_schedule/resource.tf`. Together they describe:
+- in-place, clearable dates;
+- the workflow read and import on 5.157.0 and later;
+- the removed `sync_schedule` and its migration.
+README.md:109 says "works with Stackweaver 5.157.0 and later", and README.md:114 tells users to sync with a `stackweaver_ansible_schedule` of `type = "inventory_source"`. The inventory source page has a "Sync on a schedule" section with that resource. `git log -1 --format=%s d4632a5` prints "feat(provider): remove sync_schedule from stackweaver_ansible_inventory_source; use stackweaver_ansible_schedule with type inventory_source". At 53dd3e7, all three checks pass:
+- `go build ./... && go vet ./...`;
+- `make test`, ok for `internal/stackweaver` and `internal/provider`;
+- `golangci-lint run --config .golangci.yml` over the whole module, 0 issues.
+Limitations: I checked the documentation by reading it. The local golangci-lint is v2.14.0, while CI pins v2.15.0.
 
 ### R-3
 
