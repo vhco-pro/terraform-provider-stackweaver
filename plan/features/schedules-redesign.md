@@ -240,6 +240,16 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | R-1 | spec | `11c3c09` | gpt-6.2-sol | procedural | 5 blocking, 5 should-fix, 1 nit; all applied in the next commit, F-05 as a stated limit (D-01) |
+| 2026-12-21 | R-2 | spec | `8e68081` | claude-opus-5-5 | procedural | 1 nit, no blocking or should-fix; host vh-adlc-reviewer route under the owner's standing decision while vh-adlc#378 is open (the Codex run returned nothing) |
+
+### R-2
+
+FINDING: F-01
+KIND: judgement
+SEVERITY: nit
+WHERE: Design, Refresh of the dates. Scope, the second `Not handled:` line. AC-03.
+EVIDENCE: The design says the refresh keeps the state's string "when it names the same instant as the API's value, compared to the second", but it does not say how a stored value with fractional seconds is reduced to whole seconds. The API truncates: `jsonapi.FormatTime` is `t.UTC().Format(time.RFC3339)` (`backend/internal/api/v2/jsonapi/time.go:15-17` at `f97719948`), and that format drops the fraction without rounding. The PATCH and create accept fractional seconds through `time.Parse(time.RFC3339, ...)` (`schedules.go:150-162`). Take a configured `2027-01-01T08:00:00.600Z`. The API stores it and reads back `08:00:00Z`. An implementation that rounds the state value gets `08:00:01` and reports drift, and every plan after that sends the same instant again. An implementation that truncates keeps the state's string and plans no change. Few users write fractional seconds, so few would hit this.
+PROPOSAL: Replace "compared to the second" with "after truncating both instants to the whole second, as the API formats them". Add a fractional-second case to the AC-03 refresh unit test.
 
 ### R-1
 
