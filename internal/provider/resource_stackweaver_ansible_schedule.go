@@ -1484,53 +1484,60 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 	if echoPlan {
 		scheduleKeepPlanned(&m, prior)
 	} else {
-		// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
-		// of it (R-29 F-02).
-		lv, _ := scheduleLaunchValuesLenient(context.Background(), s.Config)
-		m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
-		// A configured typed null, such as tomap(null), stays while Stackweaver stores no extra_vars, so the
-		// plan settles (R-15).
-		if lv.ExtraVars.IsNull() && !prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && prior.ExtraVars.IsUnderlyingValueNull() {
-			m.ExtraVars = prior.ExtraVars
-		}
-		// A stored extra_vars equal to the prior value as JSON keeps the prior value's type (#55, D3).
-		if raw, ok := s.Config["extra_vars"].(map[string]any); ok && !lv.ExtraVars.IsNull() &&
-			!prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && ansibleVarsEqual(prior.ExtraVars, raw) {
-			m.ExtraVars = prior.ExtraVars
-		}
-		// The API echoes inventory-id while the inventory exists and omits it once the
-		// inventory is deleted (the foreign key clears it), so a refresh reads it: a
-		// configuration still naming the deleted inventory then plans a replacement.
-		m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
-		// The API clears a target when it is deleted and omits its relationship, so the other
-		// targets it exposes are read too: a deleted job template, inventory source, playbook or
-		// workflow then plans a replacement (R-17 F-02). Only a read that carries recent-run-counts
-		// (Stackweaver 5.157.0 and later) relates the workflow; from an older API workflow_id stays as
-		// state has it, or every workflow schedule would plan a replacement.
-		m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
-		m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
-		m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
-		if s.HasRecentRuns {
-			m.WorkflowID = refreshTarget(prior.WorkflowID, stringOrNull(s.WorkflowID))
-		}
-		// The dates update in place, so a refresh reads them; the same instant keeps its stored
-		// spelling (refreshDate).
-		m.StartDateTime = refreshDate(prior.StartDateTime, s.StartDateTime)
-		m.EndDateTime = refreshDate(prior.EndDateTime, s.EndDateTime)
-		// Import begins with only an ID. Read the target from the service so a matching
-		// configuration does not replace the schedule.
-		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
-			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() && prior.InventoryID.IsNull() {
-			m.JobTemplateID = stringOrNull(s.JobTemplateID)
-			m.InventorySourceID = stringOrNull(s.InventorySourceID)
-			m.PlaybookID = stringOrNull(s.PlaybookID)
-			m.InventoryID = stringOrNull(s.InventoryID)
-			if s.HasRecentRuns {
-				m.WorkflowID = stringOrNull(s.WorkflowID)
-			}
-		}
+		scheduleRefreshRead(&m, s, prior)
 	}
 	return m
+}
+
+// scheduleRefreshRead applies a refresh's reads to m: the launch values, each target the API returns
+// and both dates, keeping the prior spelling of an unchanged value, and on an ID-only import the
+// target as Stackweaver stores it.
+func scheduleRefreshRead(m *modelStackweaverAnsibleSchedule, s *stackweaver.AnsibleSchedule, prior modelStackweaverAnsibleSchedule) {
+	// Each launch value reads on its own; one of the wrong type reads as unset, and Read warns
+	// of it (R-29 F-02).
+	lv, _ := scheduleLaunchValuesLenient(context.Background(), s.Config)
+	m.ExtraVars, m.Limit, m.Tags, m.SkipTags = lv.ExtraVars, lv.Limit, lv.Tags, lv.SkipTags
+	// A configured typed null, such as tomap(null), stays while Stackweaver stores no extra_vars, so the
+	// plan settles (R-15).
+	if lv.ExtraVars.IsNull() && !prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && prior.ExtraVars.IsUnderlyingValueNull() {
+		m.ExtraVars = prior.ExtraVars
+	}
+	// A stored extra_vars equal to the prior value as JSON keeps the prior value's type (#55, D3).
+	if raw, ok := s.Config["extra_vars"].(map[string]any); ok && !lv.ExtraVars.IsNull() &&
+		!prior.ExtraVars.IsNull() && !prior.ExtraVars.IsUnknown() && ansibleVarsEqual(prior.ExtraVars, raw) {
+		m.ExtraVars = prior.ExtraVars
+	}
+	// The API echoes inventory-id while the inventory exists and omits it once the
+	// inventory is deleted (the foreign key clears it), so a refresh reads it: a
+	// configuration still naming the deleted inventory then plans a replacement.
+	m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
+	// The API clears a target when it is deleted and omits its relationship, so the other
+	// targets it exposes are read too: a deleted job template, inventory source, playbook or
+	// workflow then plans a replacement (R-17 F-02). Only a read that carries recent-run-counts
+	// (Stackweaver 5.157.0 and later) relates the workflow; from an older API workflow_id stays as
+	// state has it, or every workflow schedule would plan a replacement.
+	m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
+	m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
+	m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
+	if s.HasRecentRuns {
+		m.WorkflowID = refreshTarget(prior.WorkflowID, stringOrNull(s.WorkflowID))
+	}
+	// The dates update in place, so a refresh reads them; the same instant keeps its stored
+	// spelling (refreshDate).
+	m.StartDateTime = refreshDate(prior.StartDateTime, s.StartDateTime)
+	m.EndDateTime = refreshDate(prior.EndDateTime, s.EndDateTime)
+	// Import begins with only an ID. Read the target from the service so a matching
+	// configuration does not replace the schedule.
+	if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
+		prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() && prior.InventoryID.IsNull() {
+		m.JobTemplateID = stringOrNull(s.JobTemplateID)
+		m.InventorySourceID = stringOrNull(s.InventorySourceID)
+		m.PlaybookID = stringOrNull(s.PlaybookID)
+		m.InventoryID = stringOrNull(s.InventoryID)
+		if s.HasRecentRuns {
+			m.WorkflowID = stringOrNull(s.WorkflowID)
+		}
+	}
 }
 
 // scheduleStringChanged reports whether a known planned value differs from state; an unknown one
