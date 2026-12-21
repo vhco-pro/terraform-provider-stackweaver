@@ -197,6 +197,23 @@ None.
 | Date | Review | Kind | Commit | Model | Isolation | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | R-1 | spec | `40f71be` | claude-opus-5-5 | procedural | 3 findings: 1 blocking, 1 should-fix, 1 nit |
+| 2026-12-21 | R-2 | spec | `bebe2a9` | claude-opus-5-5 | procedural | 2 findings: 1 should-fix, 1 nit |
+
+### R-2
+
+FINDING: F-01
+KIND: factual
+SEVERITY: should-fix
+WHERE: Test Plan (AC-06 row)
+EVIDENCE: The revision at bebe2a9 adds a free-text pattern to the AC-06 row: "a `resource.UnitTest` step with an empty `conditions` list expects a plan error matching `(?s)conditions.*at\s+least\s+1`". The pinned conventions/feature-documents.md (Test plan) says: "A proof that judges free text with a pattern lists its must-pass and must-fail examples in the row." The row lists neither. This is new in the diff since R-1 at 40f71be, which had no pattern. The pattern itself looks right for the framework's `listvalidator.SizeAtLeast` message ("Attribute conditions list must contain at least 1 elements, got: 0"), and `\s+` allows for Terraform wrapping the line. The examples are still needed so a reviewer can confirm the pattern and so it does not also match an unrelated error.
+PROPOSAL: Add the examples to the AC-06 row. Must pass: `Attribute conditions list must contain at least 1 elements, got: 0`, and the same message wrapped after "at". Must fail: `The argument "conditions" is required, but no definition was found.`, and a 422 detail from the API such as `conditions: a generic policy must pin sub to exactly one value`.
+
+FINDING: F-02
+KIND: factual
+SEVERITY: nit
+WHERE: Context (Owner summary, second paragraph)
+EVIDENCE: The R-1 F-01 revision makes `conditions` "required list of objects `{claim, values}` | `SizeAtLeast(1)`" (Design, Resource schema) and AC-06 now expects "a configuration without a condition fails at plan". The Owner summary still lists "the claim conditions" with the other managed settings and does not say that at least one is required. It also does not say that the API refuses a policy whose kind's identity claim is not pinned (`policy.go:233-235` at stackweaver 7c7142642, unchanged since b637e05bf). Its only mention of plan checks is "the plan checks" under Planned proof.
+PROPOSAL: Add one sentence to the Owner summary: a policy needs at least one condition, the provider checks this at plan, and the API refuses at apply any policy that does not pin the identity claim of its kind.
 
 ### R-1
 
