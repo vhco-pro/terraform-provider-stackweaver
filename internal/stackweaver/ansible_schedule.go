@@ -78,6 +78,10 @@ type AnsibleSchedule struct {
 	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
 	LastWorkItemID string
 	LastRunError   string
+	// HasRecentRuns is whether the read carried recent-run-counts, which every schedule read from
+	// Stackweaver 5.157.0 on does. Only such a read returns the workflow relationship, so only it can
+	// tell a deleted workflow from an API that never names one.
+	HasRecentRuns bool
 }
 
 // AnsibleScheduleCreateOptions are the fields accepted on create. Organization is
@@ -105,13 +109,17 @@ type AnsibleScheduleCreateOptions struct {
 }
 
 // AnsibleScheduleUpdateOptions are the in-place-updatable fields (a nil pointer /
-// nil Config leaves the field unchanged). Type/target/date-window are ForceNew.
+// nil Config leaves the field unchanged). Type and target are ForceNew.
 type AnsibleScheduleUpdateOptions struct {
 	Name           *string
 	Description    *string
 	CronExpression *string
 	Timezone       *string
 	Config         map[string]interface{}
+	// StartDateTime and EndDateTime set a date to an RFC 3339 value, or clear it with "", which is
+	// sent as null. A nil pointer leaves the date as it is.
+	StartDateTime *string
+	EndDateTime   *string
 }
 
 // scheduleCreateRequest is the JSON:API create envelope.
@@ -150,6 +158,20 @@ type scheduleUpdateAttributes struct {
 	CronExpression *string                 `json:"cron-expression,omitempty"`
 	Timezone       *string                 `json:"timezone,omitempty"`
 	Config         *map[string]interface{} `json:"config,omitempty"`
+	StartDateTime  *scheduleDate           `json:"start-date-time,omitempty"`
+	EndDateTime    *scheduleDate           `json:"end-date-time,omitempty"`
+}
+
+// scheduleDate is a date in an update document: an empty value is sent as null, which clears the
+// date, and any other value as the RFC 3339 string it holds.
+type scheduleDate string
+
+// MarshalJSON writes null for an empty date.
+func (d scheduleDate) MarshalJSON() ([]byte, error) {
+	if d == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(string(d))
 }
 
 // newScheduleUpdateAttributes builds the update attributes. A non-nil Config is always sent, an
@@ -165,12 +187,20 @@ func newScheduleUpdateAttributes(o AnsibleScheduleUpdateOptions) scheduleUpdateA
 		cfg := o.Config
 		a.Config = &cfg
 	}
+	if o.StartDateTime != nil {
+		d := scheduleDate(*o.StartDateTime)
+		a.StartDateTime = &d
+	}
+	if o.EndDateTime != nil {
+		d := scheduleDate(*o.EndDateTime)
+		a.EndDateTime = &d
+	}
 	return a
 }
 
 // scheduleJSONAPIResource mirrors the "schedules" resource object every verb
-// answers with (formatScheduleResponse). The server relates no workflow, so a
-// workflow target is not echoed back.
+// answers with (formatScheduleResponse). Stackweaver 5.157.0 and later relate the workflow; an older
+// server does not, so its workflow target is not echoed back.
 type scheduleJSONAPIResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
@@ -190,6 +220,8 @@ type scheduleJSONAPIResource struct {
 		RunCount       int            `json:"run-count"`
 		LastRunError   string         `json:"last-run-error"`
 		InventoryID    string         `json:"inventory-id"`
+		// RecentRunCounts is kept raw: only its presence is read (AnsibleSchedule.HasRecentRuns).
+		RecentRunCounts json.RawMessage `json:"recent-run-counts"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -198,6 +230,7 @@ type scheduleJSONAPIResource struct {
 		Playbook        jsonAPIRelationship `json:"playbook"`
 		LastJob         jsonAPIRelationship `json:"last-job"`
 		LastWorkItem    jsonAPIRelationship `json:"last-work-item"`
+		Workflow        jsonAPIRelationship `json:"workflow"`
 	} `json:"relationships"`
 }
 
@@ -235,6 +268,10 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		RunCount:       r.Attributes.RunCount,
 		LastRunError:   r.Attributes.LastRunError,
 		InventoryID:    r.Attributes.InventoryID,
+		HasRecentRuns:  len(r.Attributes.RecentRunCounts) > 0 && string(r.Attributes.RecentRunCounts) != "null",
+	}
+	if r.Relationships.Workflow.Data != nil {
+		s.WorkflowID = r.Relationships.Workflow.Data.ID
 	}
 	if r.Relationships.LastWorkItem.Data != nil {
 		s.LastWorkItemID = r.Relationships.LastWorkItem.Data.ID
