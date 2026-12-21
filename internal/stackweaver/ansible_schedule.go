@@ -27,9 +27,10 @@ const scheduleResourceType = "schedules"
 //   - Create sends a "schedules" document whose attributes carry the target ids
 //     and the date window.
 //   - Update sends a "schedules" document whose attributes are the in-place
-//     updatable ones (name, description, cron-expression, timezone, config).
-//     Each is optional and an omitted one is left as it is; the type, target and
-//     date window cannot change in place (they are ForceNew).
+//     updatable ones (name, description, cron-expression, timezone, config,
+//     start-date-time, end-date-time). Each is optional and an omitted one is left
+//     as it is, a null date is cleared; the type and target cannot change in
+//     place (they are ForceNew).
 //   - Create, Read and Update all answer a "schedules" resource object
 //     (formatScheduleResponse), decoded into the one AnsibleSchedule model.
 //

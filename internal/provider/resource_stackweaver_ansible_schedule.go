@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -582,19 +583,17 @@ func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Clien
 }
 
 // scheduleTargetPaths are the API reads of each target a cleared target can be checked against
-// (R-30 F-01). A workflow target is never cleared from state, the read having no workflow relationship.
+// (R-30 F-01).
 var scheduleTargetPaths = map[string]string{
 	"job_template_id": "/ansible/job-templates/", "inventory_source_id": "/ansible/inventory-sources/",
-	"playbook_id": "/ansible/playbooks/", "inventory_id": "/ansible/inventories/",
+	"playbook_id": "/ansible/playbooks/", "workflow_id": "/ansible/workflows/", "inventory_id": "/ansible/inventories/",
 }
 
-// scheduleReplacementPlanned reports whether the plan replaces the schedule: a change of type or of the
-// date window (RequiresReplace), or of a target under scheduleTargetReplaces.
+// scheduleReplacementPlanned reports whether the plan replaces the schedule: a change of type
+// (RequiresReplace), or of a target under scheduleTargetReplaces. The dates update in place.
 func scheduleReplacementPlanned(state, plan modelStackweaverAnsibleSchedule) bool {
-	for _, v := range [][2]types.String{{state.Type, plan.Type}, {state.StartDateTime, plan.StartDateTime}, {state.EndDateTime, plan.EndDateTime}} {
-		if !v[0].Equal(v[1]) {
-			return true
-		}
+	if !state.Type.Equal(plan.Type) {
+		return true
 	}
 	st := scheduleTargets{JobTemplateID: state.JobTemplateID, InventorySourceID: state.InventorySourceID, PlaybookID: state.PlaybookID, WorkflowID: state.WorkflowID, InventoryID: state.InventoryID}
 	pt := scheduleTargets{JobTemplateID: plan.JobTemplateID, InventorySourceID: plan.InventorySourceID, PlaybookID: plan.PlaybookID, WorkflowID: plan.WorkflowID, InventoryID: plan.InventoryID}
@@ -1014,14 +1013,12 @@ func scheduleSchema(version int64) schema.Schema {
 				Validators:  []validator.String{timezoneNotEmpty},
 			},
 			"start_date_time": schema.StringAttribute{
-				Description:   "RFC3339 instant after which the schedule becomes active. Changing this forces a new schedule (not updatable in place).",
-				Optional:      true,
-				PlanModifiers: forceNewString,
+				Description: "RFC3339 instant after which the schedule becomes active. Updated in place; removing it, or setting it to \"\", clears it. Needs Stackweaver 5.157.0 or later to change after create.",
+				Optional:    true,
 			},
 			"end_date_time": schema.StringAttribute{
-				Description:   "RFC3339 instant after which the schedule stops. Changing this forces a new schedule (not updatable in place).",
-				Optional:      true,
-				PlanModifiers: forceNewString,
+				Description: "RFC3339 instant after which the schedule stops. Updated in place; removing it, or setting it to \"\", clears it. Needs Stackweaver 5.157.0 or later to change after create.",
+				Optional:    true,
 			},
 			"status": schema.StringAttribute{
 				Description: "Whether the schedule is enabled or disabled, as Stackweaver reports it. Read only: Stackweaver's enable and disable actions change it.",
@@ -1313,16 +1310,15 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 		return
 	}
 
-	// An ID-only import starts with no type. The read returns no workflow target
-	// (michielvha/stackweaver#1327), so an imported workflow schedule would read without one and a
-	// matching configuration would plan its replacement, losing its status and run history: refuse
-	// the import until the API returns the workflow (R-29 F-03).
-	if state.Type.IsNull() && schedule.Type == "workflow" {
+	// An ID-only import starts with no type. A Stackweaver older than 5.157.0 returns no workflow
+	// target, so an imported workflow schedule would read without one and a matching configuration
+	// would plan its replacement, losing its status and run history: refuse the import from such an
+	// API, which a read without recent-run-counts identifies (R-29 F-03).
+	if state.Type.IsNull() && schedule.Type == "workflow" && !schedule.HasRecentRuns {
 		resp.Diagnostics.AddError("Workflow schedules cannot be imported yet",
 			fmt.Sprintf("Schedule %s is a workflow schedule. Stackweaver's read does not return a schedule's workflow, so "+
 				"after an import Terraform would see no workflow_id and plan to replace the schedule, which would lose its "+
-				"status and run history. Manage it outside Terraform until Stackweaver returns the workflow "+
-				"(michielvha/stackweaver#1327).", id))
+				"status and run history. Upgrade Stackweaver to 5.157.0 or later, which returns the workflow, then import again.", id))
 		return
 	}
 	// A legacy config key cannot show in state, so the refresh says so instead of looking clean
@@ -1386,7 +1382,8 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 	// attribute (R-10 F-01). With nothing known to send, the update reads the schedule instead.
 	var schedule *stackweaver.AnsibleSchedule
 	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
-		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) {
+		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) ||
+		scheduleDateChanged(plan.StartDateTime, state.StartDateTime) || scheduleDateChanged(plan.EndDateTime, state.EndDateTime) {
 		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
 		// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
 		// included, so a value another writer stored since the plan stays (#83).
@@ -1396,6 +1393,8 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 			CronExpression: changedStringPtr(plan.CronExpression, state.CronExpression),
 			Timezone:       changedStringPtr(plan.Timezone, state.Timezone),
 			Config:         config,
+			StartDateTime:  changedDatePtr(plan.StartDateTime, state.StartDateTime),
+			EndDateTime:    changedDatePtr(plan.EndDateTime, state.EndDateTime),
 		})
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
@@ -1451,10 +1450,10 @@ func (r *resourceStackweaverAnsibleSchedule) ImportState(ctx context.Context, re
 }
 
 // stateFromSchedule maps a native schedule into resource state. When echoPlan is
-// true (after a write) the configured config/target/date-window values are echoed
+// true (after a write) the configured config/target/date values are echoed
 // from prior so the result matches the plan exactly; otherwise (refresh) config
-// is reconciled semantically and the user-set target/date fields are preserved to
-// avoid format/echo drift (they are ForceNew and never change in place).
+// is reconciled semantically, and each target and date the API returns is read,
+// keeping the user's spelling of the same value to avoid format/echo drift.
 func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.AnsibleSchedule, prior modelStackweaverAnsibleSchedule, echoPlan bool) modelStackweaverAnsibleSchedule {
 	m := modelStackweaverAnsibleSchedule{
 		ID:             types.StringValue(s.ID),
@@ -1472,9 +1471,8 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		LastWorkItemID: stringOrNull(s.LastWorkItemID),
 		LastRunError:   stringOrNull(s.LastRunError),
 		RunCount:       types.Int64Value(int64(s.RunCount)),
-		// Target ids and the date window are ForceNew and not always echoed by the
-		// read (no workflow relationship, RFC 3339 reformatting of the window);
-		// preserve the configured values.
+		// Target ids and the dates start from the configured values: after a write they echo the
+		// plan, and a refresh below reads each one the API returns (refreshTarget, refreshDate).
 		JobTemplateID:     prior.JobTemplateID,
 		InventorySourceID: prior.InventorySourceID,
 		PlaybookID:        prior.PlaybookID,
@@ -1505,22 +1503,31 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		// configuration still naming the deleted inventory then plans a replacement.
 		m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
 		// The API clears a target when it is deleted and omits its relationship, so the other
-		// targets it exposes are read too: a deleted job template, inventory source or playbook
-		// then plans a replacement (R-17 F-02). A workflow target has no relationship on the read,
-		// so it is kept from state (Scope, Not handled).
+		// targets it exposes are read too: a deleted job template, inventory source, playbook or
+		// workflow then plans a replacement (R-17 F-02). Only a read that carries recent-run-counts
+		// (Stackweaver 5.157.0 and later) relates the workflow; from an older API workflow_id stays as
+		// state has it, or every workflow schedule would plan a replacement.
 		m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
 		m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
 		m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
-		// Import begins with only an ID. Read the target and window from the
-		// service so a matching configuration does not replace the schedule.
+		if s.HasRecentRuns {
+			m.WorkflowID = refreshTarget(prior.WorkflowID, stringOrNull(s.WorkflowID))
+		}
+		// The dates update in place, so a refresh reads them; the same instant keeps its stored
+		// spelling (refreshDate).
+		m.StartDateTime = refreshDate(prior.StartDateTime, s.StartDateTime)
+		m.EndDateTime = refreshDate(prior.EndDateTime, s.EndDateTime)
+		// Import begins with only an ID. Read the target from the service so a matching
+		// configuration does not replace the schedule.
 		if prior.JobTemplateID.IsNull() && prior.InventorySourceID.IsNull() &&
 			prior.PlaybookID.IsNull() && prior.WorkflowID.IsNull() && prior.InventoryID.IsNull() {
 			m.JobTemplateID = stringOrNull(s.JobTemplateID)
 			m.InventorySourceID = stringOrNull(s.InventorySourceID)
 			m.PlaybookID = stringOrNull(s.PlaybookID)
 			m.InventoryID = stringOrNull(s.InventoryID)
-			m.StartDateTime = stringOrNull(s.StartDateTime)
-			m.EndDateTime = stringOrNull(s.EndDateTime)
+			if s.HasRecentRuns {
+				m.WorkflowID = stringOrNull(s.WorkflowID)
+			}
 		}
 	}
 	return m
@@ -1540,6 +1547,55 @@ func changedStringPtr(plan, state types.String) *string {
 	}
 	s := plan.ValueString()
 	return &s
+}
+
+// scheduleDateNone reports whether a known date means "no date": null or "", which the create
+// already leaves out.
+func scheduleDateNone(v types.String) bool {
+	return v.IsNull() || (!v.IsUnknown() && v.ValueString() == "")
+}
+
+// scheduleDateChanged reports whether a known planned date differs from state, null and "" being the
+// same "no date".
+func scheduleDateChanged(plan, state types.String) bool {
+	if plan.IsUnknown() || (scheduleDateNone(plan) && scheduleDateNone(state)) {
+		return false
+	}
+	return !plan.Equal(state)
+}
+
+// changedDatePtr returns the planned date to send, "" for one the plan removes (sent as null), or nil
+// for no change.
+func changedDatePtr(plan, state types.String) *string {
+	if !scheduleDateChanged(plan, state) {
+		return nil
+	}
+	v := ""
+	if !scheduleDateNone(plan) {
+		v = plan.ValueString()
+	}
+	return &v
+}
+
+// refreshDate reads a date the API returned. It keeps the prior string while it names the same
+// instant, compared after truncating both to the whole second as the API formats them, so a stored
+// spelling never shows as drift; it keeps a prior "" while the API has no date; and it takes the API's
+// value otherwise, so a date changed outside Terraform does show.
+func refreshDate(prior types.String, api string) types.String {
+	if api == "" {
+		if !prior.IsNull() && !prior.IsUnknown() && prior.ValueString() == "" {
+			return prior
+		}
+		return types.StringNull()
+	}
+	if !prior.IsNull() && !prior.IsUnknown() {
+		p, perr := time.Parse(time.RFC3339, prior.ValueString())
+		a, aerr := time.Parse(time.RFC3339, api)
+		if perr == nil && aerr == nil && p.Truncate(time.Second).Equal(a.Truncate(time.Second)) {
+			return prior
+		}
+	}
+	return types.StringValue(api)
 }
 
 // scheduleKeepPlanned applies the update rule after a write: the launch values echo the plan, and
