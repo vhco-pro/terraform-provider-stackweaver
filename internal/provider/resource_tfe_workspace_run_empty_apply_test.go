@@ -62,7 +62,7 @@ func TestAccTFEWorkspaceRun_allowEmptyApply(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			ws := createTempWorkspace(t, tfeClient, org.Name)
-			createAndUploadConfigurationVersion(t, ws, tfeClient, tc.config)
+			cv := createAndUploadConfigurationVersion(t, ws, tfeClient, tc.config)
 
 			run := &tfe.Run{}
 			resource.Test(t, resource.TestCase{
@@ -83,6 +83,9 @@ resource "tfe_workspace_run" "this" {
 						Check: resource.ComposeTestCheckFunc(
 							testAccCheckTFEWorkspaceRunExistWithExpectedStatus("tfe_workspace_run.this", run, tc.wantStatus),
 							func(*terraform.State) error {
+								if run.ConfigurationVersion == nil || run.ConfigurationVersion.ID != cv.ID {
+									return fmt.Errorf("run configuration version = %+v, want %s", run.ConfigurationVersion, cv.ID)
+								}
 								if run.AllowEmptyApply != tc.wantEmptyApply {
 									return fmt.Errorf("allow-empty-apply = %t, want %t", run.AllowEmptyApply, tc.wantEmptyApply)
 								}

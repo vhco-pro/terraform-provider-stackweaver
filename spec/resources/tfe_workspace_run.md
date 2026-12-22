@@ -59,8 +59,10 @@ provider sends.
   left out, so the request is the one stock go-tfe sends. The server applies such a run without a
   confirm when its plan has no changes, whatever `auto-apply` and `manual_confirm` say. With
   `wait_for_run = true` the provider reads `allow-empty-apply` and `has-changes` from the run: when the
-  plan is empty it waits for `applied` and never calls `POST /runs/:id/actions/apply`; when the plan has
-  changes it confirms as above.
+  plan is empty it waits for `applied`; when the plan has changes it confirms as above. The server can
+  hold an empty apply back and leave the run confirmable at `planned` (Stackweaver does while an earlier
+  state change of the workspace is unsettled). The provider then confirms the run, or waits for a human
+  when `manual_confirm = true`.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` → `is-destroy` on the
   wire.
 - **Read:** for an apply resource, `Runs.Read(id)` → `GET /runs/:id`; a destroy-only resource has no

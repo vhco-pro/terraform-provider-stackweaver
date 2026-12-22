@@ -108,12 +108,10 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return nil
 	}
 
-	// Stackweaver: the server applies an allow-empty-apply run itself when its plan has no changes, so
-	// confirming it would race that apply. A plan with changes is confirmed as usual below.
+	// Stackweaver: the server applies an allow-empty-apply run itself when its plan has no changes. A
+	// plan with changes is confirmed as usual below.
 	if isEmptyApply(run) {
-		log.Printf("[INFO] Plan has no changes, waiting for the empty apply of run %q", run.ID)
-		isPlanOp = false
-		run, err = awaitRun(config.Client, run.ID, ws.Organization.Name, isPlanOp, emptyApplyPendingStatuses(), isCompleted)
+		run, err = awaitEmptyApply(config.Client, run.ID, manualConfirm, ws.Organization.Name)
 		if err != nil {
 			return err
 		}
@@ -553,6 +551,33 @@ func orSelfApplied(isDone func(*tfe.Run) bool) func(*tfe.Run) bool {
 	return func(run *tfe.Run) bool {
 		return isDone(run) || (isEmptyApply(run) && selfAppliedStatuses[run.Status])
 	}
+}
+
+// awaitEmptyApply waits for the server to apply a run whose plan has no changes. The server can hold
+// that apply back and leave the run confirmable, as Stackweaver does while an earlier state change of
+// the workspace is unsettled; the provider then confirms the run, unless a human is to confirm it.
+func awaitEmptyApply(tfeClient *tfe.Client, runID string, manualConfirm bool, organization string) (*tfe.Run, error) {
+	log.Printf("[INFO] Plan has no changes, waiting for the empty apply of run %q", runID)
+	const isPlanOp = false
+	pending := emptyApplyPendingStatuses()
+
+	if !manualConfirm {
+		run, err := awaitRun(tfeClient, runID, organization, isPlanOp, pending, func(run *tfe.Run) bool {
+			return isCompleted(run) || isConfirmable(run)
+		})
+		if err != nil || isCompleted(run) {
+			return run, err
+		}
+		if err := applyRun(tfeClient, run); err != nil {
+			// The server may have started the apply between the read and the confirm.
+			current, readErr := tfeClient.Runs.Read(ctx, runID)
+			if readErr != nil || !selfAppliedStatuses[current.Status] {
+				return nil, err
+			}
+		}
+	}
+
+	return awaitRun(tfeClient, runID, organization, isPlanOp, pending, isCompleted)
 }
 
 // emptyApplyPendingStatuses are the statuses an empty apply can still have before it is applied: the

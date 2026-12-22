@@ -25,12 +25,14 @@ type runStep struct {
 
 // fakeRunAPI answers the requests tfe_workspace_run makes. The run advances one step per read and
 // stays on the last one. As the real API does, it refuses to confirm a run that is not confirmable.
+// confirmRace makes the server start the apply just before the confirm arrives, which refuses it.
 type fakeRunAPI struct {
 	mu              sync.Mutex
 	steps           []runStep
 	afterConfirm    []runStep
 	created         map[string]any
 	allowEmptyApply bool
+	confirmRace     bool
 	step            int
 	confirms        int
 	refusedConfirms int
@@ -63,6 +65,9 @@ func (f *fakeRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/runs/run-1/task-stages":
 		fmt.Fprint(w, `{"data":[],"meta":{"pagination":{"current-page":1,"total-pages":1}}}`)
 	case r.Method == http.MethodPost && path == "/runs/run-1/actions/apply":
+		if f.confirmRace {
+			f.step++
+		}
 		if f.step == 0 || !f.steps[f.step-1].isConfirmable {
 			f.refusedConfirms++
 			w.WriteHeader(http.StatusConflict)
@@ -145,16 +150,31 @@ func TestWorkspaceRunAllowEmptyApplyWait(t *testing.T) {
 		manualConfirm   bool
 		steps           []runStep
 		afterConfirm    []runStep
+		confirmRace     bool
 		wantConfirms    int
+		wantRefused     int
 		wantErr         string
 	}{
 		"empty plan seen planned, then applied by the server": {
 			allowEmptyApply: true,
 			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunApplyQueued}, {status: tfe.RunApplying}, applied},
 		},
-		"empty plan confirmable for a moment is not confirmed": {
+		"empty apply the server holds back is confirmed": {
 			allowEmptyApply: true,
-			steps:           []runStep{planning, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunApplying}, applied},
+			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunPlanned, isConfirmable: true}},
+			afterConfirm:    []runStep{{status: tfe.RunApplying}, applied},
+			wantConfirms:    1,
+		},
+		"empty apply the server starts before the confirm": {
+			allowEmptyApply: true,
+			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunApplying}, applied},
+			confirmRace:     true,
+			wantRefused:     1,
+		},
+		"held back empty apply waits for the manual confirm": {
+			allowEmptyApply: true,
+			manualConfirm:   true,
+			steps:           []runStep{planning, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunConfirmed}, applied},
 		},
 		"empty plan first seen applying": {
 			allowEmptyApply: true,
@@ -186,7 +206,7 @@ func TestWorkspaceRunAllowEmptyApplyWait(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			api := &fakeRunAPI{steps: tc.steps, afterConfirm: tc.afterConfirm}
+			api := &fakeRunAPI{steps: tc.steps, afterConfirm: tc.afterConfirm, confirmRace: tc.confirmRace}
 			d, err := createFakeWorkspaceRun(t, api, map[string]any{
 				"manual_confirm":    tc.manualConfirm,
 				"retry":             false,
@@ -200,8 +220,8 @@ func TestWorkspaceRunAllowEmptyApplyWait(t *testing.T) {
 			case tc.wantErr == "" && d.Id() != "run-1":
 				t.Errorf("id = %q, want run-1", d.Id())
 			}
-			if api.confirms != tc.wantConfirms || api.refusedConfirms != 0 {
-				t.Errorf("confirms = %d (refused %d), want %d", api.confirms, api.refusedConfirms, tc.wantConfirms)
+			if api.confirms != tc.wantConfirms || api.refusedConfirms != tc.wantRefused {
+				t.Errorf("confirms = %d (refused %d), want %d (refused %d)", api.confirms, api.refusedConfirms, tc.wantConfirms, tc.wantRefused)
 			}
 		})
 	}
