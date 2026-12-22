@@ -198,6 +198,30 @@ func (s *PlatformService) ListAdmins(ctx context.Context) ([]*PlatformAdminUser,
 	return out, nil
 }
 
+// ReadAdmin returns the platform administrator with the user id, or nil when that user is not an
+// administrator. The API has no read by id, so it searches the administrators. email, the last known
+// address, is a second lookup for an administrator the paged listing missed because another grant
+// changed between two pages; it never answers with a different user.
+func (s *PlatformService) ReadAdmin(ctx context.Context, userID, email string) (*PlatformAdminUser, error) {
+	if userID == "" {
+		return nil, errors.New("stackweaver: ReadAdmin requires a user id")
+	}
+	admins, err := s.ListAdmins(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range admins {
+		if u.ID == userID {
+			return u, nil
+		}
+	}
+	u, err := s.LookupAdminUser(ctx, email)
+	if err != nil || u == nil || u.ID != userID || !u.IsAdmin {
+		return nil, err
+	}
+	return u, nil
+}
+
 // GrantAdmin makes the user a platform administrator. A user who already is one counts as
 // success.
 func (s *PlatformService) GrantAdmin(ctx context.Context, userID string) error {

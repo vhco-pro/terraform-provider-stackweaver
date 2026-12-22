@@ -170,18 +170,25 @@ func platformAdminEligible(ctx context.Context, svc *stackweaver.PlatformService
 }
 
 // ModifyPlan checks a new administrator at plan time when its email is known: an unknown user, a
-// declared one and a token without the role fail the plan. With an email unknown at plan time the
-// check is skipped and Create performs it.
+// declared one and a token without the role fail the plan. A replacement is checked too, before it
+// revokes the managed user's role. With an email unknown at plan time the check is skipped and Create
+// performs it.
 func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || r.config.Stackweaver == nil {
+	if req.Plan.Raw.IsNull() || r.config.Stackweaver == nil {
 		return
 	}
-	var email types.String
+	var email, managed types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
-	if resp.Diagnostics.HasError() || email.IsNull() || email.IsUnknown() {
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email"), &managed)...)
+	}
+	if resp.Diagnostics.HasError() || email.IsNull() || email.IsUnknown() || strings.EqualFold(email.ValueString(), managed.ValueString()) {
 		return
 	}
 	if _, summary, detail := platformAdminEligible(ctx, stackweaver.NewPlatformService(r.config.Stackweaver), email.ValueString()); summary != "" {
+		if !managed.IsNull() {
+			detail += fmt.Sprintf(" This resource manages the user whose address is now %s; to keep that user, set email to that address.", managed.ValueString())
+		}
 		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
 	}
 }
@@ -223,9 +230,12 @@ func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resou
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read keeps the configured email and never writes the API's spelling back. A user who no longer
-// exists or is no longer an administrator is removed; a managed user who has since become declared
-// stays, with declared = true and a warning.
+// Read identifies the administrator by the user id in state, because a user's address can change and
+// pass to someone else. A changed address is written to email, and the plan then shows the difference
+// with the configuration; the spelling in state stays when only the letter case differs. After an
+// import, which knows only the address, the user is looked up by it. A user who no longer exists or is
+// no longer an administrator is removed; a managed user who has since become declared stays, with
+// declared = true and a warning.
 func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state modelStackweaverPlatformAdmin
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -239,7 +249,12 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 	}
 
 	email := state.Email.ValueString()
-	u, err := svc.LookupAdminUser(ctx, email)
+	var u *stackweaver.PlatformAdminUser
+	if id := state.UserID.ValueString(); id != "" {
+		u, err = svc.ReadAdmin(ctx, id, email)
+	} else {
+		u, err = svc.LookupAdminUser(ctx, email)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading the platform administrator", err.Error())
 		return
@@ -252,6 +267,10 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 
 	state.ID = types.StringValue(u.ID)
 	state.UserID = types.StringValue(u.ID)
+	if !strings.EqualFold(email, u.Email) {
+		email = u.Email
+		state.Email = types.StringValue(email)
+	}
 	state.Declared = types.BoolValue(u.Declared)
 	if u.Declared {
 		resp.Diagnostics.AddWarning("Platform administrator declared by the deployment",

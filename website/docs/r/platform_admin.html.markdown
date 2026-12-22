@@ -41,6 +41,11 @@ The following arguments are supported:
   letter case, so changing only the case plans no change. A different address replaces the resource,
   which revokes the role from the old user and grants it to the new one.
 
+Terraform identifies the user by `user_id`, so the role stays managed when the user's address changes in
+the identity provider. The next plan then shows the new address against the one in your configuration.
+Set `email` to the new address to keep managing the user. If you leave the old address and another user
+has it, the plan shows the role moving to that user; if nobody has it, the plan fails.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:

@@ -35,6 +35,9 @@ type platformAdminTestUser struct {
 	email    string
 	admin    bool
 	declared bool
+	// unlisted leaves an administrator out of the paged listing, as a page read while another grant
+	// changes can.
+	unlisted bool
 }
 
 // platformAdminTestAPI fakes the admin users routes. forbidden answers every route with the
@@ -62,9 +65,10 @@ func (a *platformAdminTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/api/v2/admin/users" {
 		q := r.URL.Query().Get("q")
+		admins := r.URL.Query().Get("filter[admin]") == "true"
 		data := []string{}
 		for _, u := range a.users {
-			if strings.EqualFold(u.email, q) {
+			if (admins && u.admin && !u.unlisted) || (!admins && strings.EqualFold(u.email, q)) {
 				data = append(data, platformAdminTestUserDoc(u))
 			}
 		}
@@ -373,6 +377,95 @@ func TestPlatformAdminReadRemovesFormerAdministrator(t *testing.T) {
 				t.Fatalf("read = %v, null state %t; want the resource removed", resp.Diagnostics, resp.State.Raw.IsNull())
 			}
 		})
+	}
+}
+
+func platformAdminTestRead(t *testing.T, r *resourceStackweaverPlatformAdmin, email, id string) (*resource.ReadResponse, modelStackweaverPlatformAdmin) {
+	t.Helper()
+	s := platformAdminTestSchema(t)
+	state := platformAdminTestState(t, s, email, id, false)
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: state}}
+	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: state}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read: %v", resp.Diagnostics)
+	}
+	var m modelStackweaverPlatformAdmin
+	if !resp.State.Raw.IsNull() {
+		resp.Diagnostics.Append(resp.State.Get(context.Background(), &m)...)
+	}
+	return resp, m
+}
+
+// The user id in state identifies the administrator: a changed address updates email, whoever has
+// the old address now.
+func TestPlatformAdminReadFollowsUserID(t *testing.T) {
+	for name, others := range map[string][]*platformAdminTestUser{
+		"old address unused":                        nil,
+		"old address held by a plain user":          {{id: "u-2", email: "old@example.com"}},
+		"old address held by another administrator": {{id: "u-2", email: "old@example.com", admin: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &platformAdminTestAPI{users: append(others, &platformAdminTestUser{id: "u-1", email: "new@example.com", admin: true})}
+			resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "old@example.com", "u-1")
+			if resp.State.Raw.IsNull() {
+				t.Fatal("read removed an administrator whose address changed")
+			}
+			if m.UserID.ValueString() != "u-1" || m.ID.ValueString() != "u-1" || m.Email.ValueString() != "new@example.com" {
+				t.Fatalf("state = %+v, want user u-1 with the address new@example.com", m)
+			}
+		})
+	}
+}
+
+// A former administrator is removed even when another administrator has the address now.
+func TestPlatformAdminReadRemovesByUserID(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{
+		{id: "u-1", email: "new@example.com"},
+		{id: "u-2", email: "ops@example.com", admin: true},
+	}}
+	if resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "ops@example.com", "u-1"); !resp.State.Raw.IsNull() {
+		t.Fatalf("state = %+v, want the resource removed", m)
+	}
+}
+
+// An administrator the listing missed is kept when a lookup of the address finds the same user.
+func TestPlatformAdminReadUnlistedAdministrator(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true, unlisted: true}}}
+	if resp, _ := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "ops@example.com", "u-1"); resp.State.Raw.IsNull() {
+		t.Fatal("read removed an administrator the listing missed")
+	}
+}
+
+// An import knows only the address, so its first read finds the user by it.
+func TestPlatformAdminReadAfterImport(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true}}}
+	if resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "ops@example.com", ""); resp.State.Raw.IsNull() || m.UserID.ValueString() != "u-1" {
+		t.Fatalf("state = %+v, want user u-1", m)
+	}
+}
+
+// A replacement checks the new address at plan, before the old user's role is revoked.
+func TestPlatformAdminPlanChecksReplacement(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{
+		{id: "u-1", email: "new@example.com", admin: true},
+		{id: "u-2", email: "other@example.com"},
+	}}
+	r := newPlatformAdminTestResource(t, api)
+	s := platformAdminTestSchema(t)
+	for email, wantError := range map[string]bool{"old@example.com": true, "other@example.com": false, "new@example.com": false} {
+		plan := platformAdminTestState(t, s, email, "u-1", false)
+		resp := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: plan}}
+		r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+			Config: tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": platformAdminTestStr(email)})},
+			Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+			State:  tfsdk.State{Schema: s, Raw: platformAdminTestState(t, s, "new@example.com", "u-1", false)},
+		}, resp)
+		if resp.Diagnostics.HasError() != wantError {
+			t.Errorf("plan with %s = %v, want an error: %t", email, resp.Diagnostics, wantError)
+		}
+		if wantError && !strings.Contains(fmt.Sprint(resp.Diagnostics), "new@example.com") {
+			t.Errorf("plan with %s = %v, want the managed user's current address named", email, resp.Diagnostics)
+		}
 	}
 }
 

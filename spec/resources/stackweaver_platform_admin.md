@@ -22,7 +22,7 @@ bootstrap administrator) cannot be managed. Registered only as `stackweaver_plat
 ## Client approach
 
 `native-client`. `PlatformService` in `internal/stackweaver/platform.go`: `LookupAdminUser`,
-`GrantAdmin`, `RevokeAdmin`. Admin routes go through `Client.platformAdminDo`, which keeps a 404's
+`ReadAdmin`, `GrantAdmin`, `RevokeAdmin`. Admin routes go through `Client.platformAdminDo`, which keeps a 404's
 detail: a 404 without detail is the API's refusal of a caller without the role and becomes
 `ErrPlatformAdminTokenRequired`; a 404 with detail is an administrator's answer and is reported as
 the API's error.
@@ -41,11 +41,16 @@ the API's error.
 - **Lookup:** `GET /admin/users?q=<email>` (case-insensitive match; one full address or 400).
 - **Plan:** when `email` is known, `ModifyPlan` looks the user up on create: a declared user and an
   unknown user are plan errors; a token without the role fails at plan with the missing-token error.
-  When `email` is unknown at plan time, create performs the same checks.
+  When `email` is unknown at plan time, create performs the same checks. A replacement gets the same
+  check at plan, before it revokes the managed user's role, and its error names that user's current
+  address.
 - **Create:** lookup, refuse a declared user, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
-- **Read:** lookup; a vanished user or a former administrator is removed from state; a managed user
-  who became declared stays with `declared = true` and a warning. Read keeps the configured `email`.
+- **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. An administrator
+  the listing missed is kept when a lookup of the address in state answers the same user. A changed
+  address is written to `email`; a different letter case is not. After an import, which knows only the
+  address, the user is looked up by it. A vanished user or a former administrator is removed from
+  state; a managed user who became declared stays with `declared = true` and a warning.
 - **Delete:** `POST /admin/users/:id/actions/revoke_admin`; 400 "User is not an administrator." counts
   as success; 422 for a declared administrator removes the resource from state with a warning.
 - **Import:** by email.
@@ -64,7 +69,9 @@ the API's error.
 7. Unit tests: create on an existing administrator succeeds; delete on a non-administrator succeeds;
    a declared user fails at plan and, with an email unknown at plan time, at create; a detail-less 404
    maps to the missing-token error; a 422 on delete removes with a warning; a now-declared user is kept
-   with `declared = true`.
+   with `declared = true`; a user whose address changed is kept with the new address, whoever has the
+   old one, and a former administrator is removed even when another administrator has the address; a
+   replacement with an unknown address fails at plan.
 
 ## Runtime criterion
 
