@@ -435,14 +435,37 @@ func TestDoRetryStopsWithContext(t *testing.T) {
 }
 
 // An answer that is no JSON:API error document can come from a gateway and repeat the request, so its text
-// stays out of the error.
-func TestAPIErrorHidesUnknownBody(t *testing.T) {
-	for _, body := range []string{"<html>PATCH secret-value</html>", `{"message":"secret-value"}`, `{"errors":[{"secret":"secret-value"}]}`, ""} {
-		if got, want := newAPIError(502, []byte(body)).Error(), "stackweaver: API error 502: Bad Gateway, without a readable explanation"; got != want {
-			t.Errorf("error for %q = %q, want %q", body, got, want)
+// stays out of the error, and so does the request's query, which can hold an email address.
+func TestErrorsNameTheRequestOnly(t *testing.T) {
+	const path = "/admin/users?q=ops%40example.com"
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{400, "<html>secret-value</html>", "stackweaver: GET /admin/users: API error 400: Bad Request, without a readable explanation"},
+		{520, `{"message":"secret-value"}`, "stackweaver: GET /admin/users: API error 520, without a readable explanation"},
+		{403, `{"errors":[{"secret":"secret-value"}]}`, "stackweaver: GET /admin/users: API error 403: Forbidden, without a readable explanation"},
+		{404, "<html>no route</html>", "stackweaver: GET /admin/users: API error 404: Not Found, without a readable explanation"},
+		{422, `{"errors":[{"title":"Invalid","detail":"name is taken"}]}`, "stackweaver: API error 422: name is taken"},
+	} {
+		svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{tc.status, tc.body} })
+		if _, err := svc.client.platformAdminDo(t.Context(), http.MethodGet, path); err == nil || err.Error() != tc.want {
+			t.Errorf("%d %s: error = %v, want %q", tc.status, tc.body, err, tc.want)
 		}
 	}
-	if got := newAPIError(422, []byte(`{"errors":[{"title":"Invalid","detail":"name is taken"}]}`)).Error(); got != "stackweaver: API error 422: name is taken" {
-		t.Errorf("error = %q, want the API's detail", got)
+
+	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.do(t.Context(), http.MethodGet, path, nil)
+	if err == nil || strings.Contains(err.Error(), "example.com") || !strings.Contains(err.Error(), "execute GET /admin/users: ") {
+		t.Errorf("transport error = %v, want the request without its query", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.do(ctx, http.MethodGet, path, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled request = %v, want context.Canceled kept", err)
 	}
 }

@@ -127,7 +127,7 @@ func platformCollectPages[R any](c *Client, path string, query url.Values, maxPa
 }
 
 // platformAdminDo sends a request to an admin route. Unlike Client.do it keeps the detail of a
-// 404: one without detail is the refusal of a caller without the role and becomes
+// 404: an error document without detail is the refusal of a caller without the role and becomes
 // ErrPlatformAdminTokenRequired, one with detail is an administrator's answer and becomes an
 // *APIError carrying it.
 func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]byte, error) {
@@ -138,8 +138,8 @@ func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]by
 	if status >= 200 && status < 300 {
 		return body, nil
 	}
-	apiErr := newAPIError(status, body)
-	if status == http.StatusNotFound && apiErr.Detail == "" {
+	apiErr := newAPIError(status, body).during(method, path)
+	if status == http.StatusNotFound && apiErr.Detail == "" && apiErr.Title != "" {
 		return nil, ErrPlatformAdminTokenRequired
 	}
 	return nil, apiErr
