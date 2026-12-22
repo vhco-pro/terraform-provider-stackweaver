@@ -41,17 +41,18 @@ type resourceStackweaverAnsibleCredential struct {
 
 // modelStackweaverAnsibleCredential maps the resource schema to a struct.
 type modelStackweaverAnsibleCredential struct {
-	ID             types.String `tfsdk:"id"`
-	Organization   types.String `tfsdk:"organization"`
-	ProjectID      types.String `tfsdk:"project_id"`
-	Name           types.String `tfsdk:"name"`
-	Description    types.String `tfsdk:"description"`
-	CredentialType types.String `tfsdk:"credential_type"`
-	Username       types.String `tfsdk:"username"`
-	AzureTenantID  types.String `tfsdk:"azure_tenant_id"`
-	AzureClientID  types.String `tfsdk:"azure_client_id"`
-	SSHPort        types.Int64  `tfsdk:"ssh_port"`
-	SSHBecomeUser  types.String `tfsdk:"ssh_become_user"`
+	ID                  types.String `tfsdk:"id"`
+	Organization        types.String `tfsdk:"organization"`
+	ProjectID           types.String `tfsdk:"project_id"`
+	Name                types.String `tfsdk:"name"`
+	Description         types.String `tfsdk:"description"`
+	CredentialType      types.String `tfsdk:"credential_type"`
+	Username            types.String `tfsdk:"username"`
+	AzureTenantID       types.String `tfsdk:"azure_tenant_id"`
+	AzureClientID       types.String `tfsdk:"azure_client_id"`
+	AzureSubscriptionID types.String `tfsdk:"azure_subscription_id"`
+	SSHPort             types.Int64  `tfsdk:"ssh_port"`
+	SSHBecomeUser       types.String `tfsdk:"ssh_become_user"`
 
 	// Secrets kept in state as sensitive values; credential reads never return them.
 	SSHPrivateKey      types.String `tfsdk:"ssh_private_key"`
@@ -82,6 +83,7 @@ func (m *modelStackweaverAnsibleCredential) applyReadable(c *stackweaver.Ansible
 	m.Username = types.StringValue(c.Username)
 	m.AzureTenantID = types.StringValue(c.AzureTenantID)
 	m.AzureClientID = types.StringValue(c.AzureClientID)
+	m.AzureSubscriptionID = types.StringValue(c.AzureSubscriptionID)
 	m.SSHPort = types.Int64Value(c.SSHPort)
 	m.SSHBecomeUser = types.StringValue(c.SSHBecomeUser)
 	m.HasSSHPrivateKey = types.BoolValue(c.HasSSHPrivateKey)
@@ -162,6 +164,11 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 			},
 			"azure_client_id": schema.StringAttribute{
 				Description: "Azure client ID (readable, not a secret).",
+				Optional:    true,
+				Computed:    true,
+			},
+			"azure_subscription_id": schema.StringAttribute{
+				Description: "Azure subscription ID (readable, not a secret). Jobs receive it as AZURE_SUBSCRIPTION_ID and ARM_SUBSCRIPTION_ID, so tasks can omit subscription_id.",
 				Optional:    true,
 				Computed:    true,
 			},
@@ -264,25 +271,26 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 	}
 
 	options := stackweaver.AnsibleCredentialCreateOptions{
-		Organization:       plan.Organization.ValueString(),
-		ProjectID:          plan.ProjectID.ValueString(),
-		Name:               plan.Name.ValueString(),
-		Description:        plan.Description.ValueString(),
-		Type:               plan.CredentialType.ValueString(),
-		Username:           plan.Username.ValueString(),
-		AzureTenantID:      plan.AzureTenantID.ValueString(),
-		AzureClientID:      plan.AzureClientID.ValueString(),
-		SSHPort:            plan.SSHPort.ValueInt64(),
-		SSHBecomeUser:      plan.SSHBecomeUser.ValueString(),
-		SSHPrivateKey:      plan.SSHPrivateKey.ValueString(),
-		SSHPassphrase:      plan.SSHPassphrase.ValueString(),
-		Password:           plan.Password.ValueString(),
-		VaultPassword:      plan.VaultPassword.ValueString(),
-		BecomePassword:     plan.BecomePassword.ValueString(),
-		AWSAccessKeyID:     plan.AWSAccessKeyID.ValueString(),
-		AWSSecretAccessKey: plan.AWSSecretAccessKey.ValueString(),
-		AzureClientSecret:  plan.AzureClientSecret.ValueString(),
-		GCPServiceAccount:  plan.GCPServiceAccount.ValueString(),
+		Organization:        plan.Organization.ValueString(),
+		ProjectID:           plan.ProjectID.ValueString(),
+		Name:                plan.Name.ValueString(),
+		Description:         plan.Description.ValueString(),
+		Type:                plan.CredentialType.ValueString(),
+		Username:            plan.Username.ValueString(),
+		AzureTenantID:       plan.AzureTenantID.ValueString(),
+		AzureClientID:       plan.AzureClientID.ValueString(),
+		AzureSubscriptionID: plan.AzureSubscriptionID.ValueString(),
+		SSHPort:             plan.SSHPort.ValueInt64(),
+		SSHBecomeUser:       plan.SSHBecomeUser.ValueString(),
+		SSHPrivateKey:       plan.SSHPrivateKey.ValueString(),
+		SSHPassphrase:       plan.SSHPassphrase.ValueString(),
+		Password:            plan.Password.ValueString(),
+		VaultPassword:       plan.VaultPassword.ValueString(),
+		BecomePassword:      plan.BecomePassword.ValueString(),
+		AWSAccessKeyID:      plan.AWSAccessKeyID.ValueString(),
+		AWSSecretAccessKey:  plan.AWSSecretAccessKey.ValueString(),
+		AzureClientSecret:   plan.AzureClientSecret.ValueString(),
+		GCPServiceAccount:   plan.GCPServiceAccount.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible credential %s", options.Name))
@@ -351,23 +359,24 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 
 	id := state.ID.ValueString()
 	options := stackweaver.AnsibleCredentialUpdateOptions{
-		Name:               plan.Name.ValueString(),
-		Description:        plan.Description.ValueString(),
-		Username:           plan.Username.ValueString(),
-		AzureTenantID:      plan.AzureTenantID.ValueString(),
-		AzureClientID:      plan.AzureClientID.ValueString(),
-		SSHPort:            plan.SSHPort.ValueInt64(),
-		SSHBecomeUser:      plan.SSHBecomeUser.ValueString(),
-		ProjectID:          plan.ProjectID.ValueString(),
-		SSHPrivateKey:      plan.SSHPrivateKey.ValueString(),
-		SSHPassphrase:      plan.SSHPassphrase.ValueString(),
-		Password:           plan.Password.ValueString(),
-		VaultPassword:      plan.VaultPassword.ValueString(),
-		BecomePassword:     plan.BecomePassword.ValueString(),
-		AWSAccessKeyID:     plan.AWSAccessKeyID.ValueString(),
-		AWSSecretAccessKey: plan.AWSSecretAccessKey.ValueString(),
-		AzureClientSecret:  plan.AzureClientSecret.ValueString(),
-		GCPServiceAccount:  plan.GCPServiceAccount.ValueString(),
+		Name:                plan.Name.ValueString(),
+		Description:         plan.Description.ValueString(),
+		Username:            plan.Username.ValueString(),
+		AzureTenantID:       plan.AzureTenantID.ValueString(),
+		AzureClientID:       plan.AzureClientID.ValueString(),
+		AzureSubscriptionID: plan.AzureSubscriptionID.ValueString(),
+		SSHPort:             plan.SSHPort.ValueInt64(),
+		SSHBecomeUser:       plan.SSHBecomeUser.ValueString(),
+		ProjectID:           plan.ProjectID.ValueString(),
+		SSHPrivateKey:       plan.SSHPrivateKey.ValueString(),
+		SSHPassphrase:       plan.SSHPassphrase.ValueString(),
+		Password:            plan.Password.ValueString(),
+		VaultPassword:       plan.VaultPassword.ValueString(),
+		BecomePassword:      plan.BecomePassword.ValueString(),
+		AWSAccessKeyID:      plan.AWSAccessKeyID.ValueString(),
+		AWSSecretAccessKey:  plan.AWSSecretAccessKey.ValueString(),
+		AzureClientSecret:   plan.AzureClientSecret.ValueString(),
+		GCPServiceAccount:   plan.GCPServiceAccount.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible credential %s", id))

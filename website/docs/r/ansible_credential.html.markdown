@@ -36,7 +36,7 @@ The API accepts eight credential types. Which secret attributes apply depends on
   `username`, `ssh_port`, and `ssh_become_user`.
 * `vault` - `vault_password`.
 * `aws` - `aws_access_key_id` and `aws_secret_access_key`.
-* `azure` - `azure_tenant_id`, `azure_client_id`, and `azure_client_secret`.
+* `azure` - `azure_tenant_id`, `azure_client_id`, `azure_client_secret`, and optionally `azure_subscription_id`.
 * `gcp` - `gcp_service_account`.
 * `vmware` - `username` and `password`.
 * `registry` - `username` and `password` for a container registry, where `password` holds the registry
@@ -117,6 +117,8 @@ The following arguments are supported:
 * `username` - (Optional) Username for host, VMware or container registry access.
 * `azure_tenant_id` - (Optional) Azure tenant ID (not a secret).
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
+* `azure_subscription_id` - (Optional) Azure subscription ID (not a secret). Jobs receive it as
+  `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID`, so tasks can omit `subscription_id`.
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.

@@ -103,6 +103,50 @@ resource "stackweaver_ansible_credential" "reg" {
 	})
 }
 
+// TestAccStackweaverAnsibleCredential_azureSubscription applies an Azure credential with a
+// subscription ID, changes it, imports it, and clears it with an empty string.
+func TestAccStackweaverAnsibleCredential_azureSubscription(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	addr := "stackweaver_ansible_credential.az"
+	name := testAccName("azure")
+	step := func(subscription string) resource.TestStep {
+		return resource.TestStep{
+			Config: fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "az" {
+  organization          = %q
+  name                  = %q
+  credential_type       = "azure"
+  azure_tenant_id       = "22222222-2222-2222-2222-222222222222"
+  azure_client_id       = "11111111-1111-1111-1111-111111111111"
+  azure_client_secret   = "tf-acc-not-a-secret"
+  azure_subscription_id = %q
+}
+`, testAccOrganization(), name, subscription),
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("azure_subscription_id"), knownvalue.StringExact(subscription)),
+			},
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			step("33333333-3333-3333-3333-333333333333"),
+			step("44444444-4444-4444-4444-444444444444"),
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateIdFunc:       testAccImportOrgID(addr),
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"azure_client_secret", "project_id"},
+			},
+			step(""),
+		},
+	})
+}
+
 // TestCredentialIndexRowDescribesState pins R-18 F-05: the native resource index in spec/README.md
 // describes the credential secrets as sensitive values Terraform keeps in state, which credential
 // responses omit, and does not call them write-only.

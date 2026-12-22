@@ -68,6 +68,7 @@ Provider consequences:
 | `username` | string | Optional | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
+| `azure_subscription_id` | string | Optional | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
@@ -90,7 +91,7 @@ Provider consequences:
   `credential-type` (one of the eight types in the schema), `username?`, the nine secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
-  `azure-client-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
+  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
   `201`, `type: ansible-credentials`.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
