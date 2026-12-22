@@ -45,7 +45,7 @@ resource `Read` must not assume a by-id fetch.
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional | no | `""` | no | |
 | `type` | string | Required | yes | - | no | one of `webhook` \| `email` \| `teams`; determines expected `config` keys |
-| `config` | JSON string | Optional+Computed | no | `{}` | **yes** | channel-specific settings (see below); a Teams `url` or a webhook header can carry a credential. A changed config is sent with the configured `secret`, which Stackweaver requires when the address, username or TLS settings change |
+| `config` | JSON string | Optional+Computed | no | `{}` | **yes** | channel-specific settings (see below); a Teams `url` or a webhook header can carry a credential. see Update for how a changed one takes the `secret` along |
 | `secret` | string | Optional | no | - | **yes** | kept in Terraform state; encrypted at rest, `json:"-"` on the model - **never echoed** in any read/list response |
 
 `config` shape by `type` (from the model doc comment):
@@ -69,6 +69,11 @@ resource `Read` must not assume a by-id fetch.
   A removed `secret` sends `""`. A read never returns the secret, but `has-secret` tells whether one is
   set: a secret that state does not know, for example one an earlier provider left behind, reads as a
   marker value, so the next plan clears or sets it.
+  Stackweaver answers 422 to a config that changes the address, username or TLS settings of a channel with a
+  stored secret when the document has no secret. The provider then sends the config again with the
+  configured, unchanged `secret`. Every other config change leaves the secret out, so a value set in
+  Stackweaver after the plan stays. The marker is never sent: `ignore_changes` can carry it into an update,
+  which then reports the 422, or into a replacement, whose create is refused.
 - **Delete:** `DELETE /ansible/notification-templates/:id`.
 - **Action (not part of CRUD):** `POST /ansible/notification-templates/:id/test` - sends a test message
   through the channel. Exposed as an optional action, never a lifecycle step.

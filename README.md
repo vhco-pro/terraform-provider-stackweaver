@@ -247,7 +247,7 @@ from Stackweaver no longer plans a new launch, unless Terraform had already mark
 
 `host_config_key` on `stackweaver_ansible_job_template` and `config` on
 `stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that
-uses one of them needs `sensitive = true`.
+uses one of them needs `sensitive = true`. Terraform still keeps both values in its state.
 
 ## Documentation
 

@@ -177,7 +177,7 @@ func TestAnsibleUpdateSendsOnlyChanges(t *testing.T) {
 			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
 			state:          map[string]any{"name": "a", "type": "webhook", "config": `{"url":"u"}`, "secret": "s"},
 			plan:           map[string]any{"config": `{"url":"w"}`},
-			wantAttributes: map[string]any{"config": map[string]any{"url": "w"}, "secret": "s"},
+			wantAttributes: map[string]any{"config": map[string]any{"url": "w"}},
 		},
 		"notification template, changed config without a secret": {
 			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
@@ -494,6 +494,69 @@ func TestJSONSemanticEqualNumbers(t *testing.T) {
 		if got := jsonSemanticEqual(tc.a, tc.b); got != tc.want {
 			t.Errorf("jsonSemanticEqual(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// A changed config goes without the unchanged secret, so a value set in Stackweaver meanwhile stays. When
+// Stackweaver refuses the config without the secret, the configured one is added. The marker of a secret
+// that state does not know is never sent.
+func TestNotificationSecretFollowsConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		secret  any
+		refuses bool
+		want    []any // the secret of each request, nil when absent
+		fails   bool
+	}{
+		"accepted":                     {"s", false, []any{nil}, false},
+		"refused":                      {"s", true, []any{nil, "s"}, false},
+		"accepted, secret not known":   {notificationSecretUnknown, false, []any{nil}, false},
+		"refused, secret not known":    {notificationSecretUnknown, true, []any{nil}, true},
+		"refused, no secret in config": {nil, true, []any{nil}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent []any
+			c, _ := newPlatformDataTestClient(t, func(r *http.Request) (int, string) {
+				var doc struct {
+					Data struct{ Attributes map[string]any }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+					return 400, err.Error()
+				}
+				secret, has := doc.Data.Attributes["secret"]
+				sent = append(sent, secret)
+				if tc.refuses && !has {
+					return 422, `{"errors":[{"status":"422","detail":"Send the secret again."}]}`
+				}
+				return 200, `{"data":{"type":"ansible-notification-templates","id":"n-1","attributes":{"name":"a","notification-type":"webhook","config":{"url":"w"},"has-secret":true}}}`
+			})
+			r := &resourceStackweaverAnsibleNotificationTemplate{config: ConfiguredClient{Stackweaver: c}}
+			var sr resource.SchemaResponse
+			r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+			value := func(url string) tftypes.Value {
+				return updateValue(t, sr.Schema, map[string]any{"id": "n-1", "name": "a", "type": "webhook", "config": `{"url":"` + url + `"}`, "secret": tc.secret})
+			}
+			state := tfsdk.State{Schema: sr.Schema, Raw: value("u")}
+			resp := &resource.UpdateResponse{State: state}
+			r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("w")}}, resp)
+			if resp.Diagnostics.HasError() != tc.fails || !reflect.DeepEqual(sent, tc.want) {
+				t.Fatalf("update = %v with secrets %v, want an error %t and secrets %v", resp.Diagnostics, sent, tc.fails, tc.want)
+			}
+		})
+	}
+}
+
+// ignore_changes on secret carries the marker of an unknown secret into a replacement.
+func TestNotificationCreateRefusesUnknownSecret(t *testing.T) {
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
+	r := &resourceStackweaverAnsibleNotificationTemplate{config: ConfiguredClient{Stackweaver: c, Organization: "o"}}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: sr.Schema}}
+	r.Create(t.Context(), resource.CreateRequest{Plan: tfsdk.Plan{Schema: sr.Schema, Raw: updateValue(t, sr.Schema, map[string]any{
+		"name": "a", "type": "email", "config": "{}", "secret": notificationSecretUnknown,
+	})}}, resp)
+	if !resp.Diagnostics.HasError() || len(api.seen()) != 0 {
+		t.Fatalf("create = %v after %v, want an error and no request", resp.Diagnostics, api.seen())
 	}
 }
 

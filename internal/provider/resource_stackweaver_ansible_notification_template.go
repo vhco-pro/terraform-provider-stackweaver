@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -158,6 +159,11 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Create(ctx context.Cont
 		secret := plan.Secret.ValueString()
 		options.Secret = &secret
 	}
+	if plan.Secret.ValueString() == notificationSecretUnknown {
+		resp.Diagnostics.AddAttributeError(path.Root("secret"), "The secret is not known",
+			"This plan replaces a channel whose secret was set outside this Terraform state, and ignore_changes keeps it out of the configuration's reach. Remove secret from ignore_changes and set it for the new channel.")
+		return
+	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible notification template %s", options.Name))
 	svc := stackweaver.NewAnsibleNotificationTemplatesService(client)
@@ -243,11 +249,6 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 			config = map[string]interface{}{}
 		}
 		options.Config = config
-		// Stackweaver ties the stored secret to the channel's address, username and TLS settings and
-		// refuses to change those without it, so a configured secret goes along with every config change.
-		if plan.Secret.ValueString() != "" {
-			options.Secret = plan.Secret.ValueStringPointer()
-		}
 	}
 	// A secret that left the configuration is cleared: null in the plan, "" on the wire.
 	if !plan.Secret.IsUnknown() && !plan.Secret.Equal(state.Secret) {
@@ -259,6 +260,15 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible notification template %s", id))
 	svc := stackweaver.NewAnsibleNotificationTemplatesService(client)
 	template, err := svc.Update(ctx, id, options)
+	// Stackweaver ties the stored secret to the channel's address, username and TLS settings, and refuses
+	// (422, nothing written) to change those without it. Only then does the unchanged secret go along, so
+	// any other edit keeps a secret that someone set in Stackweaver since the plan.
+	var apiErr *stackweaver.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && options.Config != nil && options.Secret == nil &&
+		plan.Secret.ValueString() != "" && plan.Secret.ValueString() != notificationSecretUnknown {
+		options.Secret = plan.Secret.ValueStringPointer()
+		template, err = svc.Update(ctx, id, options)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating ansible notification template", err.Error())
 		return

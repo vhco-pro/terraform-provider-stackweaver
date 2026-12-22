@@ -124,6 +124,7 @@ In addition to all arguments above, the following attributes are exported:
 * `id` - The job template ID.
 * `host_config_key` - (Sensitive) Host config key for provisioning callbacks. Whoever has it can launch the
   template through its callback address. To replace it, apply `allow_callbacks = false` and then `true`.
+  Older Stackweaver releases give the same key back.
 * `created_at` - Timestamp when the job template was created.
 * `updated_at` - Timestamp when the job template was last updated.
 

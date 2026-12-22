@@ -69,6 +69,9 @@ The following arguments are supported:
   reads never return it, so a refresh keeps the value from state and Terraform does not report drift on it.
   Removing the argument deletes the stored value. If Stackweaver holds a secret that Terraform does not
   know, for example after an import, the next plan replaces it with yours or deletes it.
+  Stackweaver asks for the secret again when the channel's address, username or TLS settings change, and the
+  provider then sends the configured one. If you manage the secret in Stackweaver instead, with `secret` in
+  `ignore_changes`, make such a change in Stackweaver too.
 
 ## Attributes Reference
 
