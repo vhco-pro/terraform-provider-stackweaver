@@ -196,8 +196,9 @@ the first apply with the new provider, for example with `terraform state pull > 
 
 ### Temporary API errors
 
-This applies to the resources and data sources that only Stackweaver has, and to the Stackweaver settings
-of organizations, projects, workspaces and agent pools, under their `stackweaver_*` and `tfe_*` names alike.
+This applies to the resources and data sources that only Stackweaver has. It also applies to the
+Stackweaver settings of `stackweaver_organization`, `stackweaver_project`, `stackweaver_workspace` and
+`stackweaver_agent_pool`, and of the same four under their `tfe_*` names.
 
 The provider sends a request again when Stackweaver answers 429 or reports that an inventory is busy, and
 a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six

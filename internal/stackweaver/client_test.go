@@ -381,18 +381,19 @@ func TestDoRetriesTemporaryAnswers(t *testing.T) {
 // Retry-After lengthens a wait, in either of its forms, and never shortens it.
 func TestRetryWait(t *testing.T) {
 	for header, want := range map[string]time.Duration{
-		"":                     4 * time.Second,
-		"0":                    4 * time.Second,
-		"2":                    4 * time.Second,
-		"-5":                   4 * time.Second,
-		"soon":                 4 * time.Second,
-		"7":                    7 * time.Second,
-		"86400":                time.Minute,
-		"2147483648":           time.Minute,
-		"9223372036854775807":  time.Minute,
-		"9223372036854775808":  time.Minute,
-		"-9223372036854775708": 4 * time.Second,
-		"-9223372036854775809": 4 * time.Second,
+		"":                        4 * time.Second,
+		"0":                       4 * time.Second,
+		"2":                       4 * time.Second,
+		"-5":                      4 * time.Second,
+		"soon":                    4 * time.Second,
+		"7":                       7 * time.Second,
+		"86400":                   time.Minute,
+		"2147483648":              time.Minute,
+		"9223372036854775807":     time.Minute,
+		"9223372036854775808":     time.Minute,
+		"-9223372036854775708":    4 * time.Second,
+		"-9223372036854775809":    4 * time.Second,
+		"184467440737095516160ms": 4 * time.Second,
 		time.Now().Add(time.Hour).UTC().Format(http.TimeFormat):  time.Minute,
 		time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat): 4 * time.Second,
 	} {
@@ -414,14 +415,30 @@ func TestPlatformAdminDoRetries(t *testing.T) {
 	}
 }
 
+// watchedContext closes watched when a wait asks for its Done channel.
+type watchedContext struct {
+	context.Context
+	once    *sync.Once
+	watched chan struct{}
+}
+
+func (c watchedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.watched) })
+	return c.Context.Done()
+}
+
 // A context that ends during a real wait ends the retries.
 func TestDoRetryStopsWithContext(t *testing.T) {
 	c, log, _ := retryServer(t, []retryAnswer{{status: 429}})
 	ctx, cancel := context.WithCancel(t.Context())
 	var slept error
 	c.sleep = func(ctx context.Context, _ time.Duration) error {
-		time.AfterFunc(20*time.Millisecond, cancel)
-		slept = sleepContext(ctx, time.Hour)
+		watched := make(chan struct{})
+		go func() {
+			<-watched
+			cancel()
+		}()
+		slept = sleepContext(watchedContext{ctx, &sync.Once{}, watched}, time.Hour)
 		return slept
 	}
 	done := make(chan error, 1)

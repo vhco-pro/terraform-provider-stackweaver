@@ -128,9 +128,10 @@ func retryable(method string, status int, body []byte) bool {
 // seconds or as a date and at most maxRetryAfter, and never less than the attempt's own wait.
 func retryWait(attempt int, retryAfter string) time.Duration {
 	var asked time.Duration
-	// Out of range, ParseInt returns the nearest value it can hold.
-	if seconds, err := strconv.ParseInt(retryAfter, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		asked = time.Duration(max(0, min(seconds, int64(maxRetryAfter/time.Second)))) * time.Second
+	if retryAfter != "" && strings.Trim(retryAfter, "0123456789") == "" {
+		// Out of range, ParseInt returns the largest value it can hold.
+		seconds, _ := strconv.ParseInt(retryAfter, 10, 64)
+		asked = time.Duration(min(seconds, int64(maxRetryAfter/time.Second))) * time.Second
 	} else if at, err := http.ParseTime(retryAfter); err == nil {
 		asked = time.Until(at)
 	}
