@@ -60,7 +60,6 @@ type AnsibleInventorySource struct {
 	GroupByTag              string
 	HostnameVar             string
 	InstanceFilters         string
-	SyncSchedule            string
 	Status                  string
 	LastSyncAt              string
 	LastSyncError           string
@@ -86,7 +85,6 @@ type AnsibleInventorySourceCreateOptions struct {
 	Type                    string
 	CredentialID            string
 	Config                  string
-	SyncSchedule            string
 	GroupByTag              string
 	HostnameVar             string
 	InstanceFilters         string
@@ -118,7 +116,6 @@ type AnsibleInventorySourceUpdateOptions struct {
 	Config *string
 	// CredentialID "" clears the credential.
 	CredentialID            *string
-	SyncSchedule            *string
 	GroupByTag              *string
 	HostnameVar             *string
 	InstanceFilters         *string
@@ -159,7 +156,6 @@ type inventorySourceResource struct {
 		GroupByTag              string          `json:"group-by-tag"`
 		HostnameVar             string          `json:"hostname-var"`
 		InstanceFilters         string          `json:"instance-filters"`
-		SyncSchedule            string          `json:"sync-schedule"`
 		Status                  string          `json:"status"`
 		LastSyncAt              *string         `json:"last-sync-at"`
 		LastSyncError           string          `json:"last-sync-error"`
@@ -197,7 +193,6 @@ func (r *inventorySourceResource) toModel() *AnsibleInventorySource {
 		GroupByTag:              r.Attributes.GroupByTag,
 		HostnameVar:             r.Attributes.HostnameVar,
 		InstanceFilters:         r.Attributes.InstanceFilters,
-		SyncSchedule:            r.Attributes.SyncSchedule,
 		Status:                  r.Attributes.Status,
 		LastSyncError:           r.Attributes.LastSyncError,
 		LastSyncLog:             r.Attributes.LastSyncLog,
@@ -249,7 +244,6 @@ func (s *AnsibleInventorySourcesService) Create(ctx context.Context, options Ans
 	}
 	setIfNotEmpty(attributes, "description", options.Description)
 	setIfNotEmpty(attributes, "credential-id", options.CredentialID)
-	setIfNotEmpty(attributes, "sync-schedule", options.SyncSchedule)
 	setIfNotEmpty(attributes, "group-by-tag", options.GroupByTag)
 	setIfNotEmpty(attributes, "hostname-var", options.HostnameVar)
 	setIfNotEmpty(attributes, "instance-filters", options.InstanceFilters)
@@ -319,7 +313,6 @@ func (s *AnsibleInventorySourcesService) Update(ctx context.Context, id string, 
 		"group-by-tag":     options.GroupByTag,
 		"hostname-var":     options.HostnameVar,
 		"instance-filters": options.InstanceFilters,
-		"sync-schedule":    options.SyncSchedule,
 		"credential-id":    options.CredentialID,
 	} {
 		if value != nil {

@@ -442,8 +442,8 @@ func TestAnsibleValidatorsRefuseIgnoredValues(t *testing.T) {
 			v.ValidateString(t.Context(), validator.StringRequest{Path: path.Root(tc.attribute), ConfigValue: types.StringValue(tc.value)}, resp)
 		}
 		for _, d := range resp.Diagnostics {
-			if tc.attribute == "config" && tc.value != "" && (strings.Contains(d.Detail(), "740993") || strings.Contains(d.Detail(), "1e999")) {
-				t.Errorf("%T: the refusal shows the configured number: %s", tc.resource, d.Detail())
+			if tc.attribute == "config" && tc.value != "" && (strings.Contains(d.Summary()+d.Detail(), "740993") || strings.Contains(d.Summary()+d.Detail(), "1e999")) {
+				t.Errorf("%T: the refusal shows the configured number: %s: %s", tc.resource, d.Summary(), d.Detail())
 			}
 		}
 		if resp.Diagnostics.HasError() != tc.refused {

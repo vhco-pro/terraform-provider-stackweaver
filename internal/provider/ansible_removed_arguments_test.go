@@ -25,10 +25,8 @@ var keptWhenRemoved = map[string]map[string]string{
 		"type":              "immutable",
 		"vcs_connection_id": "the API has no way to detach an inventory's connection",
 	},
-	"stackweaver_ansible_inventory_source": {
-		"sync_schedule": "the API refuses every value but an empty one; the argument is being removed (#81)",
-	},
-	"stackweaver_ansible_job": {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
+	"stackweaver_ansible_inventory_source": {},
+	"stackweaver_ansible_job":              {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
 	"stackweaver_ansible_job_template": {
 		"project_id":     "assigned by Stackweaver and immutable",
 		"retention_days": "left out, the provider never writes it (ansible-resources-api-parity, R-18 F-01)",

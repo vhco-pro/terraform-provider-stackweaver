@@ -151,8 +151,8 @@ func (jsonNumbersValidator) ValidateString(_ context.Context, req validator.Stri
 func jsonNumbersCheck(p path.Path, v types.String) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if jsonHasRoundedNumber(v.ValueString()) {
-		diags.AddAttributeError(p, "Number too precise",
-			"A number in this value would be rounded when it is stored. Write a number with more digits than a 64-bit float holds as a string, for example \"9007199254740995\". The number is not shown, because the value can be sensitive.")
+		diags.AddAttributeError(p, "Number cannot be stored exactly",
+			"A number in this value would change when it is stored, because it has more digits than a 64-bit float holds or is outside its range. Write it as a string, for example \"9007199254740995\". The number is not shown, because the value can be sensitive.")
 	}
 	return diags
 }

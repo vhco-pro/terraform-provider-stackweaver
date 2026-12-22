@@ -78,7 +78,6 @@ The following arguments are supported:
 * `group_by_tag` - (Optional) Tag key to group discovered hosts by (for example `Environment`).
 * `hostname_var` - (Optional) Which variable becomes the Ansible hostname. Defaults to `public_ip`.
 * `instance_filters` - (Optional) JSON array of provider-specific instance filters.
-* `sync_schedule` - (Optional) Cron expression for scheduled sync (for example `0 */6 * * *`).
 * `sync_timeout` - (Optional) Sync timeout in seconds, from `0` to `86400`. Defaults to `0`, which
   inherits the timeout of the project, organization or deployment; removing it returns to `0`. A value
   outside the range fails with "sync-timeout must be zero (inherit) or a number of seconds up to 86400
@@ -108,6 +107,25 @@ In addition to all arguments above, the following attributes are exported:
 Earlier providers had no `run_image_id`, `identity_binding_id` and `sync_timeout`. If you set any of them through the Stackweaver UI or API, add the
 same values to the configuration before your first apply with this provider: left out, they are
 reset. The first plan shows each one that would be cleared.
+
+## Sync on a schedule
+
+A source has no schedule argument. To sync it on a schedule, add a `stackweaver_ansible_schedule` with
+`type = "inventory_source"`:
+
+```hcl
+resource "stackweaver_ansible_schedule" "aws_hourly" {
+  name                = "aws-production-hourly"
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.aws.id
+  cron_expression     = "0 * * * *"
+}
+```
+
+Earlier provider versions accepted a `sync_schedule` argument that never started a sync, and
+Stackweaver now refuses a value for it. Remove `sync_schedule` from your configuration and add a
+schedule like the one above; until you do, the plan fails with an unsupported argument error. State that
+still holds `sync_schedule` needs no other change.
 
 ## Import
 
