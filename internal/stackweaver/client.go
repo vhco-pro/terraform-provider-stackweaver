@@ -47,9 +47,6 @@ type APIError struct {
 	Code   string
 	Title  string
 	Detail string
-	// Body is the raw response body, retained for diagnostics when the payload
-	// is not a recognizable JSON:API error envelope.
-	Body string
 }
 
 // Error implements the error interface.
@@ -59,10 +56,9 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Detail)
 	case e.Title != "":
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Title)
-	case e.Body != "":
-		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Body)
 	default:
-		return fmt.Sprintf("stackweaver: API error %d", e.StatusCode)
+		// The body can repeat the request, sensitive values included, so it is not shown.
+		return fmt.Sprintf("stackweaver: API error %d: %s, without a readable explanation", e.StatusCode, http.StatusText(e.StatusCode))
 	}
 }
 
@@ -259,9 +255,9 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 }
 
 // newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body
-// when possible, falling back to the raw body.
+// when possible; any other body leaves only the status.
 func newAPIError(status int, body []byte) *APIError {
-	apiErr := &APIError{StatusCode: status, Body: strings.TrimSpace(string(body))}
+	apiErr := &APIError{StatusCode: status}
 
 	var env struct {
 		Errors []struct {

@@ -433,3 +433,16 @@ func TestDoRetryStopsWithContext(t *testing.T) {
 		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(log.all()))
 	}
 }
+
+// An answer that is no JSON:API error document can come from a gateway and repeat the request, so its text
+// stays out of the error.
+func TestAPIErrorHidesUnknownBody(t *testing.T) {
+	for _, body := range []string{"<html>PATCH secret-value</html>", `{"message":"secret-value"}`, `{"errors":[{"secret":"secret-value"}]}`, ""} {
+		if got, want := newAPIError(502, []byte(body)).Error(), "stackweaver: API error 502: Bad Gateway, without a readable explanation"; got != want {
+			t.Errorf("error for %q = %q, want %q", body, got, want)
+		}
+	}
+	if got := newAPIError(422, []byte(`{"errors":[{"title":"Invalid","detail":"name is taken"}]}`)).Error(); got != "stackweaver: API error 422: name is taken" {
+		t.Errorf("error = %q, want the API's detail", got)
+	}
+}
