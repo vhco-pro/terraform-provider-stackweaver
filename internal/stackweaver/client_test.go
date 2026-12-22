@@ -272,62 +272,77 @@ func TestClientRetriesOnBusyCode(t *testing.T) {
 	}
 }
 
-// retryServer answers each request with the next of answers and records what it received.
-func retryServer(t *testing.T, answers []retryAnswer) (*Client, *[]string, *[]time.Duration) {
-	t.Helper()
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		requests = append(requests, r.Method+" "+string(body))
-		a := answers[min(len(requests), len(answers))-1]
-		if a.retryAfter != "" {
-			w.Header().Set("Retry-After", a.retryAfter)
-		}
-		w.WriteHeader(a.status)
-		_, _ = fmt.Fprintf(w, `{"errors":[{"detail":"answer %d"}]}`, a.status)
-	}))
-	t.Cleanup(srv.Close)
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var waits []time.Duration
-	c.sleep = func(_ context.Context, d time.Duration) error {
-		waits = append(waits, d)
-		return nil
-	}
-	return c, &requests, &waits
+// retryLog records the requests a retryServer received.
+type retryLog struct {
+	mu       sync.Mutex
+	requests []string
+}
+
+func (l *retryLog) add(request string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests = append(l.requests, request)
+	return len(l.requests)
+}
+
+func (l *retryLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.requests)
 }
 
 type retryAnswer struct {
 	status     int
 	retryAfter string
+	code       string
 }
 
-// A rate-limited request was not processed, so it is sent again whatever its method. A gateway error
-// says nothing about that, so only a read or a delete is.
+// retryServer answers each request with the next of answers, the last one again when they run out. The
+// client's waits are recorded instead of slept.
+func retryServer(t *testing.T, answers []retryAnswer) (*Client, *retryLog, *[]time.Duration) {
+	t.Helper()
+	log := &retryLog{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		n := log.add(r.Method + " " + string(body))
+		a := answers[min(n, len(answers))-1]
+		if a.retryAfter != "" {
+			w.Header().Set("Retry-After", a.retryAfter)
+		}
+		w.WriteHeader(a.status)
+		_, _ = fmt.Fprintf(w, `{"errors":[{"code":%q,"detail":"answer %d"}]}`, a.code, a.status)
+	}))
+	t.Cleanup(srv.Close)
+	c, waits := newRetryTestClient(t, srv)
+	return c, log, waits
+}
+
+// A rate-limited request and a busy inventory's hand write changed nothing, so they are sent again
+// whatever the method. A gateway error says nothing about that, so only a read is.
 func TestDoRetriesTemporaryAnswers(t *testing.T) {
-	ok := retryAnswer{status: 200}
+	ok, limited, busy := retryAnswer{status: 200}, retryAnswer{status: 429}, retryAnswer{status: 409, code: inventoryBusyCode}
 	for name, tc := range map[string]struct {
 		method  string
 		answers []retryAnswer
 		want    int
 		waits   []time.Duration
 	}{
-		"rate limited read":            {http.MethodGet, []retryAnswer{{status: 429}, {status: 429}, ok}, 200, []time.Duration{time.Second, 2 * time.Second}},
-		"rate limited create":          {http.MethodPost, []retryAnswer{{status: 429}, ok}, 200, []time.Duration{time.Second}},
-		"the API's wait":               {http.MethodGet, []retryAnswer{{429, "7"}, ok}, 200, []time.Duration{7 * time.Second}},
-		"an excessive wait":            {http.MethodGet, []retryAnswer{{429, "86400"}, ok}, 200, []time.Duration{time.Minute}},
-		"an unreadable wait":           {http.MethodGet, []retryAnswer{{429, "soon"}, ok}, 200, []time.Duration{time.Second}},
-		"bad gateway on a read":        {http.MethodGet, []retryAnswer{{status: 502}, {status: 503}, {status: 504}, ok}, 200, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}},
-		"unavailable on a delete":      {http.MethodDelete, []retryAnswer{{status: 503}, ok}, 200, []time.Duration{time.Second}},
+		"rate limited read":            {http.MethodGet, []retryAnswer{limited, limited, ok}, 200, retryWaits[:2]},
+		"rate limited create":          {http.MethodPost, []retryAnswer{limited, ok}, 200, retryWaits[:1]},
+		"rate limited delete":          {http.MethodDelete, []retryAnswer{limited, ok}, 200, retryWaits[:1]},
+		"bad gateway on a read":        {http.MethodGet, []retryAnswer{{status: 502}, {status: 503}, {status: 504}, ok}, 200, retryWaits[:3]},
+		"a read that ends in a 404":    {http.MethodGet, []retryAnswer{{status: 503}, {status: 404}}, 404, retryWaits[:1]},
 		"bad gateway on a create":      {http.MethodPost, []retryAnswer{{status: 502}, ok}, 502, nil},
 		"unavailable on an update":     {http.MethodPatch, []retryAnswer{{status: 503}, ok}, 503, nil},
+		"gateway timeout on a delete":  {http.MethodDelete, []retryAnswer{{status: 504}, ok}, 504, nil},
 		"an internal error on a read":  {http.MethodGet, []retryAnswer{{status: 500}, ok}, 500, nil},
-		"a rate limit that never ends": {http.MethodGet, []retryAnswer{{status: 429}}, 429, busyRetryWaits},
+		"a rate limit that never ends": {http.MethodGet, []retryAnswer{limited}, 429, retryWaits},
+		"mixed answers share the attempts": {
+			http.MethodPatch, []retryAnswer{limited, busy, limited, busy, limited, busy, ok}, 409, retryWaits,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, requests, waits := retryServer(t, tc.answers)
+			c, log, waits := retryServer(t, tc.answers)
 			var body []byte
 			if tc.method == http.MethodPost || tc.method == http.MethodPatch {
 				body = []byte(`{"data":{}}`)
@@ -335,39 +350,73 @@ func TestDoRetriesTemporaryAnswers(t *testing.T) {
 			_, err := c.do(t.Context(), tc.method, "/x", body)
 			status := 200
 			var apiErr *APIError
-			if errors.As(err, &apiErr) {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				status = 404
+			case errors.As(err, &apiErr):
 				status = apiErr.StatusCode
-			} else if err != nil {
+				if want := fmt.Sprintf("answer %d", status); apiErr.Detail != want {
+					t.Errorf("detail = %q, want the API's %q", apiErr.Detail, want)
+				}
+			case err != nil:
 				t.Fatal(err)
 			}
 			if status != tc.want || !slices.Equal(*waits, tc.waits) {
 				t.Errorf("status %d after waits %v, want %d after %v", status, *waits, tc.want, tc.waits)
 			}
-			for _, r := range *requests {
+			requests := log.all()
+			if len(requests) != len(tc.waits)+1 {
+				t.Errorf("%d requests, want %d", len(requests), len(tc.waits)+1)
+			}
+			for _, r := range requests {
 				if r != tc.method+" "+string(body) {
 					t.Errorf("request %q, want the same method and body each time", r)
 				}
-			}
-			if status == 429 && apiErr.Detail != "answer 429" {
-				t.Errorf("detail = %q, want the API's", apiErr.Detail)
 			}
 		})
 	}
 }
 
-// The admin routes keep a 404's detail through a request of their own, which retries too.
-func TestPlatformAdminDoRetries(t *testing.T) {
-	c, requests, _ := retryServer(t, []retryAnswer{{status: 429}, {status: 200}})
-	if _, err := c.platformAdminDo(t.Context(), http.MethodPost, "/admin/users/u/actions/grant_admin"); err != nil || len(*requests) != 2 {
-		t.Fatalf("err = %v after %d requests, want success on the second", err, len(*requests))
+// Retry-After lengthens a wait, in either of its forms, and never shortens it.
+func TestRetryWait(t *testing.T) {
+	for header, want := range map[string]time.Duration{
+		"":      4 * time.Second,
+		"0":     4 * time.Second,
+		"2":     4 * time.Second,
+		"-5":    4 * time.Second,
+		"soon":  4 * time.Second,
+		"7":     7 * time.Second,
+		"86400": time.Minute,
+		time.Now().Add(time.Hour).UTC().Format(http.TimeFormat):  time.Minute,
+		time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat): 4 * time.Second,
+	} {
+		if got := retryWait(2, header); got != want {
+			t.Errorf("Retry-After %q: wait %s, want %s", header, got, want)
+		}
+	}
+	in30 := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
+	if got := retryWait(0, in30); got < 25*time.Second || got > 30*time.Second {
+		t.Errorf("Retry-After 30 seconds from now: wait %s", got)
 	}
 }
 
-// A context that ends during a wait ends the retries.
+// The admin routes keep a 404's detail through a function of their own, which shares the retries.
+func TestPlatformAdminDoRetries(t *testing.T) {
+	c, log, _ := retryServer(t, []retryAnswer{{status: 429}, {status: 200}})
+	if _, err := c.platformAdminDo(t.Context(), http.MethodPost, "/admin/users/u/actions/grant_admin"); err != nil || len(log.all()) != 2 {
+		t.Fatalf("err = %v after %d requests, want success on the second", err, len(log.all()))
+	}
+}
+
+// A context that ends during a real wait ends the retries.
 func TestDoRetryStopsWithContext(t *testing.T) {
-	c, requests, _ := retryServer(t, []retryAnswer{{status: 429}})
-	c.sleep = func(context.Context, time.Duration) error { return context.Canceled }
-	if _, err := c.do(t.Context(), http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || len(*requests) != 1 {
-		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(*requests))
+	c, log, _ := retryServer(t, []retryAnswer{{status: 429}})
+	ctx, cancel := context.WithCancel(t.Context())
+	c.sleep = func(ctx context.Context, d time.Duration) error {
+		cancel()
+		return sleepContext(ctx, d)
+	}
+	if _, err := c.do(ctx, http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || len(log.all()) != 1 {
+		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(log.all()))
 	}
 }

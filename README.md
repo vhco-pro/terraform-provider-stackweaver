@@ -196,10 +196,11 @@ the first apply with the new provider, for example with `terraform state pull > 
 
 ### Temporary API errors
 
-The provider sends a request again when Stackweaver answers 429, and a read or a delete when it or a
-gateway in front of it answers 502, 503 or 504. It waits 1, 2, 4, 8 and 16 seconds between the attempts,
-or as long as a `Retry-After` header asks, up to a minute, and then reports the error. A create or an
-update that met a 502, 503 or 504 is not sent again, because it may have been applied.
+For the native `stackweaver_*` resources, the provider sends a request again when Stackweaver answers 429,
+and a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six
+attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After` header asks for it, up to
+a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
+sent again, because it may have been applied.
 
 ## Documentation
 

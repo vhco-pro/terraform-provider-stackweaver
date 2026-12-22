@@ -101,33 +101,39 @@ type Client struct {
 // again.
 const inventoryBusyCode = "inventory-busy"
 
-// busyRetryWaits are the waits between the attempts of a request the API answered with the
-// inventory busy 409 or with a temporary error (retryable): six attempts in all.
-var busyRetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+// retryWaits are the waits between the attempts of a request that is sent again (retryable): six attempts
+// in all, whatever mix of answers it meets.
+var retryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
 
 // maxRetryAfter bounds a wait the API names in Retry-After.
 const maxRetryAfter = time.Minute
 
-// retryable reports whether an answer is worth another attempt. A 429 is answered before the request is
-// processed, so any method is sent again. A gateway's 502, 503 or 504 does not say whether it was, so
-// only a read or a delete is.
-func retryable(method string, status int) bool {
+// retryable reports whether an answer is worth another attempt. The API answers a 429 and the inventory
+// busy 409 without having changed anything, so any method is sent again. A gateway's 502, 503 or 504 does
+// not say whether the request was applied, so only a read is: a repeated delete could remove an object
+// that another writer created at the same address meanwhile.
+func retryable(method string, status int, body []byte) bool {
 	switch status {
 	case http.StatusTooManyRequests:
 		return true
+	case http.StatusConflict:
+		return newAPIError(status, body).Code == inventoryBusyCode
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return method == http.MethodGet || method == http.MethodDelete
+		return method == http.MethodGet
 	}
 	return false
 }
 
-// retryWait is the wait before the attempt after attempt: the seconds of a Retry-After header, at most
-// maxRetryAfter, or the attempt's own wait.
+// retryWait is the wait before the attempt after attempt: as long as a Retry-After header asks, in
+// seconds or as a date and at most maxRetryAfter, and never less than the attempt's own wait.
 func retryWait(attempt int, retryAfter string) time.Duration {
-	if seconds, err := strconv.ParseInt(retryAfter, 10, 32); err == nil && seconds > 0 {
-		return min(time.Duration(seconds)*time.Second, maxRetryAfter)
+	var asked time.Duration
+	if seconds, err := strconv.ParseInt(retryAfter, 10, 32); err == nil {
+		asked = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(retryAfter); err == nil {
+		asked = time.Until(at)
 	}
-	return busyRetryWaits[attempt]
+	return max(retryWaits[attempt], min(asked, maxRetryAfter))
 }
 
 // sleepContext waits d, or returns ctx's error when ctx ends first.
@@ -181,26 +187,8 @@ func NewClient(cfg Config) (*Client, error) {
 // mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
 // other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
-// A 409 with the JSON:API error code inventory-busy, the API's client contract for a hand write that
-// could not take the inventory's locks (CodeInventoryBusy in Stackweaver's hosts.go, #1165), is sent
-// again, with the same body, after each wait in busyRetryWaits; any other 409 is returned at once.
-// The final error keeps the API's detail.
+// send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	for attempt := 0; ; attempt++ {
-		out, err := c.doOnce(ctx, method, path, body)
-		var apiErr *APIError
-		if attempt >= len(busyRetryWaits) || !errors.As(err, &apiErr) ||
-			apiErr.StatusCode != http.StatusConflict || apiErr.Code != inventoryBusyCode {
-			return out, err
-		}
-		if serr := c.sleep(ctx, busyRetryWaits[attempt]); serr != nil {
-			return nil, serr
-		}
-	}
-}
-
-// doOnce sends one request; do adds the busy retry around it.
-func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	status, respBody, err := c.send(ctx, method, path, body)
 	if err != nil {
 		return nil, err
@@ -218,12 +206,14 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) (
 }
 
 // send executes an authenticated request against baseURL+apiPrefix+path and returns the status
-// and body of the response, whatever the status. A temporary answer (retryable) is tried again with the
-// same body; the last one is returned when they do not end.
+// and body of the response, whatever the status. A request worth another attempt (retryable) is sent
+// again with the same body, among them a hand write that could not take the inventory's locks, the 409
+// with the code inventory-busy (CodeInventoryBusy in Stackweaver's hosts.go, #1165). The last answer is
+// returned when the attempts run out.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	for attempt := 0; ; attempt++ {
 		status, respBody, retryAfter, err := c.sendOnce(ctx, method, path, body)
-		if err != nil || attempt >= len(busyRetryWaits) || !retryable(method, status) {
+		if err != nil || attempt >= len(retryWaits) || !retryable(method, status, respBody) {
 			return status, respBody, err
 		}
 		if err := c.sleep(ctx, retryWait(attempt, retryAfter)); err != nil {
