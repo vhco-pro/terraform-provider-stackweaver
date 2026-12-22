@@ -43,14 +43,15 @@ the API's error.
   unknown user are plan errors; a token without the role fails at plan with the missing-token error.
   When `email` is unknown at plan time, create performs the same checks. A different address on
   an existing resource gets the same check at plan, before the managed user's role is revoked, and its
-  error names that user's address in state. The managed user's own new address updates in place, so a
-  plan without a refresh never revokes the role from the user it grants it to.
+  error names that user's address in state. The managed user's own new address updates in place. An
+  email unknown at plan is refused on an existing resource, because it could be that address and a
+  replacement with `create_before_destroy` would grant the role and then revoke it from the same user.
 - **Create:** lookup, refuse a declared user, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
 - **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. The
-  listing pages by offset in order of address, so the user counts as gone only when the listing held as
-  many different users as `total-count`; after three incomplete listings the read fails and keeps the
-  resource. A changed
+  listing pages by offset in order of address, so the user counts as gone only when two listings in a
+  row, each holding as many different users as `total-count`, miss it; without that after five listings
+  the read fails and keeps the resource. A changed
   address is written to `email`; a different letter case is not. After an import, which knows only the
   address, the user is looked up by it. A vanished user or a former administrator is removed from
   state; a managed user who became declared stays with `declared = true` and a warning.

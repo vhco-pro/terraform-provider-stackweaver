@@ -45,8 +45,11 @@ type platformAdminTestAPI struct {
 	forbidden bool
 	// hidden is how many administrator listings leave the last administrator out while counting it, as
 	// one paged while an address changes does.
-	hidden   int
-	requests []string
+	hidden int
+	// displaced is how many administrator listings hold a newcomer in the last administrator's place, so
+	// that they look complete.
+	displaced int
+	requests  []string
 }
 
 func (a *platformAdminTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +76,10 @@ func (a *platformAdminTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		total := len(data)
+		if admins && a.displaced > 0 && total > 0 {
+			a.displaced--
+			data[total-1] = platformAdminTestUserDoc(&platformAdminTestUser{id: "u-newcomer", email: "zz@example.com", admin: true})
+		}
 		if admins && a.hidden > 0 && total > 0 {
 			a.hidden--
 			data = data[:total-1]
@@ -445,6 +452,11 @@ func TestPlatformAdminReadIncompleteListing(t *testing.T) {
 		t.Errorf("read made %d requests, want the listing read twice", got)
 	}
 
+	api = &platformAdminTestAPI{users: []*platformAdminTestUser{user}, displaced: 1}
+	if resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "old@example.com", "u-1"); resp.State.Raw.IsNull() || m.UserID.ValueString() != "u-1" {
+		t.Fatalf("state = %+v after one complete listing without the user, want user u-1", m)
+	}
+
 	api = &platformAdminTestAPI{users: []*platformAdminTestUser{user}, hidden: 100}
 	r := newPlatformAdminTestResource(t, api)
 	s := platformAdminTestSchema(t)
@@ -516,7 +528,7 @@ func TestPlatformAdminPlanAddressChange(t *testing.T) {
 		"another user":                   {"new@example.com", platformAdminTestStr("other@example.com"), true, false},
 		"nobody's address":               {"new@example.com", platformAdminTestStr("old@example.com"), true, true},
 		"the managed user's new address": {"old@example.com", platformAdminTestStr("new@example.com"), false, false},
-		"an address known only at apply": {"new@example.com", platformAdminTestUnknownStr(), true, false},
+		"an address known only at apply": {"new@example.com", platformAdminTestUnknownStr(), false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := platformAdminTestState(t, s, tc.state, "u-1", false)
@@ -532,8 +544,8 @@ func TestPlatformAdminPlanAddressChange(t *testing.T) {
 			if resp.Diagnostics.HasError() != tc.fail || (len(resp.RequiresReplace) > 0) != tc.replace {
 				t.Fatalf("plan = %v, replace %v; want an error %t and a replacement %t", resp.Diagnostics, resp.RequiresReplace, tc.fail, tc.replace)
 			}
-			if tc.fail && !strings.Contains(fmt.Sprint(resp.Diagnostics), "to keep that user") {
-				t.Errorf("error = %v, want how to keep the managed user", resp.Diagnostics)
+			if tc.fail && !strings.Contains(fmt.Sprint(resp.Diagnostics), "manages the user whose address is new@example.com") {
+				t.Errorf("error = %v, want the managed user named", resp.Diagnostics)
 			}
 		})
 	}

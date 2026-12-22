@@ -38,8 +38,10 @@ resource "stackweaver_platform_admin" "ops" {
 The following arguments are supported:
 
 * `email` - (Required) Email address of the user, one full address. It is compared without regard to
-  letter case, so changing only the case plans no change. A different address replaces the resource,
-  which revokes the role from the old user and grants it to the new one.
+  letter case, so changing only the case plans no change. Another user's address replaces the resource,
+  which revokes the role from the old user and grants it to the new one. The managed user's own new
+  address updates in place. When you change `email` on an existing resource, its value must be known at
+  plan.
 
 Terraform identifies the user by `user_id`, so the role stays managed when the user's address changes in
 the identity provider. The next plan then shows the new address against the one in your configuration.

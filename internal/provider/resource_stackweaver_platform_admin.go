@@ -157,29 +157,30 @@ func (r *resourceStackweaverPlatformAdmin) Schema(_ context.Context, _ resource.
 	}
 }
 
-// platformAdminEligible looks up the user with email and refuses an unknown user and one the
-// deployment declares. The missing-token error comes through from the lookup.
-func platformAdminEligible(ctx context.Context, svc *stackweaver.PlatformService, email string) (*stackweaver.PlatformAdminUser, string, string) {
-	u, err := svc.LookupAdminUser(ctx, email)
+// platformAdminEligible explains why the user a lookup of email answered, u or err, cannot be made an
+// administrator by this resource: an unknown user, one the deployment declares, or a failed lookup, the
+// missing-token error included. An empty summary means that the user is eligible.
+func platformAdminEligible(email string, u *stackweaver.PlatformAdminUser, err error) (summary, detail string) {
 	switch {
 	case errors.Is(err, stackweaver.ErrPlatformAdminTokenRequired):
-		return nil, "Platform administrator token required", err.Error()
+		return "Platform administrator token required", err.Error()
 	case err != nil:
-		return nil, "Error looking up the user", err.Error()
+		return "Error looking up the user", err.Error()
 	case u == nil:
-		return nil, "User not found", fmt.Sprintf("No user has the email %s. The user must sign in to Stackweaver once before the role can be granted.", email)
+		return "User not found", fmt.Sprintf("No user has the email %s. The user must sign in to Stackweaver once before the role can be granted.", email)
 	case u.Declared:
-		return nil, "Platform administrator declared by the deployment",
+		return "Platform administrator declared by the deployment",
 			fmt.Sprintf("The deployment declares %s a platform administrator, so this resource cannot manage them. Remove the resource, or remove the user from the deployment's declared administrators.", email)
 	}
-	return u, "", ""
+	return "", ""
 }
 
 // ModifyPlan checks a new administrator at plan time when its email is known: an unknown user, a
 // declared one and a token without the role fail the plan. A different address on an existing resource
 // is checked too, before the managed user's role is revoked: it replaces the resource, unless it is the
-// managed user's own new address, which only updates email. With an email unknown at plan time the
-// check is skipped, the resource is replaced and Create performs the check.
+// managed user's own new address, which only updates email. An email unknown at plan time is checked by
+// Create for a new resource and refused for an existing one: it could be the managed user's own, and a
+// replacement with create_before_destroy would then grant the role and revoke it from the same user.
 func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -198,20 +199,24 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 		if email.Equal(managed.Email) {
 			return
 		}
-		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("email"))
+		if email.IsUnknown() {
+			resp.Diagnostics.AddAttributeError(path.Root("email"), "Email not known at plan",
+				fmt.Sprintf("This resource manages the user whose address is %s. A changed email must be known at plan, so that Terraform can tell another user from a new address of this one. "+
+					"Apply what the email depends on first, for example with -target.", managed.Email.ValueString()))
+			return
+		}
 	}
 	if email.IsUnknown() || r.config.Stackweaver == nil {
 		return
 	}
-	svc := stackweaver.NewPlatformService(r.config.Stackweaver)
+	u, err := stackweaver.NewPlatformService(r.config.Stackweaver).LookupAdminUser(ctx, email.ValueString())
 	if exists {
-		u, err := svc.LookupAdminUser(ctx, email.ValueString())
 		if err == nil && u != nil && u.ID == managed.managedUserID() {
-			resp.RequiresReplace = nil
 			return
 		}
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("email"))
 	}
-	if _, summary, detail := platformAdminEligible(ctx, svc, email.ValueString()); summary != "" {
+	if summary, detail := platformAdminEligible(email.ValueString(), u, err); summary != "" {
 		if exists {
 			detail += fmt.Sprintf(" This resource manages the user whose address is %s; to keep that user, set email to that address.", managed.Email.ValueString())
 		}
@@ -239,8 +244,8 @@ func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resou
 	}
 
 	email := plan.Email.ValueString()
-	u, summary, detail := platformAdminEligible(ctx, svc, email)
-	if summary != "" {
+	u, err := svc.LookupAdminUser(ctx, email)
+	if summary, detail := platformAdminEligible(email, u, err); summary != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
 		return
 	}

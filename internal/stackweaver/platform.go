@@ -200,20 +200,26 @@ func (s *PlatformService) ListAdmins(ctx context.Context) ([]*PlatformAdminUser,
 	return out, nil
 }
 
-// adminListingAttempts bounds how often ReadAdmin reads the listing again because it changed meanwhile.
-const adminListingAttempts = 3
+const (
+	// adminListingAttempts bounds how often ReadAdmin reads the listing.
+	adminListingAttempts = 5
+	// adminListingsWithoutUser is how many complete listings in a row must miss a user.
+	adminListingsWithoutUser = 2
+)
 
 // ReadAdmin returns the platform administrator with the user id, or nil when that user is not an
 // administrator. The API has no read by id, so it searches the administrators. They are paged by offset
-// in order of address, so a grant, a revoke or a changed address between two pages can hide one. A user
-// counts as gone only when a listing held as many different users as the API counted; after
-// adminListingAttempts incomplete ones it returns an error.
+// in order of address, and counted apart from the page, so a grant, a revoke or a changed address during
+// the listing can hide one. A user counts as gone only when consecutive listings, each holding as many
+// different users as the API counted, all miss it; without that after adminListingAttempts listings
+// ReadAdmin returns an error.
 func (s *PlatformService) ReadAdmin(ctx context.Context, userID string) (*PlatformAdminUser, error) {
 	if userID == "" {
 		return nil, errors.New("stackweaver: ReadAdmin requires a user id")
 	}
 	query := url.Values{}
 	query.Set("filter[admin]", "true")
+	missed := 0
 	for range adminListingAttempts {
 		counts := map[int]bool{}
 		admins, err := platformCollectPages[platformAdminUserResource](s.client, "/admin/users", query, 0, func(path string) ([]byte, error) {
@@ -238,7 +244,11 @@ func (s *PlatformService) ReadAdmin(ctx context.Context, userID string) (*Platfo
 			}
 			seen[admins[i].ID] = true
 		}
-		if len(counts) == 1 && counts[len(seen)] {
+		if len(counts) != 1 || !counts[len(seen)] {
+			missed = 0
+			continue
+		}
+		if missed++; missed == adminListingsWithoutUser {
 			return nil, nil
 		}
 	}
