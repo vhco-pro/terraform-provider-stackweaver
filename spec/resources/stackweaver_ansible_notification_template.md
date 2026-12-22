@@ -45,7 +45,7 @@ resource `Read` must not assume a by-id fetch.
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional | no | `""` | no | |
 | `type` | string | Required | yes | - | no | one of `webhook` \| `email` \| `teams`; determines expected `config` keys |
-| `config` | map/json (jsonb) | Required | no | `{}` | no | channel-specific non-secret settings (see below) |
+| `config` | JSON string | Optional+Computed | no | `{}` | **yes** | channel-specific settings (see below); a Teams `url` or a webhook header can carry a credential. A changed config is sent with the configured `secret`, which Stackweaver requires when the address, username or TLS settings change |
 | `secret` | string | Optional | no | - | **yes** | kept in Terraform state; encrypted at rest, `json:"-"` on the model - **never echoed** in any read/list response |
 
 `config` shape by `type` (from the model doc comment):

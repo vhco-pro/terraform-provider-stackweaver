@@ -55,7 +55,7 @@ The following arguments are supported:
 * `type` - (Required) Delivery channel: `webhook`, `email`, or `teams`. Determines the expected `config`
   keys. Changing this forces a new template.
 * `description` - (Optional) A human-readable description of the template.
-* `config` - (Optional) Channel-specific non-secret settings as a JSON object string (use `jsonencode`).
+* `config` - (Optional, Sensitive) Channel-specific settings as a JSON object string (use `jsonencode`).
   Write a number with more digits than a 64-bit float holds as a string: the plan refuses one that
   would be rounded.
   The expected keys depend on `type`:

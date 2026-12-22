@@ -29,6 +29,7 @@ var (
 	_ resource.Resource                   = &resourceStackweaverAnsibleJobTemplate{}
 	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleJobTemplate{}
 	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleJobTemplate{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverAnsibleJobTemplate{}
 	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleJobTemplate{}
 	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleJobTemplate{}
 )
@@ -342,8 +343,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Default:     booldefault.StaticBool(false),
 			},
 			"host_config_key": schema.StringAttribute{
-				Description: "Host config key for provisioning callbacks. Read-only.",
-				Computed:    true,
+				Description:   "Host config key for provisioning callbacks. Sensitive: whoever has it can launch the template through its callback address. Turning allow_callbacks off and on again replaces it.",
+				Computed:      true,
+				Sensitive:     true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"created_at": schema.StringAttribute{
 				Description: "Timestamp when the job template was created.",
@@ -382,6 +385,20 @@ func boolPtrFromPlan(v types.Bool) *bool {
 	}
 	b := v.ValueBool()
 	return &b
+}
+
+// ModifyPlan marks host_config_key unknown when allow_callbacks changes: Stackweaver discards the key when
+// callbacks are turned off and creates one when they are turned on. Otherwise the key keeps its value.
+func (r *resourceStackweaverAnsibleJobTemplate) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var was, planned types.Bool
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("allow_callbacks"), &was)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("allow_callbacks"), &planned)...)
+	if !resp.Diagnostics.HasError() && !planned.Equal(was) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("host_config_key"), types.StringUnknown())...)
+	}
 }
 
 // Create implements resource.Resource.

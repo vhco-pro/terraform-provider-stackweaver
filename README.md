@@ -243,6 +243,12 @@ the default, a job that ends `failed`, `canceled` or `error` now fails the apply
 it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
 from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
 
+### Upgrading from 0.11.x and earlier: hidden callback key and channel config
+
+`host_config_key` on `stackweaver_ansible_job_template` and `config` on
+`stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that
+uses one of them needs `sensitive = true`.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

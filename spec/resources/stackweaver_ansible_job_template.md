@@ -68,7 +68,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `schedule_cron` | string | Optional | no | `""` | no | `schedule-cron`; cron expression |
 | `allow_callbacks` | bool | Optional+Computed | no | `false` | no | `allow-callbacks`; **update-only input** (not settable on create) |
 | `launch_on_webhook` | bool | Optional+Computed | no | `false` | no | `launch-on-webhook`; **update-only input** (not settable on create) |
-| `host_config_key` | string | Computed | - | `""` | no | `host-config-key`; read-only in the API (no create/update input) |
+| `host_config_key` | string | Computed | - | `""` | **yes** | `host-config-key`; planned as unknown only when `allow_callbacks` changes, because Stackweaver discards the key when callbacks are turned off and creates one when they are turned on; read-only in the API (no create/update input) |
 | `created_at` / `updated_at` | string (rfc3339) | Computed | - | - | no | `created-at` / `updated-at` |
 
 `galaxy_requirements` exists on the model but is accepted by neither the create nor the update

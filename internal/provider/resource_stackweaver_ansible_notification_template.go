@@ -99,9 +99,10 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Default:     stringdefault.StaticString(""),
 			},
 			"config": schema.StringAttribute{
-				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url).",
+				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url). Sensitive: a Teams url or a webhook header can carry a credential.",
 				Optional:    true,
 				Computed:    true,
+				Sensitive:   true,
 				Default:     stringdefault.StaticString("{}"),
 				Validators:  []validator.String{jsonNumbersValidator{}},
 			},
@@ -232,7 +233,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 		Name:        changedStringPtr(plan.Name, state.Name),
 		Description: changedStringPtr(plan.Description, state.Description),
 	}
-	if changedStringPtr(plan.Config, state.Config) != nil {
+	if changedStringPtr(plan.Config, state.Config) != nil && !jsonSemanticEqual(plan.Config.ValueString(), state.Config.ValueString()) {
 		config, err := jsonStringToMap(plan.Config.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
@@ -242,6 +243,11 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 			config = map[string]interface{}{}
 		}
 		options.Config = config
+		// Stackweaver ties the stored secret to the channel's address, username and TLS settings and
+		// refuses to change those without it, so a configured secret goes along with every config change.
+		if plan.Secret.ValueString() != "" {
+			options.Secret = plan.Secret.ValueStringPointer()
+		}
 	}
 	// A secret that left the configuration is cleared: null in the plan, "" on the wire.
 	if !plan.Secret.IsUnknown() && !plan.Secret.Equal(state.Secret) {
