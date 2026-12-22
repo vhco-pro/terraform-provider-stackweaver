@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -20,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -100,6 +102,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Schema(_ context.Context
 			"key": schema.StringAttribute{
 				Description: "Variable key, unique within the template.",
 				Required:    true,
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"value": schema.StringAttribute{
 				Description: "Variable value. When sensitive is true, the value is write-only: the API masks it on read, so the configured value is retained in state.",
@@ -164,7 +167,7 @@ func modelFromVariable(v *stackweaver.AnsibleJobTemplateVariable, configuredValu
 	}
 }
 
-// variablePrivateKey names the private state entry Create, Read and Update write: whether the variable is
+// variablePrivateKey names the private state entry Create, Read, Update and a plan with prior state write: whether the variable is
 // sensitive. Terraform hands it to the second plan call of a replacement, which has no prior state.
 const variablePrivateKey = "sensitive"
 
@@ -180,7 +183,15 @@ func variableSetPrivate(ctx context.Context, private privateSetter, sensitive bo
 // ModifyPlan refuses to replace a sensitive variable while the configuration leaves sensitive out: a new
 // variable without it is not sensitive.
 func (r *resourceStackweaverAnsibleJobTemplateVariable) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	// The first plan call of a replacement has the prior state, and its private state reaches the second.
+	// Recording it here covers state from an earlier provider and a plan without a refresh.
+	if !req.State.Raw.IsNull() {
+		var sensitive types.Bool
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("sensitive"), &sensitive)...)
+		resp.Diagnostics.Append(variableSetPrivate(ctx, resp.Private, sensitive.ValueBool())...)
 		return
 	}
 	var configured types.Bool
@@ -280,7 +291,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 		return
 	}
 
-	if plan.Value.ValueString() == "" && state.Value.ValueString() != "" {
+	if !plan.Value.IsUnknown() && plan.Value.ValueString() == "" && !plan.Value.Equal(state.Value) {
 		resp.Diagnostics.AddAttributeError(path.Root("value"), "The value cannot be emptied",
 			"Stackweaver keeps the stored value when it is sent an empty one. Delete the variable, or give it another value.")
 		return

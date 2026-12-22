@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -81,6 +83,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 			"name": schema.StringAttribute{
 				Description: "Name of the notification template, unique within the organization.",
 				Required:    true,
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"type": schema.StringAttribute{
 				Description: "Delivery channel: \"webhook\", \"email\", or \"teams\". Changing this forces a new template.",
@@ -105,6 +108,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; notification template reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
+				Validators:  []validator.String{stringvalidator.NoneOf(notificationSecretUnknown)},
 			},
 		},
 	}

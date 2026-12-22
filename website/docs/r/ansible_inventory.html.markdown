@@ -109,7 +109,8 @@ The following arguments are supported:
 * `constructed_cache_timeout` - (Optional) For a `constructed` inventory, the
   rebuild cache TTL in seconds (`0` = always rebuild).
 * `input_inventory_ids` - (Optional) For a `constructed` inventory, an ordered
-  list of input inventory IDs.
+  list of input inventory IDs. It needs at least one, so removing the last one
+  fails at plan.
 
 ## Updates
 

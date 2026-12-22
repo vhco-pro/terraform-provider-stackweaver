@@ -5,6 +5,7 @@ package provider
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -336,6 +337,56 @@ resource "stackweaver_ansible_notification_template" "t" {
 				},
 				Config: step("", false).Config,
 				Check:  step("", false).Check,
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleJobTemplateVariable_replacementAfterUpgrade moves a sensitive variable that
+// provider 0.10.2 created to another job template, without the sensitive argument and without a refresh.
+// It proves that Terraform hands the private state of a replacement's first plan call to the second.
+func TestAccStackweaverAnsibleJobTemplateVariable_replacementAfterUpgrade(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	name := testAccName("move")
+	config := func(template, sensitive string) string {
+		return testAccRemovedArgumentsConfig(name, nil) + fmt.Sprintf(`
+resource "stackweaver_ansible_job_template" "second" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  playbook_id  = stackweaver_ansible_playbook.t.id
+  inventory_id = stackweaver_ansible_inventory.t.id
+  name         = "%[2]s-second"
+}
+resource "stackweaver_ansible_job_template_variable" "moved" {
+  job_template_id = stackweaver_ansible_job_template.%[3]s.id
+  key             = "moved"
+  value           = "v"
+  %[4]s
+}
+`, testAccOrganization(), name, template, sensitive)
+	}
+	resource.Test(t, resource.TestCase{
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}, Apply: resource.ApplyOptions{AllowDeferral: false}},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.10.2"}},
+				Config:            config("t", "sensitive = true"),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config("second", ""),
+				ExpectError:              regexp.MustCompile("Set sensitive to replace this variable"),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config("second", "sensitive = true"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("stackweaver_ansible_job_template_variable.moved", tfjsonpath.New("sensitive"), knownvalue.Bool(true)),
+				},
 			},
 		},
 	})

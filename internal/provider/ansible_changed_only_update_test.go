@@ -14,8 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -250,13 +252,17 @@ func TestAnsibleVariableValueCannotBeEmptied(t *testing.T) {
 	r.config = ConfiguredClient{Stackweaver: c}
 	var sr resource.SchemaResponse
 	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
-	value := func(v string) tftypes.Value {
+	value := func(v any) tftypes.Value {
 		return updateValue(t, sr.Schema, map[string]any{"id": "v-1", "job_template_id": "t-1", "key": "k", "value": v, "sensitive": true})
 	}
-	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: value("v")}}
-	r.Update(t.Context(), resource.UpdateRequest{State: tfsdk.State{Schema: sr.Schema, Raw: value("v")}, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("")}}, resp)
-	if !resp.Diagnostics.HasError() || len(api.seen()) != 0 || !resp.State.Raw.Equal(value("v")) {
-		t.Fatalf("update = %v after %v, want an error, no request and the state unchanged", resp.Diagnostics, api.seen())
+	// An imported sensitive variable has no value in state.
+	for _, prior := range []tftypes.Value{value("v"), value(nil)} {
+		state := tfsdk.State{Schema: sr.Schema, Raw: prior}
+		resp := &resource.UpdateResponse{State: state}
+		r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("")}}, resp)
+		if !resp.Diagnostics.HasError() || len(api.seen()) != 0 || !resp.State.Raw.Equal(prior) {
+			t.Fatalf("update = %v after %v, want an error, no request and the state unchanged", resp.Diagnostics, api.seen())
+		}
 	}
 }
 
@@ -300,5 +306,117 @@ func TestAnsibleSourceKeepsSpelling(t *testing.T) {
 	p := modelFromPlaybook(&stackweaver.AnsiblePlaybook{ProjectID: id, VCSConnectionID: id}, modelStackweaverAnsiblePlaybook{ProjectID: types.StringValue(upper), VCSConnectionID: types.StringValue(upper)})
 	if p.ProjectID.ValueString() != upper || p.VCSConnectionID.ValueString() != upper {
 		t.Errorf("playbook = %s %s, want the configured spellings", p.ProjectID, p.VCSConnectionID)
+	}
+}
+
+// State from an earlier provider holds no private state, and a plan without a refresh adds none: the first
+// plan call of a replacement records the sensitivity for the second.
+func TestAnsibleVariableReplacementAfterUpgrade(t *testing.T) {
+	r := &resourceStackweaverAnsibleJobTemplateVariable{}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	raw := func(template string, sensitive any) tftypes.Value {
+		return updateValue(t, sr.Schema, map[string]any{"job_template_id": template, "key": "k", "value": "v", "sensitive": sensitive})
+	}
+	config := tfsdk.Config{Schema: sr.Schema, Raw: raw("t-2", nil)}
+	first := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: sr.Schema, Raw: raw("t-2", true)}}
+	setTestPrivate(t, first)
+	r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: first.Plan, State: tfsdk.State{Schema: sr.Schema, Raw: raw("t-1", true)}}, first)
+	if first.Diagnostics.HasError() {
+		t.Fatal(first.Diagnostics)
+	}
+	req := resource.ModifyPlanRequest{Config: config, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: raw("t-2", updateUnknown{})},
+		State: tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(config.Raw.Type(), nil)}, Private: first.Private}
+	second := &resource.ModifyPlanResponse{Plan: req.Plan}
+	r.ModifyPlan(t.Context(), req, second)
+	if !second.Diagnostics.HasError() {
+		t.Fatal("the second plan call accepted the replacement without an explicit sensitive argument")
+	}
+}
+
+// A constructed inventory keeps at least one input, and the plan says so.
+func TestAnsibleInventoryKeepsAnInput(t *testing.T) {
+	r := &resourceStackweaverAnsibleInventory{}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	list := func(ids ...string) []tftypes.Value {
+		out := []tftypes.Value{}
+		for _, id := range ids {
+			out = append(out, tftypes.NewValue(tftypes.String, id))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		had, planned any
+		refused      bool
+	}{
+		"kept":          {list("a", "b"), list("a"), false},
+		"removed":       {list("a"), nil, true},
+		"emptied":       {list("a"), list(), true},
+		"never had one": {nil, nil, false},
+		"unknown":       {list("a"), updateUnknown{}, false},
+	} {
+		raw := func(inputs any) tftypes.Value {
+			return updateValue(t, sr.Schema, map[string]any{"type": "constructed", "input_inventory_ids": inputs})
+		}
+		plan := tfsdk.Plan{Schema: sr.Schema, Raw: raw(tc.planned)}
+		resp := &resource.ModifyPlanResponse{Plan: plan}
+		r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: tfsdk.Config{Schema: sr.Schema, Raw: raw(tc.planned)}, Plan: plan, State: tfsdk.State{Schema: sr.Schema, Raw: raw(tc.had)}}, resp)
+		if resp.Diagnostics.HasError() != tc.refused {
+			t.Errorf("%s: plan = %v, want it refused %t", name, resp.Diagnostics, tc.refused)
+		}
+	}
+}
+
+// Values the API ignores or replaces are refused at plan instead of being reported as applied.
+func TestAnsibleValidatorsRefuseIgnoredValues(t *testing.T) {
+	for _, tc := range []struct {
+		resource  resource.Resource
+		attribute string
+		value     string
+		refused   bool
+	}{
+		{NewAnsiblePlaybookResource(), "source_mode", "typo", true},
+		{NewAnsiblePlaybookResource(), "source_mode", "fresh", false},
+		{NewAnsiblePlaybookResource(), "name", "", true},
+		{NewAnsibleNotificationTemplateResource(), "name", "", true},
+		{NewAnsibleNotificationTemplateResource(), "secret", notificationSecretUnknown, true},
+		{NewAnsibleNotificationTemplateResource(), "secret", "", false},
+		{NewAnsibleJobTemplateVariableResource(), "key", "", true},
+		{NewAnsibleInventorySourceResource(), "config", "", true},
+	} {
+		var sr resource.SchemaResponse
+		tc.resource.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+		attribute, ok := sr.Schema.Attributes[tc.attribute].(schema.StringAttribute)
+		if !ok {
+			t.Fatalf("%T has no string attribute %s", tc.resource, tc.attribute)
+		}
+		resp := &validator.StringResponse{}
+		for _, v := range attribute.Validators {
+			v.ValidateString(t.Context(), validator.StringRequest{Path: path.Root(tc.attribute), ConfigValue: types.StringValue(tc.value)}, resp)
+		}
+		if resp.Diagnostics.HasError() != tc.refused {
+			t.Errorf("%T: %s = %q: %v, want it refused %t", tc.resource, tc.attribute, tc.value, resp.Diagnostics, tc.refused)
+		}
+	}
+}
+
+// Two spellings of a number are equal, and a number the server rounded is not.
+func TestJSONSemanticEqualNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{`{"a":1.0,"b":[1e2]}`, `{"b":[100],"a":1}`, true},
+		{`{"a":9007199254740993}`, `{"a":9007199254740992}`, false},
+		{`{"a":0.1}`, `{"a":0.10}`, true},
+		{`{"a":1e999999999}`, `{"a":1e999999999}`, true},
+		{`{"a":1e-999999999}`, `{"a":0}`, false},
+		{`{"a":"1"}`, `{"a":1}`, false},
+		{`{"a":1} x`, `{"a":1}`, false},
+	} {
+		if got := jsonSemanticEqual(tc.a, tc.b); got != tc.want {
+			t.Errorf("jsonSemanticEqual(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

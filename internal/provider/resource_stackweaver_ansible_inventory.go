@@ -220,6 +220,15 @@ func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, re
 	if req.Plan.Raw.IsNull() {
 		return
 	}
+	if !req.State.Raw.IsNull() {
+		var had, inputs types.List
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("input_inventory_ids"), &had)...)
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("input_inventory_ids"), &inputs)...)
+		if len(had.Elements()) > 0 && !inputs.IsUnknown() && len(inputs.Elements()) == 0 {
+			resp.Diagnostics.AddAttributeError(path.Root("input_inventory_ids"), "A constructed inventory needs an input",
+				"Stackweaver refuses to remove the last input inventory. Keep at least one, or remove the inventory.")
+		}
+	}
 	var configType, binding types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &configType)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)

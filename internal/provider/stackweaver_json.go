@@ -5,6 +5,8 @@ package provider
 
 import (
 	"encoding/json"
+	"math"
+	"math/big"
 	"reflect"
 	"strings"
 
@@ -45,16 +47,46 @@ func mapToJSONString(m map[string]interface{}) string {
 }
 
 // jsonSemanticEqual reports whether two JSON strings encode the same value,
-// ignoring key order and whitespace.
+// ignoring key order, whitespace and the spelling of a number. Numbers compare
+// exactly, so one that the server rounded is a different value.
 func jsonSemanticEqual(a, b string) bool {
-	var av, bv interface{}
-	if err := json.Unmarshal([]byte(a), &av); err != nil {
-		return false
+	av, aok := decodeJSONExact(a)
+	bv, bok := decodeJSONExact(b)
+	return aok && bok && reflect.DeepEqual(av, bv)
+}
+
+// decodeJSONExact decodes one JSON value and replaces every number by its exact canonical spelling.
+func decodeJSONExact(s string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil || dec.More() {
+		return nil, false
 	}
-	if err := json.Unmarshal([]byte(b), &bv); err != nil {
-		return false
+	return canonicalNumbers(v), true
+}
+
+func canonicalNumbers(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k := range v {
+			v[k] = canonicalNumbers(v[k])
+		}
+	case []any:
+		for i := range v {
+			v[i] = canonicalNumbers(v[i])
+		}
+	case json.Number:
+		// A number no 64-bit float holds, such as 1e999, keeps its spelling: expanding it could need
+		// any amount of memory.
+		if f, err := v.Float64(); err != nil || (f != 0 && math.Abs(f) < 1e-300) {
+			return v
+		}
+		if r, ok := new(big.Rat).SetString(v.String()); ok {
+			return json.Number(r.RatString())
+		}
 	}
-	return reflect.DeepEqual(av, bv)
+	return v
 }
 
 // planJSONState is the value to store for a jsonb attribute after a create/update:
