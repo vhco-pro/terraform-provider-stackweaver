@@ -565,8 +565,8 @@ func awaitEmptyApply(tfeClient *tfe.Client, runID string, manualConfirm bool, or
 	log.Printf("[INFO] Plan has no changes, waiting for the empty apply of run %q", runID)
 	const isPlanOp = false
 	pending := emptyApplyPendingStatuses()
-	// The server can also end the run without an apply, as Stackweaver does when it could not read
-	// the plan's changes back.
+	// The server can also end the run without an apply, as Stackweaver does for a run on a speculative
+	// configuration version.
 	isDone := func(run *tfe.Run) bool {
 		return isCompleted(run) || isPlannedAndFinished(run)
 	}

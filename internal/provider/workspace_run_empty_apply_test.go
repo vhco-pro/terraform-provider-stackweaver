@@ -197,6 +197,11 @@ func TestWorkspaceRunAllowEmptyApplyWait(t *testing.T) {
 			manualConfirm:   true,
 			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunConfirmed}, applied},
 		},
+		"empty apply that errors before it applies is reported": {
+			allowEmptyApply: true,
+			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunErrored}},
+			wantErr:         "run errored",
+		},
 		"empty apply that errors is reported": {
 			allowEmptyApply: true,
 			steps:           []runStep{planning, {status: tfe.RunApplying}, {status: tfe.RunErrored}},
