@@ -246,6 +246,24 @@ func TestAnsibleVariableReplacementNeedsSensitive(t *testing.T) {
 }
 
 // The API ignores an empty value, so the update refuses it instead of recording it.
+func TestAnsibleVariableDescriptionCannotBeEmptied(t *testing.T) {
+	r := &resourceStackweaverAnsibleJobTemplateVariable{}
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
+	r.config = ConfiguredClient{Stackweaver: c}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	value := func(description string) tftypes.Value {
+		return updateValue(t, sr.Schema, map[string]any{"id": "v-1", "job_template_id": "t-1", "key": "k", "value": "v", "description": description})
+	}
+	state := tfsdk.State{Schema: sr.Schema, Raw: value("old")}
+	resp := &resource.UpdateResponse{State: state}
+	r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("")}}, resp)
+	if !resp.Diagnostics.HasError() || len(api.seen()) != 0 || !resp.State.Raw.Equal(state.Raw) {
+		t.Fatalf("update = %v after %v, want an error, no request and the state unchanged", resp.Diagnostics, api.seen())
+	}
+}
+
+// The same for the value, which an imported sensitive variable has not in state.
 func TestAnsibleVariableValueCannotBeEmptied(t *testing.T) {
 	r := &resourceStackweaverAnsibleJobTemplateVariable{}
 	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
@@ -348,20 +366,23 @@ func TestAnsibleInventoryKeepsAnInput(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		had, planned any
+		typ          any
 		refused      bool
 	}{
-		"kept":          {list("a", "b"), list("a"), false},
-		"removed":       {list("a"), nil, true},
-		"emptied":       {list("a"), list(), true},
-		"never had one": {nil, nil, false},
-		"unknown":       {list("a"), updateUnknown{}, false},
+		"kept":                     {list("a", "b"), list("a"), "constructed", false},
+		"removed":                  {list("a"), nil, "constructed", true},
+		"emptied":                  {list("a"), list(), "constructed", true},
+		"never had one":            {nil, nil, "constructed", false},
+		"unknown":                  {list("a"), updateUnknown{}, "constructed", false},
+		"replaced by another type": {list("a"), nil, "static", false},
+		"type unknown":             {list("a"), nil, updateUnknown{}, false},
 	} {
-		raw := func(inputs any) tftypes.Value {
-			return updateValue(t, sr.Schema, map[string]any{"type": "constructed", "input_inventory_ids": inputs})
+		raw := func(typ, inputs any) tftypes.Value {
+			return updateValue(t, sr.Schema, map[string]any{"type": typ, "input_inventory_ids": inputs})
 		}
-		plan := tfsdk.Plan{Schema: sr.Schema, Raw: raw(tc.planned)}
+		plan := tfsdk.Plan{Schema: sr.Schema, Raw: raw(tc.typ, tc.planned)}
 		resp := &resource.ModifyPlanResponse{Plan: plan}
-		r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: tfsdk.Config{Schema: sr.Schema, Raw: raw(tc.planned)}, Plan: plan, State: tfsdk.State{Schema: sr.Schema, Raw: raw(tc.had)}}, resp)
+		r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: tfsdk.Config{Schema: sr.Schema, Raw: raw(tc.typ, tc.planned)}, Plan: plan, State: tfsdk.State{Schema: sr.Schema, Raw: raw("constructed", tc.had)}}, resp)
 		if resp.Diagnostics.HasError() != tc.refused {
 			t.Errorf("%s: plan = %v, want it refused %t", name, resp.Diagnostics, tc.refused)
 		}
@@ -383,7 +404,13 @@ func TestAnsibleValidatorsRefuseIgnoredValues(t *testing.T) {
 		{NewAnsibleNotificationTemplateResource(), "secret", notificationSecretUnknown, true},
 		{NewAnsibleNotificationTemplateResource(), "secret", "", false},
 		{NewAnsibleJobTemplateVariableResource(), "key", "", true},
+		{NewAnsibleJobTemplateVariableResource(), "category", "", true},
 		{NewAnsibleInventorySourceResource(), "config", "", true},
+		{NewAnsibleInventorySourceResource(), "config", `{"account":9007199254740993}`, true},
+		{NewAnsibleInventorySourceResource(), "config", `{"a":[{"b":1e999}]}`, true},
+		{NewAnsibleInventorySourceResource(), "config", `{"account":"9007199254740993","ratio":0.10,"n":1.0e-301,"m":100000000000000000000000}`, false},
+		{NewAnsibleNotificationTemplateResource(), "config", `{"id":9007199254740993}`, true},
+		{NewAnsibleNotificationTemplateResource(), "config", `{"port":587}`, false},
 	} {
 		var sr resource.SchemaResponse
 		tc.resource.Schema(t.Context(), resource.SchemaRequest{}, &sr)
@@ -412,6 +439,11 @@ func TestJSONSemanticEqualNumbers(t *testing.T) {
 		{`{"a":0.1}`, `{"a":0.10}`, true},
 		{`{"a":1e999999999}`, `{"a":1e999999999}`, true},
 		{`{"a":1e-999999999}`, `{"a":0}`, false},
+		{`{"a":1.0e-301}`, `{"a":1e-301}`, true},
+		{`{"a":-0.0}`, `{"a":0}`, true},
+		{`{"a":-12.50E+1}`, `{"a":-125}`, true},
+		{`{"a":12}`, `{"a":120}`, false},
+		{`{"a":1e99999999999999999999}`, `{"a":1e99999999999999999999}`, true},
 		{`{"a":"1"}`, `{"a":1}`, false},
 		{`{"a":1} x`, `{"a":1}`, false},
 	} {

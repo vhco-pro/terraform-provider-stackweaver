@@ -4,12 +4,16 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
-	"math"
-	"math/big"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -57,36 +61,103 @@ func jsonSemanticEqual(a, b string) bool {
 
 // decodeJSONExact decodes one JSON value and replaces every number by its exact canonical spelling.
 func decodeJSONExact(s string) (any, bool) {
+	v, ok := decodeJSONNumbers(s)
+	return mapNumbers(v, func(n json.Number) any { return canonicalNumber(n.String()) }), ok
+}
+
+// decodeJSONNumbers decodes one JSON value and keeps its numbers as written.
+func decodeJSONNumbers(s string) (any, bool) {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
 	var v any
 	if dec.Decode(&v) != nil || dec.More() {
 		return nil, false
 	}
-	return canonicalNumbers(v), true
+	return v, true
 }
 
-func canonicalNumbers(v any) any {
+// mapNumbers replaces every number in v by what f returns for it.
+func mapNumbers(v any, f func(json.Number) any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for k := range v {
-			v[k] = canonicalNumbers(v[k])
+			v[k] = mapNumbers(v[k], f)
 		}
 	case []any:
 		for i := range v {
-			v[i] = canonicalNumbers(v[i])
+			v[i] = mapNumbers(v[i], f)
 		}
 	case json.Number:
-		// A number no 64-bit float holds, such as 1e999, keeps its spelling: expanding it could need
-		// any amount of memory.
-		if f, err := v.Float64(); err != nil || (f != 0 && math.Abs(f) < 1e-300) {
-			return v
-		}
-		if r, ok := new(big.Rat).SetString(v.String()); ok {
-			return json.Number(r.RatString())
-		}
+		return f(v)
 	}
 	return v
+}
+
+// canonicalNumber spells a JSON number as its significant digits and a power of ten, so equal numbers
+// have one spelling. It never expands the exponent, which could need any amount of memory. An exponent
+// too large for an int keeps the number as written.
+func canonicalNumber(s string) json.Number {
+	mantissa, exponent, _ := strings.Cut(strings.ToLower(s), "e")
+	exp := 0
+	if exponent != "" {
+		var err error
+		if exp, err = strconv.Atoi(exponent); err != nil {
+			return json.Number(s)
+		}
+	}
+	digits, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	significant := strings.TrimRight(digits, "0")
+	exp += len(digits) - len(significant) - len(fraction)
+	if significant == "" {
+		return "0"
+	}
+	if negative {
+		significant = "-" + significant
+	}
+	return json.Number(significant + "e" + strconv.Itoa(exp))
+}
+
+// jsonRoundedNumber returns the first number in s that would be stored as another one: these settings
+// pass through 64-bit floats, in this provider's client and for an inventory source in Stackweaver too. It returns "" when there is none, or when s is not JSON.
+func jsonRoundedNumber(s string) string {
+	v, _ := decodeJSONNumbers(s)
+	rounded := ""
+	mapNumbers(v, func(n json.Number) any {
+		f, err := n.Float64()
+		if rounded == "" && (err != nil || canonicalNumber(strconv.FormatFloat(f, 'g', -1, 64)) != canonicalNumber(n.String())) {
+			rounded = n.String()
+		}
+		return n
+	})
+	return rounded
+}
+
+// jsonNumbersValidator refuses a JSON string with a number that would be rounded when it is stored, which would
+// otherwise show as a change in every later plan.
+type jsonNumbersValidator struct{}
+
+func (jsonNumbersValidator) Description(context.Context) string {
+	return "every number must fit a 64-bit float without rounding"
+}
+
+func (v jsonNumbersValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (jsonNumbersValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	resp.Diagnostics.Append(jsonNumbersCheck(req.Path, req.ConfigValue)...)
+}
+
+// jsonNumbersCheck is the validator's rule for Create and Update too, where a value unknown at plan is known.
+func jsonNumbersCheck(p path.Path, v types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if n := jsonRoundedNumber(v.ValueString()); n != "" {
+		diags.AddAttributeError(p, "Number too precise",
+			fmt.Sprintf("%s would be rounded when it is stored. Write it as a string, for example \"%s\".", n, n))
+	}
+	return diags
 }
 
 // planJSONState is the value to store for a jsonb attribute after a create/update:

@@ -56,6 +56,8 @@ The following arguments are supported:
   keys. Changing this forces a new template.
 * `description` - (Optional) A human-readable description of the template.
 * `config` - (Optional) Channel-specific non-secret settings as a JSON object string (use `jsonencode`).
+  Write a number with more digits than a 64-bit float holds as a string: the plan refuses one that
+  would be rounded.
   The expected keys depend on `type`:
     * `webhook` - `url`, `method`, `headers` (map), `username`, `skip_tls_verify` (the password goes in
       `secret`).

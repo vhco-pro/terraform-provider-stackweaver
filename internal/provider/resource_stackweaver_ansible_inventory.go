@@ -221,10 +221,14 @@ func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, re
 		return
 	}
 	if !req.State.Raw.IsNull() {
+		// Another type replaces the inventory, and only a constructed one needs inputs.
+		var hadType, plannedType types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &hadType)...)
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &plannedType)...)
 		var had, inputs types.List
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("input_inventory_ids"), &had)...)
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("input_inventory_ids"), &inputs)...)
-		if len(had.Elements()) > 0 && !inputs.IsUnknown() && len(inputs.Elements()) == 0 {
+		if plannedType.Equal(hadType) && len(had.Elements()) > 0 && !inputs.IsUnknown() && len(inputs.Elements()) == 0 {
 			resp.Diagnostics.AddAttributeError(path.Root("input_inventory_ids"), "A constructed inventory needs an input",
 				"Stackweaver refuses to remove the last input inventory. Keep at least one, or remove the inventory.")
 		}

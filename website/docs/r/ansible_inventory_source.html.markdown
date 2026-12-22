@@ -61,7 +61,8 @@ The following arguments are supported:
 * `credential_id` - (Optional) ID of the cloud credential used for discovery. Omit (or set empty) to
   use workload-identity/OIDC.
 * `config` - (Optional) Provider-specific configuration as a JSON string (use `jsonencode`). Defaults
-  to an empty object.
+  to an empty object. Write a number with more digits than a 64-bit float holds as a string: the plan refuses
+  one that would be rounded.
 * `update_on_launch` - (Optional) Sync the source before each job run. Defaults to `true`.
 * `update_cache_timeout` - (Optional) Seconds a prior sync stays fresh for update-on-launch (`0` =
   always sync). Defaults to `0`.

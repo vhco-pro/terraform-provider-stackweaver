@@ -103,6 +103,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("{}"),
+				Validators:  []validator.String{jsonNumbersValidator{}},
 			},
 			"secret": schema.StringAttribute{
 				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; notification template reads never return it.",
@@ -124,6 +125,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) client() (*stackweaver.
 func (r *resourceStackweaverAnsibleNotificationTemplate) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan modelStackweaverAnsibleNotificationTemplate
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(jsonNumbersCheck(path.Root("config"), plan.Config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -209,6 +211,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Read(ctx context.Contex
 func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan modelStackweaverAnsibleNotificationTemplate
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(jsonNumbersCheck(path.Root("config"), plan.Config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}

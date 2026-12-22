@@ -181,7 +181,7 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("{}"),
-				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1), jsonNumbersValidator{}},
 			},
 			"update_on_launch": schema.BoolAttribute{
 				Description: "Sync the source before each job run. Defaults to true.",
@@ -347,6 +347,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
 		return
 	}
+	if d := jsonNumbersCheck(path.Root("config"), plan.Config); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -436,6 +440,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 	}
 	if msg := syncTimeoutError(plan.SyncTimeout); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
+		return
+	}
+	if d := jsonNumbersCheck(path.Root("config"), plan.Config); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 

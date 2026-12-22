@@ -120,6 +120,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Schema(_ context.Context
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("env"),
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"hcl": schema.BoolAttribute{
 				Description: "Whether the value is HCL. Carried for TFE compatibility; not used for Ansible execution.",
@@ -200,7 +201,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) ModifyPlan(ctx context.C
 	resp.Diagnostics.Append(d...)
 	if !resp.Diagnostics.HasError() && configured.IsNull() && string(was) == "true" {
 		resp.Diagnostics.AddAttributeError(path.Root("sensitive"), "Set sensitive to replace this variable",
-			"The variable is sensitive, the configuration does not say so, and this plan replaces it. Set sensitive = true to keep the new variable sensitive, or sensitive = false to store its value in clear.")
+			"The variable is sensitive, the configuration does not say so, and this plan creates it again. Set sensitive = true to keep the new variable sensitive, or sensitive = false to store its value in clear.")
 	}
 }
 
@@ -294,6 +295,12 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 	if !plan.Value.IsUnknown() && plan.Value.ValueString() == "" && !plan.Value.Equal(state.Value) {
 		resp.Diagnostics.AddAttributeError(path.Root("value"), "The value cannot be emptied",
 			"Stackweaver keeps the stored value when it is sent an empty one. Delete the variable, or give it another value.")
+		return
+	}
+
+	if !plan.Description.IsUnknown() && plan.Description.ValueString() == "" && state.Description.ValueString() != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("description"), "The description cannot be emptied",
+			"Stackweaver keeps the stored description when it is sent an empty one. Remove the argument to keep the stored description, or set another one.")
 		return
 	}
 
