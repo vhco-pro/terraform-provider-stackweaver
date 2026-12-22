@@ -194,6 +194,13 @@ holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
 A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
 the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
 
+### Temporary API errors
+
+The provider sends a request again when Stackweaver answers 429, and a read or a delete when it or a
+gateway in front of it answers 502, 503 or 504. It waits 1, 2, 4, 8 and 16 seconds between the attempts,
+or as long as a `Retry-After` header asks, up to a minute, and then reports the error. A create or an
+update that met a 502, 503 or 504 is not sent again, because it may have been applied.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and
