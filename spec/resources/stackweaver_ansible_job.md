@@ -82,9 +82,15 @@ new launch (a new resource), never an in-place mutation.
     (see reconciliation note); until then only `extra_vars` is honored on the template-launch path.
     (The org-scoped `POST /organizations/:name/ansible/jobs` accepts `limit`/`tags`/`extra-vars` but is
     playbook+inventory driven, not template driven - not this resource's primary path.)
-- **Read:** `GET /ansible/jobs/:id` - reads back `status` + timing + recap. A job deleted/expired
-  server-side reads 404; the resource treats a terminal, already-recorded job as stable (does not
-  re-launch).
+  - A job that ends `failed`, `error` or `canceled` fails the apply with the job's `error-message`.
+    State keeps the job, and Terraform taints the resource, so the next apply launches a new job.
+  - A failed read, a 404 included, does not end the wait until reads have failed for five minutes. A
+    wait that ends without an outcome keeps the job in state and names `terraform untaint` in the error.
+  - A launch that answers `slice-count` above 1 created that many jobs. Only the first is tracked, and
+    the create warns.
+- **Read:** `GET /ansible/jobs/:id` - reads back `status` + timing + recap. Retention and a template's
+  deletion remove the job's record; the 404 then leaves the state as it is, because a removed resource
+  would be launched again. A 404 right after an import is an error.
 - **Update:** **no-op** for the trigger. All launch inputs are ForceNew, so a change forces a new
   launch rather than an in-place update; the provider `Update` for non-ForceNew fields (only
   `wait_for_completion`) returns without launching.

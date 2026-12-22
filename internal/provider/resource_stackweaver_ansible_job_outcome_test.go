@@ -1,0 +1,183 @@
+// Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
+)
+
+// jobOutcomeAPI launches j-1 and answers each read of it with the next of answers, the last one again
+// when they run out. An answer is a status, or an HTTP code.
+type jobOutcomeAPI struct {
+	mu       sync.Mutex
+	answers  []any
+	slices   int
+	launches int
+}
+
+func (a *jobOutcomeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	var answer any = "pending"
+	if r.Method == http.MethodPost {
+		a.launches++
+	} else {
+		answer = a.answers[0]
+		if len(a.answers) > 1 {
+			a.answers = a.answers[1:]
+		}
+	}
+	if code, ok := answer.(int); ok {
+		w.WriteHeader(code)
+		_, _ = fmt.Fprintf(w, `{"errors":[{"status":"%d","title":"%s"}]}`, code, http.StatusText(code))
+		return
+	}
+	_, _ = fmt.Fprintf(w, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":%q,"error-message":"unreachable: web-1","slice-count":%d,"extra-vars":{},"placement":{}},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`, answer, a.slices)
+}
+
+// jobOutcomeResource is the job resource over api, polling fast.
+func jobOutcomeResource(t *testing.T, api *jobOutcomeAPI) *resourceStackweaverAnsibleJob {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &resourceStackweaverAnsibleJob{config: ConfiguredClient{Stackweaver: c}, pollInterval: time.Millisecond, pollErrorLimit: 200 * time.Millisecond}
+}
+
+func jobOutcomeValue(t *testing.T, values map[string]any) tftypes.Value {
+	t.Helper()
+	obj, ok := platformAnsibleJobTestSchema(t).Type().TerraformType(context.Background()).(tftypes.Object)
+	if !ok {
+		t.Fatal("the schema is not an object")
+	}
+	out := map[string]tftypes.Value{}
+	for name, typ := range obj.AttributeTypes {
+		out[name] = tftypes.NewValue(typ, values[name])
+	}
+	return tftypes.NewValue(obj, out)
+}
+
+func jobOutcomeCreate(t *testing.T, ctx context.Context, r *resourceStackweaverAnsibleJob, wait bool) (*resource.CreateResponse, modelStackweaverAnsibleJob) {
+	t.Helper()
+	s := platformAnsibleJobTestSchema(t)
+	unknown := map[string]any{"job_template_id": "jt-1", "wait_for_completion": wait}
+	for _, name := range []string{"id", "extra_vars", "status", "started_at", "finished_at", "exit_code", "hosts_ok", "hosts_changed", "hosts_failed", "hosts_unreachable", "source_commit", "placement"} {
+		unknown[name] = tftypes.UnknownValue
+	}
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: jobOutcomeValue(t, unknown)}}, resp)
+	var m modelStackweaverAnsibleJob
+	if !resp.State.Raw.IsNull() {
+		if diags := resp.State.Get(context.Background(), &m); diags.HasError() {
+			t.Fatalf("state: %v", diags)
+		}
+	}
+	return resp, m
+}
+
+// A job that did not succeed fails the apply, and state keeps the job.
+func TestAnsibleJobCreateReportsOutcome(t *testing.T) {
+	for _, status := range []string{"successful", "failed", "error", "canceled"} {
+		t.Run(status, func(t *testing.T) {
+			resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{"running", status}}), true)
+			if m.ID.ValueString() != "j-1" || m.Status.ValueString() != status {
+				t.Errorf("state = %s %s, want j-1 %s", m.ID, m.Status, status)
+			}
+			if resp.Diagnostics.HasError() != (status != "successful") {
+				t.Fatalf("diagnostics = %v", resp.Diagnostics)
+			}
+			if text := fmt.Sprint(resp.Diagnostics); status != "successful" && (!strings.Contains(text, "j-1") || !strings.Contains(text, status) || !strings.Contains(text, "unreachable: web-1")) {
+				t.Errorf("error = %s, want the job, its status and Stackweaver's message", text)
+			}
+		})
+	}
+}
+
+// Without the wait, the job's outcome is not known and not reported.
+func TestAnsibleJobCreateWithoutWait(t *testing.T) {
+	resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{"failed"}}), false)
+	if resp.Diagnostics.HasError() || m.Status.ValueString() != "pending" {
+		t.Fatalf("create = %v, status %s; want no error and pending", resp.Diagnostics, m.Status)
+	}
+}
+
+// Reads that fail for a while do not end the wait: the error would taint the resource, and the next
+// apply would launch a second job beside the running one.
+func TestAnsibleJobWaitSurvivesReadErrors(t *testing.T) {
+	api := &jobOutcomeAPI{answers: []any{"running", 503, 404, 500, "running", "successful"}}
+	resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, api), true)
+	if resp.Diagnostics.HasError() || m.Status.ValueString() != "successful" || api.launches != 1 {
+		t.Fatalf("create = %v, status %s, %d launches; want one successful job", resp.Diagnostics, m.Status, api.launches)
+	}
+}
+
+// A wait that ends without an outcome keeps the job in state and says how to keep it.
+func TestAnsibleJobWaitKeepsJob(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeout time.Duration
+		answers []any
+	}{
+		"reads keep failing": {time.Minute, []any{"running", 503}},
+		"interrupted":        {50 * time.Millisecond, []any{"running"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			resp, m := jobOutcomeCreate(t, ctx, jobOutcomeResource(t, &jobOutcomeAPI{answers: tc.answers}), true)
+			if m.ID.ValueString() != "j-1" {
+				t.Fatalf("state holds job %q, want j-1", m.ID.ValueString())
+			}
+			if text := fmt.Sprint(resp.Diagnostics); !resp.Diagnostics.HasError() || !strings.Contains(text, "terraform untaint") {
+				t.Errorf("diagnostics = %s, want an error naming terraform untaint", text)
+			}
+		})
+	}
+}
+
+// A sliced template launches several jobs and answers with the first.
+func TestAnsibleJobWarnsAboutSlices(t *testing.T) {
+	for slices, want := range map[int]int{0: 0, 1: 0, 3: 1} {
+		resp, _ := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{"successful"}, slices: slices}), true)
+		if resp.Diagnostics.HasError() || resp.Diagnostics.WarningsCount() != want {
+			t.Errorf("%d slices: %v, want %d warnings", slices, resp.Diagnostics, want)
+		}
+	}
+}
+
+// A job Stackweaver no longer holds, removed by retention or with its template, stays in state: a
+// removed resource would be launched again by the next apply. An import of an unknown job is an error.
+func TestAnsibleJobReadMissingJob(t *testing.T) {
+	s := platformAnsibleJobTestSchema(t)
+	for name, tc := range map[string]struct {
+		prior   map[string]any
+		wantErr bool
+	}{
+		"recorded job": {map[string]any{"id": "j-1", "job_template_id": "jt-1", "status": "successful", "wait_for_completion": true}, false},
+		"import":       {map[string]any{"id": "j-1"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := tfsdk.State{Schema: s, Raw: jobOutcomeValue(t, tc.prior)}
+			resp := &resource.ReadResponse{State: state}
+			jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{404}}).Read(t.Context(), resource.ReadRequest{State: state}, resp)
+			if resp.Diagnostics.HasError() != tc.wantErr || resp.State.Raw.IsNull() || !resp.State.Raw.Equal(state.Raw) {
+				t.Fatalf("read = %v, state kept %t; want an error %t and the state unchanged", resp.Diagnostics, resp.State.Raw.Equal(state.Raw), tc.wantErr)
+			}
+		})
+	}
+}

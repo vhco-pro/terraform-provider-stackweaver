@@ -32,18 +32,21 @@ var (
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleJob{}
 )
 
-// jobPollInterval is the delay between job status polls while waiting for a
-// terminal status. The overall wait is bounded by the operation's context
-// deadline (the Terraform apply timeout), so it never blocks forever.
-const jobPollInterval = 3 * time.Second
+const (
+	// jobPollInterval is the delay between job status polls while waiting for a terminal status.
+	jobPollInterval = 3 * time.Second
+	// jobPollErrorLimit is how long the reads may keep failing before the wait gives up.
+	jobPollErrorLimit = 5 * time.Minute
+)
 
 // NewAnsibleJobResource is the factory registered in frameworkResources.
 func NewAnsibleJobResource() resource.Resource {
-	return &resourceStackweaverAnsibleJob{}
+	return &resourceStackweaverAnsibleJob{pollInterval: jobPollInterval, pollErrorLimit: jobPollErrorLimit}
 }
 
 type resourceStackweaverAnsibleJob struct {
-	config ConfiguredClient
+	config                       ConfiguredClient
+	pollInterval, pollErrorLimit time.Duration
 }
 
 type modelStackweaverAnsibleJob struct {
@@ -117,7 +120,7 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"wait_for_completion": schema.BoolAttribute{
-				Description: "Whether to poll until the job reaches a terminal status (default true). When false, apply returns immediately with a pending/running status.",
+				Description: "Whether to poll until the job reaches a terminal status (default true); a job that does not succeed then fails the apply. When false, apply returns immediately with a pending/running status and does not report the outcome.",
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
@@ -201,11 +204,27 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 		return
 	}
 
+	if job.SliceCount > 1 {
+		resp.Diagnostics.AddWarning("Only the first slice is tracked",
+			fmt.Sprintf("The job template splits its hosts over %d jobs. This resource waits for and records only the first, %s; check the others in Stackweaver.", job.SliceCount, job.ID))
+	}
+
+	// The launched job is recorded whatever happens next. An error below taints the resource, so the
+	// next apply launches a new job: wanted after a job that did not succeed, and named in the error
+	// after a wait that ended without an outcome.
 	if plan.WaitForCompletion.ValueBool() {
-		job, err = r.waitForTerminal(ctx, svc, job.ID)
-		if err != nil {
-			resp.Diagnostics.AddError("Error waiting for ansible job to complete", fmt.Sprintf("job %s: %s", job.ID, err))
-			return
+		job, err = r.waitForTerminal(ctx, svc, job)
+		switch {
+		case err != nil:
+			resp.Diagnostics.AddError("Error waiting for ansible job to complete",
+				fmt.Sprintf("Job %s was launched and may still be running, but its outcome is unknown: %s. The next apply launches a new job. "+
+					"To keep this one instead, run terraform untaint on the resource first.", job.ID, err))
+		case job.Status != "successful":
+			detail := fmt.Sprintf("Job %s ended with the status %s.", job.ID, job.Status)
+			if job.ErrorMessage != "" {
+				detail += " Stackweaver reports: " + job.ErrorMessage
+			}
+			resp.Diagnostics.AddError("The ansible job did not succeed", detail+" The next apply launches a new job.")
 		}
 	}
 
@@ -233,8 +252,14 @@ func (r *resourceStackweaverAnsibleJob) Read(ctx context.Context, req resource.R
 	job, err := svc.Read(ctx, id)
 	if err != nil {
 		if errors.Is(err, stackweaver.ErrNotFound) {
-			tflog.Debug(ctx, fmt.Sprintf("Ansible job %s no longer exists", id))
-			resp.State.RemoveResource(ctx)
+			// Only an import has no job template yet; there is nothing to record for an unknown job.
+			if state.JobTemplateID.IsNull() {
+				resp.Diagnostics.AddError("Ansible job not found", fmt.Sprintf("Stackweaver has no job %s that this token can read.", id))
+				return
+			}
+			// The launch is history. Retention and a template's deletion remove its record, and dropping
+			// the resource here would launch the playbook again on the next apply.
+			tflog.Debug(ctx, fmt.Sprintf("Stackweaver no longer holds ansible job %s; keeping the recorded launch", id))
 			return
 		}
 		resp.Diagnostics.AddError("Error reading ansible job", err.Error())
@@ -277,20 +302,30 @@ func (r *resourceStackweaverAnsibleJob) ImportState(ctx context.Context, req res
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// waitForTerminal polls the job until it reaches a terminal status or ctx is done.
-func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc *stackweaver.AnsibleJobsService, id string) (*stackweaver.AnsibleJob, error) {
+// waitForTerminal polls the launched job until it reaches a terminal status or ctx is done, and returns
+// the job as last read. A read that fails, a 404 included, is tried again until reads have failed for
+// pollErrorLimit: the job runs on without them.
+func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc *stackweaver.AnsibleJobsService, job *stackweaver.AnsibleJob) (*stackweaver.AnsibleJob, error) {
+	lastRead := time.Now()
 	for {
-		job, err := svc.Read(ctx, id)
-		if err != nil {
-			return &stackweaver.AnsibleJob{ID: id}, err
-		}
-		if stackweaver.IsTerminalJobStatus(job.Status) {
-			return job, nil
+		read, err := svc.Read(ctx, job.ID)
+		switch {
+		case err == nil:
+			job, lastRead = read, time.Now()
+			if stackweaver.IsTerminalJobStatus(job.Status) {
+				return job, nil
+			}
+		case ctx.Err() != nil:
+			return job, ctx.Err()
+		case time.Since(lastRead) > r.pollErrorLimit:
+			return job, fmt.Errorf("its status could not be read for %s: %w", r.pollErrorLimit, err)
+		default:
+			tflog.Warn(ctx, fmt.Sprintf("Reading ansible job %s failed, trying again: %s", job.ID, err))
 		}
 		select {
 		case <-ctx.Done():
 			return job, ctx.Err()
-		case <-time.After(jobPollInterval):
+		case <-time.After(r.pollInterval):
 		}
 	}
 }

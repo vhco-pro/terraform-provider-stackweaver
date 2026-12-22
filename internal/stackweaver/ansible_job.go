@@ -45,9 +45,12 @@ func NewAnsibleJobsService(c *Client) *AnsibleJobsService {
 
 // AnsibleJob is the native representation of a launched job.
 type AnsibleJob struct {
-	ID               string
-	JobTemplateID    string
-	Status           string
+	ID            string
+	JobTemplateID string
+	Status        string
+	ErrorMessage  string
+	// SliceCount is how many jobs the launch created; the answer holds the first. 0 or 1 is one job.
+	SliceCount       int
 	ExtraVars        map[string]interface{}
 	StartedAt        string
 	FinishedAt       string
@@ -97,6 +100,8 @@ type jobResource struct {
 	Type       string `json:"type"`
 	Attributes struct {
 		Status           string                 `json:"status"`
+		ErrorMessage     string                 `json:"error-message"`
+		SliceCount       int                    `json:"slice-count"`
 		ExtraVars        map[string]interface{} `json:"extra-vars"`
 		StartedAt        *string                `json:"started-at"`
 		FinishedAt       *string                `json:"finished-at"`
@@ -117,6 +122,8 @@ func (r *jobResource) toModel() *AnsibleJob {
 	j := &AnsibleJob{
 		ID:               r.ID,
 		Status:           r.Attributes.Status,
+		ErrorMessage:     r.Attributes.ErrorMessage,
+		SliceCount:       r.Attributes.SliceCount,
 		ExtraVars:        r.Attributes.ExtraVars,
 		ExitCode:         r.Attributes.ExitCode,
 		HostsOk:          r.Attributes.HostsOk,
