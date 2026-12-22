@@ -519,6 +519,33 @@ func TestPlatformAdminPlanReplacementSecondCall(t *testing.T) {
 	}
 }
 
+// State from a provider that recorded no private state, planned without a refresh: the first plan call
+// records the managed user, and the second, which gets that private state, refuses the same user.
+func TestPlatformAdminPlanReplacementAfterUpgrade(t *testing.T) {
+	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true}}})
+	s := platformAdminTestSchema(t)
+	email := platformAdminTestStr("ops@example.com")
+	config := tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": email})}
+	prior := platformAdminTestState(t, s, "ops@example.com", "u-1", false)
+
+	first := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: prior}}
+	platformAdminTestSetPrivate(t, first, "")
+	r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: first.Plan, State: tfsdk.State{Schema: s, Raw: prior}}, first)
+	if first.Diagnostics.HasError() {
+		t.Fatalf("first plan: %v", first.Diagnostics)
+	}
+
+	req := resource.ModifyPlanRequest{
+		Config: config, Plan: tfsdk.Plan{Schema: s, Raw: platformAdminTestCreatePlan(t, s, email)},
+		State: tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)}, Private: first.Private,
+	}
+	second := &resource.ModifyPlanResponse{Plan: req.Plan}
+	r.ModifyPlan(t.Context(), req, second)
+	if !second.Diagnostics.HasError() {
+		t.Fatal("the second plan call accepted a replacement by the managed user")
+	}
+}
+
 // Create, Read and Update record the managed user for the second plan call of a replacement.
 func TestPlatformAdminRecordsManagedUser(t *testing.T) {
 	ctx := context.Background()

@@ -53,9 +53,10 @@ type modelStackweaverPlatformAdmin struct {
 	Declared types.Bool   `tfsdk:"declared"`
 }
 
-// platformAdminPrivateKey names the private state entry that Create, Read and Update write: the id of the
-// user this resource manages. Terraform plans a replacement twice, the second time without the prior
-// state but with its private state, so ModifyPlan can tell there whom the replacement revokes.
+// platformAdminPrivateKey names the private state entry that holds the id of the user this resource manages.
+// Terraform plans a replacement twice, the second time without the prior state but with the private state
+// of the first, so ModifyPlan can tell there whom the replacement revokes. Create, Read and Update write
+// it, and so does the first plan call, for state from a provider that did not and a plan without a refresh.
 const platformAdminPrivateKey = "platform_admin"
 
 // platformAdminSetPrivate records the managed user's id. A response that a unit test builds by hand has no
@@ -208,6 +209,7 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 	exists := !req.State.Raw.IsNull()
 	if exists {
 		resp.Diagnostics.Append(req.State.Get(ctx, &managed)...)
+		resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, managed.managedUserID())...)
 	}
 	if resp.Diagnostics.HasError() || email.IsNull() {
 		return

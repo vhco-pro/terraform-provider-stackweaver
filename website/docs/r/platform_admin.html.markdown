@@ -48,6 +48,9 @@ the identity provider. The next plan then shows the new address against the one 
 Set `email` to the new address to keep managing the user. If you leave the old address and another user
 has it, the plan shows the role moving to that user; if nobody has it, the plan fails.
 
+Replacing the resource without changing the user, with `-replace` or `replace_triggered_by`, fails at plan,
+because it could revoke the role that it grants. Leave this resource out of such triggers.
+
 On an installation with 100 or more platform administrators, a refresh fails when it can neither find the
 user nor show that the user lost the role. Try again, or use `terraform state rm` if you know that the user
 is no longer an administrator.
