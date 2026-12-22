@@ -46,6 +46,8 @@ the API's error.
   error names that user's address in state. The managed user's own new address updates in place. An
   email unknown at plan is refused on an existing resource, because it could be that address and a
   replacement with `create_before_destroy` would grant the role and then revoke it from the same user.
+  Terraform plans a replacement a second time without the prior state. The managed user's id is kept in
+  private state, so that call refuses an address that has become the managed user's own meanwhile.
 - **Create:** lookup, refuse a declared user and any user but the one the plan named in `user_id`, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
 - **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. The

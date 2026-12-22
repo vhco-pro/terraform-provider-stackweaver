@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"reflect"
+	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -48,6 +51,20 @@ type modelStackweaverPlatformAdmin struct {
 	Email    types.String `tfsdk:"email"`
 	UserID   types.String `tfsdk:"user_id"`
 	Declared types.Bool   `tfsdk:"declared"`
+}
+
+// platformAdminPrivateKey names the private state entry that Create, Read and Update write: the id of the
+// user this resource manages. Terraform plans a replacement twice, the second time without the prior
+// state but with its private state, so ModifyPlan can tell there whom the replacement revokes.
+const platformAdminPrivateKey = "platform_admin"
+
+// platformAdminSetPrivate records the managed user's id. A response that a unit test builds by hand has no
+// private state, and is skipped.
+func platformAdminSetPrivate(ctx context.Context, private privateSetter, id string) diag.Diagnostics {
+	if v := reflect.ValueOf(private); !v.IsValid() || v.IsNil() {
+		return nil
+	}
+	return private.SetKey(ctx, platformAdminPrivateKey, []byte(strconv.Quote(id)))
 }
 
 // managedUserID is the id of the user in state, or "" right after an import, which knows only the address.
@@ -215,6 +232,15 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 			return
 		}
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("email"))
+	} else if err == nil && u != nil {
+		revoked, d := req.Private.GetKey(ctx, platformAdminPrivateKey)
+		resp.Diagnostics.Append(d...)
+		if string(revoked) == strconv.Quote(u.ID) {
+			resp.Diagnostics.AddAttributeError(path.Root("email"), "The replacement would revoke the role it grants",
+				fmt.Sprintf("%s is the address of the user this resource already manages, so replacing it could leave that user without the role. "+
+					"Plan again; if the plan still replaces the resource, remove what forces the replacement, such as -replace or replace_triggered_by.", email.ValueString()))
+			return
+		}
 	}
 	if summary, detail := platformAdminEligible(email.ValueString(), u, err); summary != "" {
 		if exists {
@@ -268,6 +294,7 @@ func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resou
 	plan.UserID = types.StringValue(u.ID)
 	plan.Declared = types.BoolValue(false)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, u.ID)...)
 }
 
 // Read identifies the administrator by the user id in state, because a user's address can change and
@@ -317,6 +344,7 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 			fmt.Sprintf("The deployment now declares %s a platform administrator and manages the role. Destroying this resource removes it from state and leaves the role in place.", email))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, u.ID)...)
 }
 
 // Update records the managed user's new address; the address of a different user replaces the resource.
@@ -329,6 +357,7 @@ func (r *resourceStackweaverPlatformAdmin) Update(ctx context.Context, req resou
 	}
 	state.Email = plan.Email
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, state.managedUserID())...)
 }
 
 // Delete revokes the role. A user who is not an administrator counts as success; an administrator
