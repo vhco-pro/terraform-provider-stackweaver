@@ -73,7 +73,8 @@ resource `Read` must not assume a by-id fetch.
   stored secret when the document has no secret. The provider then sends the config again with the
   configured, unchanged `secret`. Every other config change leaves the secret out, so a value set in
   Stackweaver after the plan stays. The marker is never sent: `ignore_changes` can carry it into an update,
-  which then reports the 422, or into a replacement, whose create is refused.
+  which then reports the 422. Terraform plans a replacement from the configuration, so the marker does not
+  reach the new template, which then has no secret unless the configuration sets one.
 - **Delete:** `DELETE /ansible/notification-templates/:id`.
 - **Action (not part of CRUD):** `POST /ansible/notification-templates/:id/test` - sends a test message
   through the channel. Exposed as an optional action, never a lifecycle step.

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -514,6 +515,7 @@ func TestNotificationSecretFollowsConfig(t *testing.T) {
 		"refused, no secret in config": {nil, true, []any{nil}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
 			var sent []any
 			c, _ := newPlatformDataTestClient(t, func(r *http.Request) (int, string) {
 				var doc struct {
@@ -523,7 +525,9 @@ func TestNotificationSecretFollowsConfig(t *testing.T) {
 					return 400, err.Error()
 				}
 				secret, has := doc.Data.Attributes["secret"]
+				mu.Lock()
 				sent = append(sent, secret)
+				mu.Unlock()
 				if tc.refuses && !has {
 					return 422, `{"errors":[{"status":"422","detail":"Send the secret again."}]}`
 				}
@@ -538,25 +542,12 @@ func TestNotificationSecretFollowsConfig(t *testing.T) {
 			state := tfsdk.State{Schema: sr.Schema, Raw: value("u")}
 			resp := &resource.UpdateResponse{State: state}
 			r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("w")}}, resp)
+			mu.Lock()
+			defer mu.Unlock()
 			if resp.Diagnostics.HasError() != tc.fails || !reflect.DeepEqual(sent, tc.want) {
 				t.Fatalf("update = %v with secrets %v, want an error %t and secrets %v", resp.Diagnostics, sent, tc.fails, tc.want)
 			}
 		})
-	}
-}
-
-// ignore_changes on secret carries the marker of an unknown secret into a replacement.
-func TestNotificationCreateRefusesUnknownSecret(t *testing.T) {
-	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
-	r := &resourceStackweaverAnsibleNotificationTemplate{config: ConfiguredClient{Stackweaver: c, Organization: "o"}}
-	var sr resource.SchemaResponse
-	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
-	resp := &resource.CreateResponse{State: tfsdk.State{Schema: sr.Schema}}
-	r.Create(t.Context(), resource.CreateRequest{Plan: tfsdk.Plan{Schema: sr.Schema, Raw: updateValue(t, sr.Schema, map[string]any{
-		"name": "a", "type": "email", "config": "{}", "secret": notificationSecretUnknown,
-	})}}, resp)
-	if !resp.Diagnostics.HasError() || len(api.seen()) != 0 {
-		t.Fatalf("create = %v after %v, want an error and no request", resp.Diagnostics, api.seen())
 	}
 }
 

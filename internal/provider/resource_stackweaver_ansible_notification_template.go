@@ -159,11 +159,6 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Create(ctx context.Cont
 		secret := plan.Secret.ValueString()
 		options.Secret = &secret
 	}
-	if plan.Secret.ValueString() == notificationSecretUnknown {
-		resp.Diagnostics.AddAttributeError(path.Root("secret"), "The secret is not known",
-			"This plan replaces a channel whose secret was set outside this Terraform state, and ignore_changes keeps it out of the configuration's reach. Remove secret from ignore_changes and set it for the new channel.")
-		return
-	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible notification template %s", options.Name))
 	svc := stackweaver.NewAnsibleNotificationTemplatesService(client)
