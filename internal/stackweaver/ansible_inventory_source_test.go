@@ -40,3 +40,22 @@ func TestInventorySourceSendsRunSettings(t *testing.T) {
 		t.Errorf("clearing update attributes = %v, want sync-timeout 0 and both ids \"\"", attrs)
 	}
 }
+
+// TestInventorySourceSendsNoSyncSchedule pins AC-07: Stackweaver refuses a non-empty sync-schedule and
+// never used one, so no create or update document carries the attribute.
+func TestInventorySourceSendsNoSyncSchedule(t *testing.T) {
+	c, cs := newCaptureClient(t, inventorySourceWithRunSettings)
+	svc := NewAnsibleInventorySourcesService(c)
+	if _, err := svc.Create(context.Background(), AnsibleInventorySourceCreateOptions{InventoryID: "inv", Name: "aws", Type: "aws"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cs.last(t)["sync-schedule"]; ok {
+		t.Error("create sent sync-schedule, want none")
+	}
+	if _, err := svc.Update(context.Background(), "src1", AnsibleInventorySourceUpdateOptions{Name: "aws"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cs.last(t)["sync-schedule"]; ok {
+		t.Error("update sent sync-schedule, want none")
+	}
+}

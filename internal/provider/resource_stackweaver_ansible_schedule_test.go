@@ -18,8 +18,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -1581,70 +1583,6 @@ resource "stackweaver_ansible_schedule" "s" {
 	})
 }
 
-// TestAccStackweaverAnsibleSchedule_importWorkflowRefused proves R-29 F-03: an ID-only import of a
-// disabled workflow schedule is refused, and the schedule stays as it was.
-func TestAccStackweaverAnsibleSchedule_importWorkflowRefused(t *testing.T) {
-	if os.Getenv("TF_ACC") == "" {
-		t.Skip("acceptance test: set TF_ACC")
-	}
-	testAccStackweaverPreCheck(t)
-	org := testAccOrganization()
-	token := os.Getenv("TFE_TOKEN")
-	name := testAccName("sched-wf")
-	wf, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/workflows", map[string]any{
-		"data": map[string]any{"type": "ansible-workflows", "attributes": map[string]any{"name": testAccName("wf")}},
-	}, token)
-	if err != nil || status >= 300 {
-		t.Fatalf("creating a workflow: status %d, %v", status, err)
-	}
-	wfID, _ := wf["data"].(map[string]any)["id"].(string)
-	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token) })
-	sch, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/schedules", map[string]any{
-		"data": map[string]any{"type": "schedules", "attributes": map[string]any{
-			"name": name, "schedule-type": "workflow", "workflow-id": wfID, "cron-expression": "0 4 * * *", "timezone": "UTC",
-		}},
-	}, token)
-	if err != nil || status >= 300 {
-		t.Fatalf("creating a workflow schedule: status %d, %v", status, err)
-	}
-	schID, _ := sch["data"].(map[string]any)["id"].(string)
-	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+schID, nil, token) })
-	if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+schID+"/actions/disable", nil, token); err != nil || status >= 300 {
-		t.Fatalf("disabling the schedule: status %d, %v", status, err)
-	}
-	config := fmt.Sprintf(`
-provider "stackweaver" {
-  organization = %q
-}
-
-resource "stackweaver_ansible_schedule" "s" {
-  name            = %q
-  type            = "workflow"
-  workflow_id     = %q
-  cron_expression = "0 4 * * *"
-}
-`, org, name, wfID)
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps: []resource.TestStep{
-			{
-				Config:        config,
-				ResourceName:  "stackweaver_ansible_schedule.s",
-				ImportState:   true,
-				ImportStateId: schID,
-				ExpectError:   regexp.MustCompile(`Workflow\s+schedules\s+cannot\s+be\s+imported\s+yet`),
-			},
-		},
-		CheckDestroy: func(*terraform.State) error {
-			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
-			if err != nil || status != http.StatusOK || testAccAttribute(doc, "status") != "disabled" {
-				return fmt.Errorf("after the refused import the schedule answers %d, %w with status %v; want 200 and disabled", status, err, testAccAttribute(doc, "status"))
-			}
-			return nil
-		},
-	})
-}
-
 // TestAccStackweaverAnsibleSchedule_staleTargetID proves R-30 F-01: a schedule whose configuration names
 // its inventory source by a literal id; the source is deleted out of band, so Stackweaver clears the
 // schedule's target. With the configuration unchanged, the plan reads that id, finds it missing and
@@ -1976,6 +1914,316 @@ resource "stackweaver_ansible_schedule" "s" {
 				Config: config(`  type            = "job_template"
   job_template_id = stackweaver_ansible_job_template.jt.id`),
 				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// testAccWorkflowSchedule creates a workflow and a workflow schedule through the API, both deleted when
+// the test ends, and returns their ids.
+func testAccWorkflowSchedule(t *testing.T, org, token, name string) (wfID, schID string) {
+	t.Helper()
+	wf, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/workflows", map[string]any{
+		"data": map[string]any{"type": "ansible-workflows", "attributes": map[string]any{"name": testAccName("wf")}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow: status %d, %v", status, err)
+	}
+	wfID, _ = wf["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token) })
+	sch, status, err := testAccAPIRaw(http.MethodPost, "/organizations/"+org+"/ansible/schedules", map[string]any{
+		"data": map[string]any{"type": "schedules", "attributes": map[string]any{
+			"name": name, "description": "imported", "schedule-type": "workflow", "workflow-id": wfID,
+			"cron-expression": "0 4 * * *", "timezone": "UTC",
+		}},
+	}, token)
+	if err != nil || status >= 300 {
+		t.Fatalf("creating a workflow schedule: status %d, %v", status, err)
+	}
+	schID, _ = sch["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() { _, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+schID, nil, token) })
+	return wfID, schID
+}
+
+// testAccWorkflowScheduleConfig is the configuration that matches testAccWorkflowSchedule's schedule.
+func testAccWorkflowScheduleConfig(org, name, wfID string) string {
+	return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  description     = "imported"
+  type            = "workflow"
+  workflow_id     = %q
+  cron_expression = "0 4 * * *"
+}
+`, org, name, wfID)
+}
+
+// TestAccStackweaverAnsibleSchedule_windowInPlace proves AC-01, AC-02 and AC-03: each date changes and
+// clears in place, the schedule keeps its id and run count, and a date changed through the API plans an
+// update of that date alone.
+func TestAccStackweaverAnsibleSchedule_windowInPlace(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	inv, name := testAccName("inv-window"), testAccName("sched-window")
+	addr := "stackweaver_ansible_schedule.s"
+	config := func(window string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+%[4]s}
+`, org, inv, name, window)
+	}
+	var id string
+	// api reads the schedule and checks its id-bound attributes: a run count of 1 and the two dates,
+	// "" meaning the API returns none.
+	api := func(start, end string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			if got := s.RootModule().Resources[addr].Primary.ID; got != id {
+				return fmt.Errorf("schedule id %s, want %s kept", got, id)
+			}
+			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading the schedule: %d, %w", status, err)
+			}
+			if n, _ := testAccAttribute(doc, "run-count").(float64); n != 1 {
+				return fmt.Errorf("run-count %v, want 1 kept", testAccAttribute(doc, "run-count"))
+			}
+			for key, want := range map[string]string{"start-date-time": start, "end-date-time": end} {
+				if got, _ := testAccAttribute(doc, key).(string); got != want {
+					return fmt.Errorf("%s %q, want %q", key, got, want)
+				}
+			}
+			return nil
+		}
+	}
+	update := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config("  start_date_time     = \"2027-01-01T00:00:00Z\"\n  end_date_time       = \"2027-12-31T00:00:00Z\"\n"),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					if _, status, err := testAccAPIRaw(http.MethodPost, "/ansible/schedules/"+id+"/actions/run-now", nil, token); err != nil || status >= 300 {
+						return fmt.Errorf("running the schedule once: %d, %w", status, err)
+					}
+					return nil
+				},
+			},
+			{
+				Config:           config("  start_date_time     = \"2027-02-01T00:00:00Z\"\n  end_date_time       = \"2027-12-31T00:00:00Z\"\n"),
+				ConfigPlanChecks: update,
+				Check:            api("2027-02-01T00:00:00Z", "2027-12-31T00:00:00Z"),
+			},
+			{
+				Config:           config("  start_date_time     = \"2027-02-01T00:00:00Z\"\n  end_date_time       = \"2027-11-30T00:00:00Z\"\n"),
+				ConfigPlanChecks: update,
+				Check:            api("2027-02-01T00:00:00Z", "2027-11-30T00:00:00Z"),
+			},
+			{
+				// Removing the start clears it and keeps the end.
+				Config:           config("  end_date_time       = \"2027-11-30T00:00:00Z\"\n"),
+				ConfigPlanChecks: update,
+				Check:            api("", "2027-11-30T00:00:00Z"),
+			},
+			{
+				// An empty end clears it.
+				Config:           config("  end_date_time       = \"\"\n"),
+				ConfigPlanChecks: update,
+				Check:            api("", ""),
+			},
+			{
+				// An end set through the API is drift: the plan updates that date alone, back to none.
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/schedules/"+id, map[string]any{
+						"data": map[string]any{"type": "schedules", "attributes": map[string]any{"end-date-time": "2027-10-01T00:00:00Z"}},
+					}, token); err != nil || status >= 300 {
+						t.Fatalf("setting the end through the API: %d, %v", status, err)
+					}
+				},
+				Config: config("  end_date_time       = \"\"\n"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					plancheck.ExpectKnownValue(addr, tfjsonpath.New("end_date_time"), knownvalue.StringExact("")),
+					plancheck.ExpectKnownValue(addr, tfjsonpath.New("start_date_time"), knownvalue.Null()),
+				}},
+				Check: api("", ""),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_upgradeEmptyDates proves AC-02's upgrade: a schedule the published
+// provider created with empty dates plans no change under this provider.
+func TestAccStackweaverAnsibleSchedule_upgradeEmptyDates(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	inv, name := testAccName("inv-upg"), testAccName("sched-upg")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = %[2]q
+  source_type  = "aws"
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name                = %[3]q
+  type                = "inventory_source"
+  inventory_source_id = stackweaver_ansible_inventory_source.src.id
+  cron_expression     = "0 4 * * *"
+  start_date_time     = ""
+  end_date_time       = ""
+}
+`, org, inv, name)
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.10.1"},
+				},
+				Config: config,
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				}},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_importWorkflow proves AC-04: a workflow schedule imports by id with
+// its workflow_id, and the matching configuration then plans no change.
+func TestAccStackweaverAnsibleSchedule_importWorkflow(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-wf")
+	wfID, schID := testAccWorkflowSchedule(t, org, token, name)
+	config := testAccWorkflowScheduleConfig(org, name, wfID)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:             config,
+				ResourceName:       "stackweaver_ansible_schedule.s",
+				ImportState:        true,
+				ImportStateId:      schID,
+				ImportStatePersist: true,
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if len(states) != 1 || states[0].ID != schID || states[0].Attributes["workflow_id"] != wfID ||
+						states[0].Attributes["type"] != "workflow" {
+						return fmt.Errorf("imported %v, want schedule %s with workflow_id %s", states, schID, wfID)
+					}
+					return nil
+				},
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectEmptyPlan(),
+				}},
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_deletedWorkflow proves AC-05: after the schedule's workflow is
+// deleted through the API, the plan for a configuration still naming it fails with the missing-target
+// refusal, and the schedule keeps its id and run count.
+func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-wfdel")
+	wfID, schID := testAccWorkflowSchedule(t, org, token, name)
+	config := testAccWorkflowScheduleConfig(org, name, wfID)
+	// A workflow without nodes cannot run, so the schedule's stored run count is read here and compared
+	// after the refused plan; a replacement would delete this schedule and its count with it.
+	doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("reading the schedule: %d, %v", status, err)
+	}
+	runs := testAccAttribute(doc, "run-count")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:             config,
+				ResourceName:       "stackweaver_ansible_schedule.s",
+				ImportState:        true,
+				ImportStateId:      schID,
+				ImportStatePersist: true,
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the workflow: %d, %v", status, err)
+					}
+				},
+				Config:      config,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+			{
+				// The refused plan changed nothing: the schedule keeps its id and run count. The
+				// configuration is removed so the test's destroy leaves the schedule to its cleanup.
+				Config: fmt.Sprintf("provider \"stackweaver\" {\n  organization = %q\n}\n", org),
+				PreConfig: func() {
+					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the schedule after the refused plan: %d, %v; want it kept", status, err)
+					}
+					if got := testAccAttribute(doc, "run-count"); got != runs {
+						t.Fatalf("run-count %v after the refused plan, want %v kept", got, runs)
+					}
+				},
 			},
 		},
 	})

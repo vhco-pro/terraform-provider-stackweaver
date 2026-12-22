@@ -60,7 +60,6 @@ type modelStackweaverAnsibleInventorySource struct {
 	GroupByTag              types.String `tfsdk:"group_by_tag"`
 	HostnameVar             types.String `tfsdk:"hostname_var"`
 	InstanceFilters         types.String `tfsdk:"instance_filters"`
-	SyncSchedule            types.String `tfsdk:"sync_schedule"`
 	Status                  types.String `tfsdk:"status"`
 	LastSyncAt              types.String `tfsdk:"last_sync_at"`
 	LastSyncError           types.String `tfsdk:"last_sync_error"`
@@ -97,7 +96,6 @@ func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.Ansi
 	m.GroupByTag = types.StringValue(s.GroupByTag)
 	m.HostnameVar = types.StringValue(s.HostnameVar)
 	m.InstanceFilters = types.StringValue(s.InstanceFilters)
-	m.SyncSchedule = types.StringValue(s.SyncSchedule)
 	m.Status = types.StringValue(s.Status)
 	m.LastSyncAt = types.StringValue(s.LastSyncAt)
 	m.LastSyncError = types.StringValue(s.LastSyncError)
@@ -229,11 +227,6 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Computed:    true,
 			},
-			"sync_schedule": schema.StringAttribute{
-				Description: "Cron expression for scheduled sync (e.g. \"0 */6 * * *\").",
-				Optional:    true,
-				Computed:    true,
-			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the source is enabled. Disabled sources reject sync. Defaults to true.",
 				Optional:    true,
@@ -340,7 +333,6 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		Type:                    plan.SourceType.ValueString(),
 		CredentialID:            plan.CredentialID.ValueString(),
 		Config:                  plan.Config.ValueString(),
-		SyncSchedule:            plan.SyncSchedule.ValueString(),
 		GroupByTag:              plan.GroupByTag.ValueString(),
 		HostnameVar:             plan.HostnameVar.ValueString(),
 		InstanceFilters:         plan.InstanceFilters.ValueString(),
@@ -434,7 +426,6 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		Name:                    plan.Name.ValueString(),
 		Description:             plan.Description.ValueString(),
 		Config:                  plan.Config.ValueString(),
-		SyncSchedule:            plan.SyncSchedule.ValueString(),
 		GroupByTag:              plan.GroupByTag.ValueString(),
 		HostnameVar:             plan.HostnameVar.ValueString(),
 		InstanceFilters:         plan.InstanceFilters.ValueString(),
