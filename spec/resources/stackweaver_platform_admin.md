@@ -45,7 +45,9 @@ the API's error.
   an existing resource gets the same check at plan, before the managed user's role is revoked, and its
   error names that user's address in state. The managed user's own new address updates in place. An
   email unknown at plan is refused on an existing resource, because it could be that address, which
-  needs no replacement.
+  needs no replacement. Terraform plans a replacement a second time without the prior state. The first
+  call hands the managed user's id over in private state, and the second refuses a replacement for the same
+  user while that user has the role: a destroy that runs first could revoke the role of the token in use.
 - **Create:** lookup, refuse a declared user and any user but the one the plan named in `user_id`, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
 - **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. The
@@ -58,9 +60,10 @@ the API's error.
 - **Delete:** `POST /admin/users/:id/actions/revoke_admin`; 400 "User is not an administrator." counts
   as success; 422 for a declared administrator removes the resource from state with a warning. A user
   whom the same provider run granted the role keeps it, with a warning and no request: the revoke is then
-  the old half of a replacement for the same user with `create_before_destroy`, or a second resource for
-  that user. Not handled: an apply that stops between the two halves, or halves that use different provider
-  configurations. The destroy then revokes the role, and the next plan grants it again.
+  the old half of a tainted resource replaced with `create_before_destroy`, which the plan cannot tell from
+  a new resource. Not handled: an apply that stops between the two halves, halves that use different
+  provider configurations, and a tainted resource replaced destroy-first with that user's own token. The
+  user then loses the role until an apply with a token that still has it.
 - **Import:** by email.
 - **JSON:API type:** `users`, attributes `email`, `username`, `is-admin`, `platform-admin-declared`.
 - **Token:** a user token minted with the platform administrator checkbox. Every other caller gets a

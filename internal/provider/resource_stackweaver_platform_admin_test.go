@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -462,6 +463,87 @@ func TestPlatformAdminReadFullPage(t *testing.T) {
 				t.Fatalf("read = %v, null state %t; want an error %t and the resource kept %t", resp.Diagnostics, resp.State.Raw.IsNull(), tc.fails, tc.kept)
 			}
 		})
+	}
+}
+
+// platformAdminTestSetPrivate gives the request or response that target points at a private state holding
+// the managed user's id. The framework's type is internal, so it is built through reflection.
+func platformAdminTestSetPrivate(t *testing.T, target any, id string) {
+	t.Helper()
+	field := reflect.ValueOf(target).Elem().FieldByName("Private")
+	field.Set(reflect.New(field.Type().Elem()))
+	private, ok := field.Interface().(privateSetter)
+	if !ok {
+		t.Fatalf("%T is not private state", field.Interface())
+	}
+	if id != "" {
+		if diags := platformAdminSetPrivate(context.Background(), private, id); diags.HasError() {
+			t.Fatal(diags)
+		}
+	}
+}
+
+// Terraform plans a replacement twice, the second time without the prior state. An address that belonged
+// to another user in the first call and is the managed user's own in the second must not be planned: with
+// create_before_destroy the role would be granted and then revoked from the same user.
+func TestPlatformAdminPlanReplacementSecondCall(t *testing.T) {
+	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{
+		{id: "u-1", email: "ops@example.com", admin: true},
+		{id: "u-2", email: "other@example.com"},
+		{id: "u-3", email: "lost@example.com"},
+	}})
+	s := platformAdminTestSchema(t)
+	for name, tc := range map[string]struct {
+		email, managed string
+		refused        bool
+	}{
+		"first create":                         {"other@example.com", "", false},
+		"replacement by another user":          {"other@example.com", "u-1", false},
+		"replacement by the managed user":      {"ops@example.com", "u-1", true},
+		"create for an existing administrator": {"ops@example.com", "", false},
+		"create after the role was lost":       {"lost@example.com", "u-3", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			email := platformAdminTestStr(tc.email)
+			req := resource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": email})},
+				Plan:   tfsdk.Plan{Schema: s, Raw: platformAdminTestCreatePlan(t, s, email)},
+				State:  tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)},
+			}
+			platformAdminTestSetPrivate(t, &req, tc.managed)
+			resp := &resource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(context.Background(), req, resp)
+			if resp.Diagnostics.HasError() != tc.refused {
+				t.Fatalf("plan = %v, want it refused %t", resp.Diagnostics, tc.refused)
+			}
+		})
+	}
+}
+
+// State from a provider that recorded no private state, planned without a refresh: the first plan call
+// records the managed user, and the second, which gets that private state, refuses the same user.
+func TestPlatformAdminPlanReplacementAfterUpgrade(t *testing.T) {
+	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true}}})
+	s := platformAdminTestSchema(t)
+	email := platformAdminTestStr("ops@example.com")
+	config := tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": email})}
+	prior := platformAdminTestState(t, s, "ops@example.com", "u-1", false)
+
+	first := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: prior}}
+	platformAdminTestSetPrivate(t, first, "")
+	r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: first.Plan, State: tfsdk.State{Schema: s, Raw: prior}}, first)
+	if first.Diagnostics.HasError() {
+		t.Fatalf("first plan: %v", first.Diagnostics)
+	}
+
+	req := resource.ModifyPlanRequest{
+		Config: config, Plan: tfsdk.Plan{Schema: s, Raw: platformAdminTestCreatePlan(t, s, email)},
+		State: tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)}, Private: first.Private,
+	}
+	second := &resource.ModifyPlanResponse{Plan: req.Plan}
+	r.ModifyPlan(t.Context(), req, second)
+	if !second.Diagnostics.HasError() {
+		t.Fatal("the second plan call accepted a replacement by the managed user")
 	}
 }
 
