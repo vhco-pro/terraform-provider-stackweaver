@@ -329,6 +329,7 @@ func TestDoRetriesTemporaryAnswers(t *testing.T) {
 	}{
 		"rate limited read":            {http.MethodGet, []retryAnswer{limited, limited, ok}, 200, retryWaits[:2]},
 		"rate limited create":          {http.MethodPost, []retryAnswer{limited, ok}, 200, retryWaits[:1]},
+		"the API's own wait":           {http.MethodGet, []retryAnswer{{status: 429, retryAfter: "7"}, ok}, 200, []time.Duration{7 * time.Second}},
 		"rate limited delete":          {http.MethodDelete, []retryAnswer{limited, ok}, 200, retryWaits[:1]},
 		"bad gateway on a read":        {http.MethodGet, []retryAnswer{{status: 502}, {status: 503}, {status: 504}, ok}, 200, retryWaits[:3]},
 		"a read that ends in a 404":    {http.MethodGet, []retryAnswer{{status: 503}, {status: 404}}, 404, retryWaits[:1]},
@@ -380,13 +381,15 @@ func TestDoRetriesTemporaryAnswers(t *testing.T) {
 // Retry-After lengthens a wait, in either of its forms, and never shortens it.
 func TestRetryWait(t *testing.T) {
 	for header, want := range map[string]time.Duration{
-		"":      4 * time.Second,
-		"0":     4 * time.Second,
-		"2":     4 * time.Second,
-		"-5":    4 * time.Second,
-		"soon":  4 * time.Second,
-		"7":     7 * time.Second,
-		"86400": time.Minute,
+		"":                    4 * time.Second,
+		"0":                   4 * time.Second,
+		"2":                   4 * time.Second,
+		"-5":                  4 * time.Second,
+		"soon":                4 * time.Second,
+		"7":                   7 * time.Second,
+		"86400":               time.Minute,
+		"2147483648":          time.Minute,
+		"9223372036854775807": time.Minute,
 		time.Now().Add(time.Hour).UTC().Format(http.TimeFormat):  time.Minute,
 		time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat): 4 * time.Second,
 	} {
@@ -412,11 +415,17 @@ func TestPlatformAdminDoRetries(t *testing.T) {
 func TestDoRetryStopsWithContext(t *testing.T) {
 	c, log, _ := retryServer(t, []retryAnswer{{status: 429}})
 	ctx, cancel := context.WithCancel(t.Context())
-	c.sleep = func(ctx context.Context, d time.Duration) error {
-		cancel()
-		return sleepContext(ctx, d)
+	var slept error
+	c.sleep = func(ctx context.Context, _ time.Duration) error {
+		time.AfterFunc(20*time.Millisecond, cancel)
+		slept = sleepContext(ctx, time.Hour)
+		return slept
 	}
-	if _, err := c.do(ctx, http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || len(log.all()) != 1 {
-		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(log.all()))
+	start := time.Now()
+	if _, err := c.do(ctx, http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || !errors.Is(slept, context.Canceled) || len(log.all()) != 1 {
+		t.Fatalf("err = %v, wait ended with %v after %d requests; want the cancellation to end the wait after one", err, slept, len(log.all()))
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the cancelled wait took %s", took)
 	}
 }
