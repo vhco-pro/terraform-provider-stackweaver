@@ -381,15 +381,18 @@ func TestDoRetriesTemporaryAnswers(t *testing.T) {
 // Retry-After lengthens a wait, in either of its forms, and never shortens it.
 func TestRetryWait(t *testing.T) {
 	for header, want := range map[string]time.Duration{
-		"":                    4 * time.Second,
-		"0":                   4 * time.Second,
-		"2":                   4 * time.Second,
-		"-5":                  4 * time.Second,
-		"soon":                4 * time.Second,
-		"7":                   7 * time.Second,
-		"86400":               time.Minute,
-		"2147483648":          time.Minute,
-		"9223372036854775807": time.Minute,
+		"":                     4 * time.Second,
+		"0":                    4 * time.Second,
+		"2":                    4 * time.Second,
+		"-5":                   4 * time.Second,
+		"soon":                 4 * time.Second,
+		"7":                    7 * time.Second,
+		"86400":                time.Minute,
+		"2147483648":           time.Minute,
+		"9223372036854775807":  time.Minute,
+		"9223372036854775808":  time.Minute,
+		"-9223372036854775708": 4 * time.Second,
+		"-9223372036854775809": 4 * time.Second,
 		time.Now().Add(time.Hour).UTC().Format(http.TimeFormat):  time.Minute,
 		time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat): 4 * time.Second,
 	} {
@@ -421,11 +424,17 @@ func TestDoRetryStopsWithContext(t *testing.T) {
 		slept = sleepContext(ctx, time.Hour)
 		return slept
 	}
-	start := time.Now()
-	if _, err := c.do(ctx, http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || !errors.Is(slept, context.Canceled) || len(log.all()) != 1 {
-		t.Fatalf("err = %v, wait ended with %v after %d requests; want the cancellation to end the wait after one", err, slept, len(log.all()))
-	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("the cancelled wait took %s", took)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.do(ctx, http.MethodGet, "/x", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !errors.Is(slept, context.Canceled) || len(log.all()) != 1 {
+			t.Fatalf("err = %v, wait ended with %v after %d requests; want the cancellation to end the wait after one", err, slept, len(log.all()))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait went on for 10 seconds after the cancellation")
 	}
 }
