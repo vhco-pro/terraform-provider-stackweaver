@@ -89,7 +89,8 @@ The following arguments are supported:
 * `source` - (Optional) Plugin config or legacy VCS URL. Deprecated for VCS
   inventories.
 * `vcs_connection_id` - (Optional) ID of the GitHub App VCS connection backing a
-  `vcs` inventory.
+  `vcs` inventory. Removing it keeps the connection, because Stackweaver cannot detach one from an
+  inventory.
 * `vcs_repository` - (Optional) Full name of the repository, in `"owner/repo"`
   form, for a `vcs` inventory.
 * `vcs_branch` - (Optional) Branch to pull for a `vcs` inventory. Defaults to
@@ -108,7 +109,8 @@ The following arguments are supported:
 * `constructed_cache_timeout` - (Optional) For a `constructed` inventory, the
   rebuild cache TTL in seconds (`0` = always rebuild).
 * `input_inventory_ids` - (Optional) For a `constructed` inventory, an ordered
-  list of input inventory IDs.
+  list of input inventory IDs. It needs at least one, so removing the last one
+  fails at plan.
 
 ## Updates
 

@@ -97,8 +97,10 @@ The column-scoped Ansible updates work with Stackweaver 5.152.0 and later, whose
 older API the provider stops a create with `enabled = false` before anything is written), and
 `sync_schedulable` on `stackweaver_ansible_inventory` and its data source, which reads as null on an
 older API. The changed-only updates of `stackweaver_ansible_schedule`,
-`stackweaver_ansible_job_template` and `stackweaver_ansible_inventory` rely on that release writing
-only the attributes it receives.
+`stackweaver_ansible_job_template`, `stackweaver_ansible_inventory`,
+`stackweaver_ansible_inventory_source`, `stackweaver_ansible_playbook`,
+`stackweaver_ansible_job_template_variable` and `stackweaver_ansible_notification_template` rely on
+that release writing only the attributes it receives.
 
 The inventory project works with Stackweaver 5.152.7 and later, whose API image is 0.17.164:
 `project_id` on `stackweaver_ansible_inventory` and its data source is read from the inventory, so
@@ -213,6 +215,26 @@ holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
 
 A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
 the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
+
+### Upgrading from 0.10.x and earlier: arguments left out of the configuration
+
+Removing an optional argument used to change nothing: the plan was empty and Stackweaver kept the old
+value. The argument now returns to its documented default on `stackweaver_ansible_playbook`,
+`stackweaver_ansible_inventory`, `stackweaver_ansible_inventory_source`,
+`stackweaver_ansible_job_template`, `stackweaver_ansible_job_template_variable` and
+`stackweaver_ansible_notification_template`. A removed `agent_pool_id` takes a job template off its pool,
+and a removed notification `secret` is deleted.
+
+Read the first plan after the upgrade. It shows every argument your configuration leaves out whose stored
+value differs from the default, because someone set it in the Stackweaver UI or because you removed it
+earlier. Add the ones you want to keep to the configuration before you apply. An earlier provider could
+also blank a playbook's `vcs_branch` and `playbook_path`, and a source's `hostname_var`, during an
+unrelated edit; the plan shows those returning to their defaults.
+
+Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
+`stackweaver_ansible_group`, which inventory syncs write too, `sensitive` and `description` on a job
+template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, and
+`description` on a schedule. Set them explicitly to change them.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 

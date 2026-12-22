@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -80,6 +83,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 			"name": schema.StringAttribute{
 				Description: "Name of the notification template, unique within the organization.",
 				Required:    true,
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"type": schema.StringAttribute{
 				Description: "Delivery channel: \"webhook\", \"email\", or \"teams\". Changing this forces a new template.",
@@ -92,16 +96,20 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Description: "Human-readable description of the template.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"config": schema.StringAttribute{
 				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url).",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("{}"),
+				Validators:  []validator.String{jsonNumbersValidator{}},
 			},
 			"secret": schema.StringAttribute{
 				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; notification template reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
+				Validators:  []validator.String{stringvalidator.NoneOf(notificationSecretUnknown)},
 			},
 		},
 	}
@@ -117,6 +125,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) client() (*stackweaver.
 func (r *resourceStackweaverAnsibleNotificationTemplate) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan modelStackweaverAnsibleNotificationTemplate
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(jsonNumbersCheck(path.Root("config"), plan.Config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -188,14 +197,13 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Read(ctx context.Contex
 		return
 	}
 
-	// secret is never returned by reads: preserve the prior state value.
 	newState := modelStackweaverAnsibleNotificationTemplate{
 		ID:          types.StringValue(template.ID),
 		Name:        types.StringValue(template.Name),
 		Description: types.StringValue(template.Description),
 		Type:        types.StringValue(template.Type),
 		Config:      refreshJSONState(state.Config, template.Config),
-		Secret:      state.Secret,
+		Secret:      notificationSecretState(state.Secret, template.HasSecret),
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newState)...)
 }
@@ -203,6 +211,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Read(ctx context.Contex
 func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan modelStackweaverAnsibleNotificationTemplate
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(jsonNumbersCheck(path.Root("config"), plan.Config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -218,20 +227,24 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
-		return
-	}
-
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
+	// Only a known planned value that differs from state is sent.
 	options := stackweaver.AnsibleNotificationTemplateUpdateOptions{
-		Name:        &name,
-		Description: &description,
-		Config:      config,
+		Name:        changedStringPtr(plan.Name, state.Name),
+		Description: changedStringPtr(plan.Description, state.Description),
 	}
-	if !plan.Secret.IsNull() {
+	if changedStringPtr(plan.Config, state.Config) != nil {
+		config, err := jsonStringToMap(plan.Config.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+			return
+		}
+		if config == nil {
+			config = map[string]interface{}{}
+		}
+		options.Config = config
+	}
+	// A secret that left the configuration is cleared: null in the plan, "" on the wire.
+	if !plan.Secret.IsUnknown() && !plan.Secret.Equal(state.Secret) {
 		secret := plan.Secret.ValueString()
 		options.Secret = &secret
 	}
@@ -246,6 +259,9 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 	}
 
 	newState := r.modelFromTemplate(template, plan.Config, plan.Secret)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	keepKnownPlanned(&newState, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, newState)...)
 }
 
@@ -278,6 +294,22 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) ImportState(ctx context
 
 // modelFromTemplate builds resource state after a write, echoing the configured
 // config/secret so the result matches the plan exactly.
+// notificationSecretUnknown is the secret in state when Stackweaver holds one that state does not know. It
+// differs from every configuration, a missing secret included, so the plan sets or clears the stored one.
+const notificationSecretUnknown = "(set outside this Terraform state)"
+
+// notificationSecretState is secret after a read. Reads never return the value, only whether one is set:
+// a known value stays while one is, and goes when none is.
+func notificationSecretState(prior types.String, set bool) types.String {
+	switch {
+	case !set && prior.ValueString() != "":
+		return types.StringNull()
+	case set && prior.ValueString() == "":
+		return types.StringValue(notificationSecretUnknown)
+	}
+	return prior
+}
+
 func (r *resourceStackweaverAnsibleNotificationTemplate) modelFromTemplate(t *stackweaver.AnsibleNotificationTemplate, planConfig, planSecret types.String) modelStackweaverAnsibleNotificationTemplate {
 	return modelStackweaverAnsibleNotificationTemplate{
 		ID:          types.StringValue(t.ID),

@@ -56,7 +56,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `source_vars` | string | Optional | no | `""` | no | constructed: YAML compose/groups/keyed_groups rules |
 | `constructed_limit` | string | Optional | no | `""` | no | constructed: host limit expression |
 | `constructed_cache_timeout` | int | Optional+Computed | no | `0` | no | constructed: rebuild cache TTL seconds (0 = always) |
-| `input_inventory_ids` | list(string uuid) | Optional | no | `[]` | no | constructed: ordered input inventories (`input-inventory-ids`) |
+| `input_inventory_ids` | list(string uuid) | Optional | no | - | no | constructed: ordered input inventories (`input-inventory-ids`); the API requires at least one, so removing it fails |
 | `last_sync_at` | string (RFC3339) | Computed | - | - | no | sync readback |
 | `last_sync_status` | string | Computed | - | - | no | `syncing` \| `successful` \| `failed` |
 | `last_sync_error` | string | Computed | - | - | no | |

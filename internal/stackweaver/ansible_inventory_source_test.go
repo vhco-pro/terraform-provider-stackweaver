@@ -52,7 +52,7 @@ func TestInventorySourceSendsNoSyncSchedule(t *testing.T) {
 	if _, ok := cs.last(t)["sync-schedule"]; ok {
 		t.Error("create sent sync-schedule, want none")
 	}
-	if _, err := svc.Update(context.Background(), "src1", AnsibleInventorySourceUpdateOptions{Name: "aws"}); err != nil {
+	if _, err := svc.Update(context.Background(), "src1", AnsibleInventorySourceUpdateOptions{Name: strPtr("aws")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cs.last(t)["sync-schedule"]; ok {

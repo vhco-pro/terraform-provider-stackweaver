@@ -76,9 +76,11 @@ loads, because the framework ignores attributes the schema lacks.
 - **Read:** `GET /ansible/inventory-sources/:source_id`.
 - **Update:** `PATCH /ansible/inventory-sources/:source_id` - name/description/config/enabled/grouping/
   hostname/filters/schedule/sync-behavior in place. `credential-id: ""` clears the credential.
-  `sync-timeout` carries the planned value (0 once removed from configuration). `run-image-id` and
-  `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state
-  holds a value (clears the level so it inherits), and are omitted when both are null.
+  An update sends only the attributes whose planned value is known and differs from state, so one the
+  plan left unknown is never sent as an empty value. An argument removed from the configuration plans
+  its default.
+  `run-image-id` and `identity-binding-id` carry `""` when the plan is null and the state holds a value
+  (clears the level so it inherits).
   `source-type` is **not** applied by the update handler → treat as ForceNew. `inventory_id` cannot
   be changed → ForceNew.
 - **Delete:** `DELETE /ansible/inventory-sources/:source_id` → `204`.

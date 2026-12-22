@@ -55,10 +55,10 @@ The following arguments are supported:
 * `job_template_id` - (Required) ID of the owning job template. Changing this forces a new variable.
 * `key` - (Required) Variable key, unique within the template.
 * `value` - (Required) Variable value. When `sensitive` is `true`, the value is write-only and is retained in state because the API masks it on read.
-* `description` - (Optional) Human-readable description of the variable.
+* `description` - (Optional) Human-readable description of the variable. Removing it keeps the stored description, because Stackweaver does not accept an empty one.
 * `category` - (Optional) Variable category, either `env` (default) or `terraform`.
 * `hcl` - (Optional) Whether the value is HCL. Carried for Stackweaver compatibility; not used for Ansible execution. Defaults to `false`.
-* `sensitive` - (Optional) Whether the value is sensitive. When `true`, the server encrypts it at rest and masks it on read. Defaults to `false`.
+* `sensitive` - (Optional) Whether the value is sensitive. When `true`, the server encrypts it at rest and masks it on read. Defaults to `false`. Removing the argument from a sensitive variable keeps it sensitive; set `sensitive = false` to store and show the value in clear. Set the argument before you replace a sensitive variable, for example by moving it to another job template.
 
 ## Attributes Reference
 

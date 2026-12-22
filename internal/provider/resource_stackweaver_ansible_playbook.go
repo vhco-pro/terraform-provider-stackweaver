@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -58,14 +61,15 @@ type modelStackweaverAnsiblePlaybook struct {
 	CachedAt            types.String `tfsdk:"cached_at"`
 }
 
-// modelFromPlaybook maps a native playbook into the resource model.
-func modelFromPlaybook(p *stackweaver.AnsiblePlaybook) modelStackweaverAnsiblePlaybook {
+// modelFromPlaybook maps a native playbook into the resource model. The API answers canonical ids; the
+// spelling in prior, the plan or state, stays for the same UUID.
+func modelFromPlaybook(p *stackweaver.AnsiblePlaybook, prior modelStackweaverAnsiblePlaybook) modelStackweaverAnsiblePlaybook {
 	return modelStackweaverAnsiblePlaybook{
 		ID:                  types.StringValue(p.ID),
-		ProjectID:           types.StringValue(p.ProjectID),
+		ProjectID:           keepIDSpelling(prior.ProjectID, types.StringValue(p.ProjectID)),
 		Name:                types.StringValue(p.Name),
 		Description:         types.StringValue(p.Description),
-		VCSConnectionID:     types.StringValue(p.VCSConnectionID),
+		VCSConnectionID:     keepIDSpelling(prior.VCSConnectionID, types.StringValue(p.VCSConnectionID)),
 		VCSRepository:       types.StringValue(p.VCSRepository),
 		VCSBranch:           types.StringValue(p.VCSBranch),
 		PlaybookPath:        types.StringValue(p.PlaybookPath),
@@ -125,36 +129,44 @@ func (r *resourceStackweaverAnsiblePlaybook) Schema(_ context.Context, _ resourc
 			"name": schema.StringAttribute{
 				Description: "Name of the playbook, unique within the project.",
 				Required:    true,
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"description": schema.StringAttribute{
 				Description: "Human-readable description of the playbook.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_connection_id": schema.StringAttribute{
 				Description: "ID of the VCS connection to pull the playbook repository from.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_repository": schema.StringAttribute{
 				Description: "Full name of the repository (\"owner/repo\").",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_branch": schema.StringAttribute{
 				Description: "Branch to pull. Defaults to \"main\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("main"),
 			},
 			"playbook_path": schema.StringAttribute{
 				Description: "Path to the playbook file within the repository. Defaults to \"site.yml\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("site.yml"),
 			},
 			"source_mode": schema.StringAttribute{
 				Description: "Where a job sources the playbook content from: \"cached\" (default) or \"fresh\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("cached"),
+				Validators:  []validator.String{stringvalidator.OneOf("cached", "fresh")},
 			},
 			"last_sync_at": schema.StringAttribute{
 				Description: "Timestamp of the most recent VCS sync.",
@@ -242,7 +254,7 @@ func (r *resourceStackweaverAnsiblePlaybook) Create(ctx context.Context, req res
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook, plan))...)
 }
 
 // Read implements resource.Resource.
@@ -272,7 +284,7 @@ func (r *resourceStackweaverAnsiblePlaybook) Read(ctx context.Context, req resou
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook, state))...)
 }
 
 // Update implements resource.Resource.
@@ -296,22 +308,19 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 	}
 
 	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	vcsConnectionID := plan.VCSConnectionID.ValueString()
-	vcsRepository := plan.VCSRepository.ValueString()
-	vcsBranch := plan.VCSBranch.ValueString()
-	playbookPath := plan.PlaybookPath.ValueString()
-	sourceMode := plan.SourceMode.ValueString()
-
+	// Only a known planned value that differs from state is sent: an unknown one is not a change, and
+	// the API stores an empty branch or path as given.
 	options := stackweaver.AnsiblePlaybookUpdateOptions{
-		Name:            &name,
-		Description:     &description,
-		VCSConnectionID: &vcsConnectionID,
-		VCSRepository:   &vcsRepository,
-		VCSBranch:       &vcsBranch,
-		PlaybookPath:    &playbookPath,
-		SourceMode:      &sourceMode,
+		Name:          changedStringPtr(plan.Name, state.Name),
+		Description:   changedStringPtr(plan.Description, state.Description),
+		VCSRepository: changedStringPtr(plan.VCSRepository, state.VCSRepository),
+		VCSBranch:     changedStringPtr(plan.VCSBranch, state.VCSBranch),
+		PlaybookPath:  changedStringPtr(plan.PlaybookPath, state.PlaybookPath),
+		SourceMode:    changedStringPtr(plan.SourceMode, state.SourceMode),
+	}
+	if idChanged(plan.VCSConnectionID, state.VCSConnectionID) {
+		connection := plan.VCSConnectionID.ValueString()
+		options.VCSConnectionID = &connection
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible playbook %s", id))
@@ -321,7 +330,11 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	model := modelFromPlaybook(playbook, plan)
+	keepKnownPlanned(&model, plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
 // Delete implements resource.Resource.
