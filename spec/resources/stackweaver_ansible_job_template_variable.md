@@ -43,7 +43,7 @@ job-template id comes from the URL path, not the body.
 | `description` | string | Optional | no | `""` | no | |
 | `category` | string | Optional+Computed | no | `env` | no | `env` \| `terraform`; defaults to `env` for Ansible |
 | `hcl` | bool | Optional | no | `false` | no | TFE-compat; not used for Ansible execution |
-| `sensitive` | bool | Optional | no | `false` | no | when true, server encrypts at rest and masks on read |
+| `sensitive` | bool | Optional | no | `false` | no | when true, server encrypts at rest and masks on read; removing the argument keeps the variable as it is (`UseStateForUnknown`), because a default of `false` would store and show a secret in clear |
 | `created_at` / `updated_at` | string (rfc3339) | Computed | - | - | no | present on the model; confirm surfacing at implement time |
 
 The `encrypted` model field is an internal at-rest flag driven by `sensitive`; it is not a
@@ -60,6 +60,10 @@ user-facing attribute.
   optional/pointer attributes. Non-empty `key`/`value`/`description`/`category` overwrite; `hcl` and
   `sensitive` are pointers. Toggling `sensitive` re-encrypts (false→true) or decrypts (true→false)
   the stored value server-side.
+  An update sends only the attributes whose planned value is known and differs from state, so one the
+  plan left unknown is never sent as an empty value. An argument removed from the configuration plans
+  its default, except `sensitive` and `description`, which keep their value: the API ignores an empty
+  description.
 - **Delete:** `DELETE /ansible/job-templates/:id/vars/:variable_id` → `204`.
 - **JSON:API type:** `vars` (request `type` is validated; a wrong type is a 400). Response
   `relationships.configurable.data.type` is `job-templates`.

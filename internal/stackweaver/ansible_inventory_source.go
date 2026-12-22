@@ -111,15 +111,17 @@ type AnsibleInventorySourceCreateOptions struct {
 // (switch to OIDC); otherwise CredentialID is set when non-empty. source-type
 // is not applied by the update handler and is therefore ForceNew.
 type AnsibleInventorySourceUpdateOptions struct {
-	Name                    string
-	Description             string
-	Config                  string
-	CredentialID            string
-	ClearCredential         bool
-	SyncSchedule            string
-	GroupByTag              string
-	HostnameVar             string
-	InstanceFilters         string
+	// Every field is sent when non-nil and left as it is when nil.
+	Name        *string
+	Description *string
+	// Config is a JSON object.
+	Config *string
+	// CredentialID "" clears the credential.
+	CredentialID            *string
+	SyncSchedule            *string
+	GroupByTag              *string
+	HostnameVar             *string
+	InstanceFilters         *string
 	UpdateOnLaunch          *bool
 	UpdateCacheTimeout      *int64
 	Overwrite               *bool
@@ -310,22 +312,22 @@ func (s *AnsibleInventorySourcesService) Update(ctx context.Context, id string, 
 		return nil, fmt.Errorf("stackweaver: Update requires an id")
 	}
 
-	attributes := map[string]any{
+	attributes := map[string]any{}
+	for key, value := range map[string]*string{
 		"name":             options.Name,
 		"description":      options.Description,
 		"group-by-tag":     options.GroupByTag,
 		"hostname-var":     options.HostnameVar,
 		"instance-filters": options.InstanceFilters,
 		"sync-schedule":    options.SyncSchedule,
+		"credential-id":    options.CredentialID,
+	} {
+		if value != nil {
+			attributes[key] = *value
+		}
 	}
-	if options.Config != "" {
-		attributes["config"] = json.RawMessage(options.Config)
-	}
-	// credential-id: empty string clears the credential (switch to OIDC).
-	if options.ClearCredential {
-		attributes["credential-id"] = ""
-	} else if options.CredentialID != "" {
-		attributes["credential-id"] = options.CredentialID
+	if options.Config != nil && *options.Config != "" {
+		attributes["config"] = json.RawMessage(*options.Config)
 	}
 	setBoolPtr(attributes, "update-on-launch", options.UpdateOnLaunch)
 	setInt64Ptr(attributes, "update-cache-timeout", options.UpdateCacheTimeout)

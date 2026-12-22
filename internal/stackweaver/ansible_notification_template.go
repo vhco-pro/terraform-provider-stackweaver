@@ -79,15 +79,14 @@ type AnsibleNotificationTemplateUpdateOptions struct {
 }
 
 // notificationTemplateAttributes are the attributes of the create and update
-// document. On update the server keeps the name when it is empty, always sets
-// the description, keeps the config when it is absent, and keeps the secret when
-// it is absent (an empty secret clears it); notification-type is not updatable
-// and is omitted there.
+// document. On update the server keeps every attribute the document leaves out,
+// an empty secret clears it, and an empty config empties it; notification-type is
+// not updatable and is omitted there. Config is left out only when nil.
 type notificationTemplateAttributes struct {
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description"`
+	Name             string                 `json:"name,omitempty"`
+	Description      *string                `json:"description,omitempty"`
 	NotificationType string                 `json:"notification-type,omitempty"`
-	Config           map[string]interface{} `json:"config,omitempty"`
+	Config           map[string]interface{} `json:"config,omitzero"`
 	Secret           *string                `json:"secret,omitempty"`
 }
 
@@ -124,7 +123,7 @@ func (s *AnsibleNotificationTemplatesService) Create(ctx context.Context, option
 
 	reqBody, err := s.client.jsonapi.Marshal(notificationTemplateResourceType, notificationTemplateAttributes{
 		Name:             options.Name,
-		Description:      options.Description,
+		Description:      &options.Description,
 		NotificationType: options.Type,
 		Config:           options.Config,
 		Secret:           options.Secret,
@@ -189,14 +188,12 @@ func (s *AnsibleNotificationTemplatesService) Update(ctx context.Context, id str
 	}
 
 	attributes := notificationTemplateAttributes{
-		Config: options.Config,
-		Secret: options.Secret,
+		Description: options.Description,
+		Config:      options.Config,
+		Secret:      options.Secret,
 	}
 	if options.Name != nil {
 		attributes.Name = *options.Name
-	}
-	if options.Description != nil {
-		attributes.Description = *options.Description
 	}
 
 	reqBody, err := s.client.jsonapi.Marshal(notificationTemplateResourceType, attributes)

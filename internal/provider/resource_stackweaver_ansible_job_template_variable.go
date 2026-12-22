@@ -12,7 +12,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -100,24 +103,28 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Schema(_ context.Context
 				Sensitive:   true,
 			},
 			"description": schema.StringAttribute{
-				Description: "Human-readable description of the variable.",
-				Optional:    true,
-				Computed:    true,
+				Description:   "Human-readable description of the variable.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"category": schema.StringAttribute{
 				Description: "Variable category: \"env\" (default) or \"terraform\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("env"),
 			},
 			"hcl": schema.BoolAttribute{
 				Description: "Whether the value is HCL. Carried for TFE compatibility; not used for Ansible execution.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"sensitive": schema.BoolAttribute{
-				Description: "Whether the value is sensitive. When true, the server encrypts it at rest and masks it on read.",
-				Optional:    true,
-				Computed:    true,
+				Description:   "Whether the value is sensitive. When true, the server encrypts it at rest and masks it on read. Removing the argument keeps the variable sensitive; set it to false to store and show the value in clear.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 		},
 	}
@@ -238,15 +245,14 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 		return
 	}
 
-	hcl := plan.HCL.ValueBool()
-	sensitive := plan.Sensitive.ValueBool()
+	// Only a known planned value that differs from state is sent.
 	options := stackweaver.AnsibleJobTemplateVariableUpdateOptions{
-		Key:         plan.Key.ValueString(),
-		Value:       plan.Value.ValueString(),
-		Description: plan.Description.ValueString(),
-		Category:    plan.Category.ValueString(),
-		HCL:         &hcl,
-		Sensitive:   &sensitive,
+		Key:         changedStringPtr(plan.Key, state.Key),
+		Value:       changedStringPtr(plan.Value, state.Value),
+		Description: changedStringPtr(plan.Description, state.Description),
+		Category:    changedStringPtr(plan.Category, state.Category),
+		HCL:         changedBoolPtr(plan.HCL, state.HCL),
+		Sensitive:   changedBoolPtr(plan.Sensitive, state.Sensitive),
 	}
 
 	templateID := state.JobTemplateID.ValueString()

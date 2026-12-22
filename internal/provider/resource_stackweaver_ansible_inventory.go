@@ -13,8 +13,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -294,9 +295,7 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Description: "Human-readable description of the inventory.",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"identity_binding_id": schema.StringAttribute{
 				Description: "ID of the identity binding the inventory's file syncs run as. Only an inventory of type vcs accepts it; " +
@@ -317,14 +316,12 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
 			},
-			"variables": ansibleVarsAttribute("Global inventory variables, as an object of variable names to values."),
+			"variables": ansibleVarsAttributeWithDefault("Global inventory variables, as an object of variable names to values."),
 			"source": schema.StringAttribute{
 				Description: "Plugin config / legacy VCS URL (deprecated for VCS inventories).",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_connection_id": schema.StringAttribute{
 				Description: "ID of the GitHub-App VCS connection backing a vcs inventory.",
@@ -338,49 +335,37 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Description: "Full name of the repository (\"owner/repo\") for a vcs inventory.",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_branch": schema.StringAttribute{
 				Description: "Branch to pull for a vcs inventory. Defaults to \"main\".",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString("main"),
 			},
 			"inventory_path": schema.StringAttribute{
 				Description: "Path to the inventory file within the repository.",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"source_vars": schema.StringAttribute{
 				Description: "Constructed inventory: YAML compose/groups/keyed_groups rules.",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"constructed_limit": schema.StringAttribute{
 				Description: "Constructed inventory: host limit expression.",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Default:     stringdefault.StaticString(""),
 			},
 			"constructed_cache_timeout": schema.Int64Attribute{
 				Description: "Constructed inventory: rebuild cache TTL in seconds (0 = always rebuild).",
 				Optional:    true,
 				Computed:    true,
-				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.UseStateForUnknown(),
-				},
+				Default:     int64default.StaticInt64(0),
 			},
 			"input_inventory_ids": schema.ListAttribute{
 				Description: "Constructed inventory: ordered input inventory ids.",

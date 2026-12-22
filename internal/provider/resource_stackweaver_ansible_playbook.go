@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -130,31 +131,37 @@ func (r *resourceStackweaverAnsiblePlaybook) Schema(_ context.Context, _ resourc
 				Description: "Human-readable description of the playbook.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_connection_id": schema.StringAttribute{
 				Description: "ID of the VCS connection to pull the playbook repository from.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_repository": schema.StringAttribute{
 				Description: "Full name of the repository (\"owner/repo\").",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_branch": schema.StringAttribute{
 				Description: "Branch to pull. Defaults to \"main\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("main"),
 			},
 			"playbook_path": schema.StringAttribute{
 				Description: "Path to the playbook file within the repository. Defaults to \"site.yml\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("site.yml"),
 			},
 			"source_mode": schema.StringAttribute{
 				Description: "Where a job sources the playbook content from: \"cached\" (default) or \"fresh\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("cached"),
 			},
 			"last_sync_at": schema.StringAttribute{
 				Description: "Timestamp of the most recent VCS sync.",
@@ -296,22 +303,19 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 	}
 
 	id := state.ID.ValueString()
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
-	vcsConnectionID := plan.VCSConnectionID.ValueString()
-	vcsRepository := plan.VCSRepository.ValueString()
-	vcsBranch := plan.VCSBranch.ValueString()
-	playbookPath := plan.PlaybookPath.ValueString()
-	sourceMode := plan.SourceMode.ValueString()
-
+	// Only a known planned value that differs from state is sent: an unknown one is not a change, and
+	// the API stores an empty branch or path as given.
 	options := stackweaver.AnsiblePlaybookUpdateOptions{
-		Name:            &name,
-		Description:     &description,
-		VCSConnectionID: &vcsConnectionID,
-		VCSRepository:   &vcsRepository,
-		VCSBranch:       &vcsBranch,
-		PlaybookPath:    &playbookPath,
-		SourceMode:      &sourceMode,
+		Name:          changedStringPtr(plan.Name, state.Name),
+		Description:   changedStringPtr(plan.Description, state.Description),
+		VCSRepository: changedStringPtr(plan.VCSRepository, state.VCSRepository),
+		VCSBranch:     changedStringPtr(plan.VCSBranch, state.VCSBranch),
+		PlaybookPath:  changedStringPtr(plan.PlaybookPath, state.PlaybookPath),
+		SourceMode:    changedStringPtr(plan.SourceMode, state.SourceMode),
+	}
+	if idChanged(plan.VCSConnectionID, state.VCSConnectionID) {
+		connection := plan.VCSConnectionID.ValueString()
+		options.VCSConnectionID = &connection
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible playbook %s", id))

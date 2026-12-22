@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -92,11 +93,13 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Description: "Human-readable description of the template.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"config": schema.StringAttribute{
 				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url).",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("{}"),
 			},
 			"secret": schema.StringAttribute{
 				Description: "The channel's single sensitive value (webhook basic-auth password / SMTP password). Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; notification template reads never return it.",
@@ -218,20 +221,24 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 		return
 	}
 
-	config, err := jsonStringToMap(plan.Config.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
-		return
-	}
-
-	name := plan.Name.ValueString()
-	description := plan.Description.ValueString()
+	// Only a known planned value that differs from state is sent.
 	options := stackweaver.AnsibleNotificationTemplateUpdateOptions{
-		Name:        &name,
-		Description: &description,
-		Config:      config,
+		Name:        changedStringPtr(plan.Name, state.Name),
+		Description: changedStringPtr(plan.Description, state.Description),
 	}
-	if !plan.Secret.IsNull() {
+	if changedStringPtr(plan.Config, state.Config) != nil {
+		config, err := jsonStringToMap(plan.Config.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
+			return
+		}
+		if config == nil {
+			config = map[string]interface{}{}
+		}
+		options.Config = config
+	}
+	// A secret that left the configuration is cleared: null in the plan, "" on the wire.
+	if !plan.Secret.IsUnknown() && !plan.Secret.Equal(state.Secret) {
 		secret := plan.Secret.ValueString()
 		options.Secret = &secret
 	}

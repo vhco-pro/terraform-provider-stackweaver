@@ -61,9 +61,12 @@ resource `Read` must not assume a by-id fetch.
 - **Read:** **no GET-by-id.** `GET /organizations/:org/ansible/notification-templates` (List) → filter
   by `id` client-side. A missing id means deleted.
 - **Update:** `PATCH /ansible/notification-templates/:id` - the same document, name/description/
-  config/secret in place (`notification-type` is not updatable and is omitted). The server ignores an
-  empty name, always sets the description, keeps the config and the secret when they are absent, and
-  clears the secret when it is the empty string.
+  config/secret in place (`notification-type` is not updatable and is omitted). The server keeps
+  what the document leaves out, empties the config for `{}` and clears the secret for the empty string.
+  An update sends only the attributes whose planned value is known and differs from state, so one the
+  plan left unknown is never sent as an empty value. An argument removed from the configuration plans
+  its default.
+  A removed `secret` sends `""`.
 - **Delete:** `DELETE /ansible/notification-templates/:id`.
 - **Action (not part of CRUD):** `POST /ansible/notification-templates/:id/test` - sends a test message
   through the channel. Exposed as an optional action, never a lifecycle step.
