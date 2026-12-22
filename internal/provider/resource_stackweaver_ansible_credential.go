@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -118,6 +119,8 @@ func (r *resourceStackweaverAnsibleCredential) Metadata(_ context.Context, req r
 func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Manages an Ansible credential: a named, typed secret bundle scoped to an organization (optionally a project) for host access, SCM access, vault decryption, or cloud-inventory auth. Secret material is accepted on write and never returned by credential reads; Terraform keeps it in state as sensitive values.",
+		// An optional and computed attribute without a default keeps its prior value when it is removed
+		// from the configuration, so every readable optional attribute has one.
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "Service-generated identifier for the credential.",
@@ -145,6 +148,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Description: "Human-readable description of the credential.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"credential_type": schema.StringAttribute{
 				Description: "Credential type: one of ssh, vault, machine-ssh, aws, azure, gcp, vmware, registry. A registry credential holds a container registry username and a password or token in `password`; launchers pull run images with it and it never reaches a job. Immutable: changing it forces a new credential.",
@@ -157,33 +161,37 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Description: "Username for host/SCM access (readable).",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"azure_tenant_id": schema.StringAttribute{
 				Description: "Azure tenant ID (readable, not a secret).",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"azure_client_id": schema.StringAttribute{
 				Description: "Azure client ID (readable, not a secret).",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"azure_subscription_id": schema.StringAttribute{
-				Description: "Azure subscription ID (readable, not a secret). Jobs receive it as AZURE_SUBSCRIPTION_ID and ARM_SUBSCRIPTION_ID, so tasks can omit subscription_id. Removing it from the configuration clears it.",
+				Description: "Azure subscription ID (readable, not a secret). Jobs receive it as AZURE_SUBSCRIPTION_ID and ARM_SUBSCRIPTION_ID, so tasks can omit subscription_id.",
 				Optional:    true,
 				Computed:    true,
-				// Without a default, an attribute removed from the configuration keeps its prior value.
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"ssh_port": schema.Int64Attribute{
 				Description: "SSH port for host access. Defaults to 22.",
 				Optional:    true,
 				Computed:    true,
+				Default:     int64default.StaticInt64(22),
 			},
 			"ssh_become_user": schema.StringAttribute{
 				Description: "User to become for privilege escalation. Defaults to \"root\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("root"),
 			},
 			"ssh_private_key": schema.StringAttribute{
 				Description: "SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",

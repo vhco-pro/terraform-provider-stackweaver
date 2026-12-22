@@ -119,7 +119,6 @@ The following arguments are supported:
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
 * `azure_subscription_id` - (Optional) Azure subscription ID (not a secret). Jobs receive it as
   `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID`, so tasks can omit `subscription_id`.
-  Removing it from the configuration clears it.
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
@@ -137,6 +136,10 @@ The following arguments are supported:
   attribute.
 * `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
   presence attribute.
+
+Removing `description`, `username`, `azure_tenant_id`, `azure_client_id`, `azure_subscription_id`,
+`ssh_port` or `ssh_become_user` from the configuration resets it to its default: `22` for `ssh_port`,
+`root` for `ssh_become_user` and an empty value for the others.
 
 ## Attributes Reference
 

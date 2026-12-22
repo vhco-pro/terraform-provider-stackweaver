@@ -157,6 +157,63 @@ resource "stackweaver_ansible_credential" "az" {
 	})
 }
 
+// TestAccStackweaverAnsibleCredential_removedArguments sets every readable optional argument, then
+// removes them all from the configuration: each returns to its documented default.
+func TestAccStackweaverAnsibleCredential_removedArguments(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	addr := "stackweaver_ansible_credential.az"
+	name := testAccName("removed")
+	step := func(arguments string, want map[string]knownvalue.Check) resource.TestStep {
+		var checks []statecheck.StateCheck
+		for attribute, value := range want {
+			checks = append(checks, statecheck.ExpectKnownValue(addr, tfjsonpath.New(attribute), value))
+		}
+		return resource.TestStep{
+			Config: fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "az" {
+  organization        = %q
+  name                = %q
+  credential_type     = "azure"
+  azure_client_secret = "tf-acc-not-a-secret"
+  %s
+}
+`, testAccOrganization(), name, arguments),
+			ConfigStateChecks: checks,
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			step(`
+  description     = "set"
+  username        = "deploy"
+  azure_tenant_id = "22222222-2222-2222-2222-222222222222"
+  azure_client_id = "11111111-1111-1111-1111-111111111111"
+  ssh_port        = 2222
+  ssh_become_user = "admin"
+`, map[string]knownvalue.Check{
+				"description":     knownvalue.StringExact("set"),
+				"username":        knownvalue.StringExact("deploy"),
+				"azure_tenant_id": knownvalue.StringExact("22222222-2222-2222-2222-222222222222"),
+				"azure_client_id": knownvalue.StringExact("11111111-1111-1111-1111-111111111111"),
+				"ssh_port":        knownvalue.Int64Exact(2222),
+				"ssh_become_user": knownvalue.StringExact("admin"),
+			}),
+			step("", map[string]knownvalue.Check{
+				"description":     knownvalue.StringExact(""),
+				"username":        knownvalue.StringExact(""),
+				"azure_tenant_id": knownvalue.StringExact(""),
+				"azure_client_id": knownvalue.StringExact(""),
+				"ssh_port":        knownvalue.Int64Exact(22),
+				"ssh_become_user": knownvalue.StringExact("root"),
+			}),
+		},
+	})
+}
+
 // TestCredentialIndexRowDescribesState pins R-18 F-05: the native resource index in spec/README.md
 // describes the credential secrets as sensitive values Terraform keeps in state, which credential
 // responses omit, and does not call them write-only.

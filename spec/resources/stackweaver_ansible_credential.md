@@ -63,12 +63,12 @@ Provider consequences:
 | `organization` | string | Required | yes | - | no | org name in the create path; `(organization, name)` unique |
 | `project_id` | string (uuid) | Optional | no | server default | no | null → org-scoped; omitted on create resolves to the org's `default` project; updatable in place |
 | `name` | string | Required | no | - | no | unique within the org |
-| `description` | string | Optional | no | `""` | no | |
+| `description` | string | Optional+Computed | no | `""` | no | |
 | `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
-| `username` | string | Optional | no | `""` | no | readable |
-| `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
-| `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
-| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); the schema default makes an omitted or null attribute plan as `""`, which clears it; a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
+| `username` | string | Optional+Computed | no | `""` | no | readable |
+| `azure_tenant_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
+| `azure_client_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
+| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
@@ -84,6 +84,9 @@ Provider consequences:
 | `has_password` | bool | Computed | - | - | no | presence readback |
 | `has_vault_password` | bool | Computed | - | - | no | presence readback |
 | `has_become_password` | bool | Computed | - | - | no | presence readback |
+
+Each default is set in the schema, so an argument that is omitted or null plans as its default. Removing
+an argument from the configuration therefore resets it.
 
 ## Wire contract
 
