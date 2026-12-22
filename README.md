@@ -194,6 +194,25 @@ holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
 A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
 the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
 
+### Upgrading from 0.10.x and earlier: Ansible credential values set outside Terraform
+
+`stackweaver_ansible_credential` resets `description`, `username`, `azure_tenant_id`,
+`azure_client_id`, `ssh_port` and `ssh_become_user` when the configuration omits them: `ssh_port` to
+`22`, `ssh_become_user` to `root` and the others to an empty value. Earlier versions kept the stored
+value and showed no difference in the plan. The new `azure_subscription_id` argument behaves the same way.
+
+1. Upgrade the provider, then run a plan. Do not apply it yet. A plan with the earlier version does not
+   show these resets.
+2. Check every `stackweaver_ansible_credential` change in the plan for these arguments.
+3. Add each value you want to keep to the configuration, and plan again until it shows no reset you do
+   not want.
+
+Applying a reset of `username`, `ssh_port` or `ssh_become_user` can stop jobs from connecting to their
+hosts.
+
+`azure_subscription_id` needs a Stackweaver release whose credential API has the
+`azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

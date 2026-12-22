@@ -137,9 +137,12 @@ The following arguments are supported:
 * `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
   presence attribute.
 
-Removing `description`, `username`, `azure_tenant_id`, `azure_client_id`, `azure_subscription_id`,
-`ssh_port` or `ssh_become_user` from the configuration resets it to its default: `22` for `ssh_port`,
-`root` for `ssh_become_user` and an empty value for the others.
+~> **Omitted arguments are reset.** When `description`, `username`, `azure_tenant_id`,
+`azure_client_id`, `azure_subscription_id`, `ssh_port` or `ssh_become_user` is omitted or null, the
+provider sets it to its default: `22` for `ssh_port`, `root` for `ssh_become_user` and an empty value
+for the others. This also applies to an imported credential and to values set in the Stackweaver UI or
+API. To keep such a value, add it to the configuration before you apply. Resetting `username`,
+`ssh_port` or `ssh_become_user` can stop jobs from connecting to their hosts.
 
 ## Attributes Reference
 
@@ -168,7 +171,8 @@ provider "stackweaver" {
 
 
 Ansible credentials can be imported using their ID. Secret attributes cannot be imported (the API
-never returns them); set them in configuration after import. For example:
+never returns them); set them in configuration after import. Also add the readable values you want to
+keep: the first plan after an import resets each one the configuration omits. For example:
 
 ```shell
 terraform import stackweaver_ansible_credential.web_ssh 3f8c1e2a-9b4d-4f7a-8c1e-2a9b4d4f7a8c
