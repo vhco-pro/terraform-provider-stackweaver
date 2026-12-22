@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -163,24 +164,29 @@ func TestClientStopsRetryingWhenContextEnds(t *testing.T) {
 }
 
 // TestSleepContextStopsOnCancel pins R-13 F-04 on the production wait: a cancelled context ends a
-// long wait at once with the context's error. The test has its own short deadline, so a wait that
-// ignores cancellation fails it instead of hanging (R-14 F-06).
+// blocked wait at once with the context's error, and an undisturbed wait runs out. Fake time keeps a wait
+// that ignores cancellation from hanging the test (R-14 F-06).
 func TestSleepContextStopsOnCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	done := make(chan error, 1)
-	go func() { done <- sleepContext(ctx, time.Hour) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		if err := sleepContext(ctx, time.Hour); err != nil || time.Since(start) != time.Hour {
+			t.Errorf("an undisturbed wait returned %v after %s, want nil after an hour", err, time.Since(start))
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("sleepContext did not return within two seconds of the cancel")
-	}
-	if err := sleepContext(context.Background(), time.Millisecond); err != nil {
-		t.Errorf("a finished wait returned %v, want nil", err)
-	}
+		done := make(chan error, 1)
+		go func() { done <- sleepContext(ctx, time.Hour) }()
+		synctest.Wait() // The wait is blocked now.
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("the cancelled wait returned %v", err)
+			}
+		default:
+			t.Error("the wait went on after the cancellation")
+		}
+	})
 }
 
 // TestClientCancelDuringBusyBackoff pins R-13 F-04, R-14 F-06 and R-15 F-04 through the client: the
@@ -415,43 +421,15 @@ func TestPlatformAdminDoRetries(t *testing.T) {
 	}
 }
 
-// watchedContext closes watched when a wait asks for its Done channel.
-type watchedContext struct {
-	context.Context
-	once    *sync.Once
-	watched chan struct{}
-}
-
-func (c watchedContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.watched) })
-	return c.Context.Done()
-}
-
-// A context that ends during a real wait ends the retries.
+// A cancelled wait ends the retries.
 func TestDoRetryStopsWithContext(t *testing.T) {
 	c, log, _ := retryServer(t, []retryAnswer{{status: 429}})
 	ctx, cancel := context.WithCancel(t.Context())
-	var slept error
 	c.sleep = func(ctx context.Context, _ time.Duration) error {
-		watched := make(chan struct{})
-		go func() {
-			<-watched
-			cancel()
-		}()
-		slept = sleepContext(watchedContext{ctx, &sync.Once{}, watched}, time.Hour)
-		return slept
+		cancel()
+		return ctx.Err()
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := c.do(ctx, http.MethodGet, "/x", nil)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) || !errors.Is(slept, context.Canceled) || len(log.all()) != 1 {
-			t.Fatalf("err = %v, wait ended with %v after %d requests; want the cancellation to end the wait after one", err, slept, len(log.all()))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the wait went on for 10 seconds after the cancellation")
+	if _, err := c.do(ctx, http.MethodGet, "/x", nil); !errors.Is(err, context.Canceled) || len(log.all()) != 1 {
+		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(log.all()))
 	}
 }
