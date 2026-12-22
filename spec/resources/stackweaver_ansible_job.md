@@ -82,8 +82,10 @@ new launch (a new resource), never an in-place mutation.
     (see reconciliation note); until then only `extra_vars` is honored on the template-launch path.
     (The org-scoped `POST /organizations/:name/ansible/jobs` accepts `limit`/`tags`/`extra-vars` but is
     playbook+inventory driven, not template driven - not this resource's primary path.)
-  - A job that ends `failed`, `error` or `canceled` fails the apply with the job's `error-message`.
+  - With the wait, a job that ends `failed`, `error` or `canceled` fails the apply with the job's `error-message`.
     State keeps the job, and Terraform taints the resource, so the next apply launches a new job.
+  - Without the wait, create records the launch status, and a later refresh records the final one without
+    an error.
   - A failed read, a 404 included, does not end the wait until reads have failed for five minutes. A
     wait that ends without an outcome keeps the job in state and names `terraform untaint` in the error.
     Nothing else bounds the wait.

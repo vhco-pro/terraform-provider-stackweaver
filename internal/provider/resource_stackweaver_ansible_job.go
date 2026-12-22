@@ -126,7 +126,7 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Default:     booldefault.StaticBool(true),
 			},
 			"status": schema.StringAttribute{
-				Description: "Job status: successful, failed, canceled, or error after waiting; pending/running when not waiting.",
+				Description: "Job status: successful, failed, canceled or error after waiting. Without the wait it is the status at launch until a refresh records a later one.",
 				Computed:    true,
 			},
 			"started_at": schema.StringAttribute{

@@ -28,25 +28,46 @@ type jobOutcomeAPI struct {
 	reads    int
 	// launchCode answers the launch with this HTTP code instead of a job.
 	launchCode int
+	// dropLaunch closes the connection instead of answering the launch.
+	dropLaunch bool
+	// onRead is called during each read with its number.
+	onRead func(n int)
+}
+
+func (a *jobOutcomeAPI) readCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reads
+}
+
+// next is the answer to a request with method, which it counts.
+func (a *jobOutcomeAPI) next(method string) any {
+	if method == http.MethodPost {
+		a.launches++
+		switch {
+		case a.dropLaunch:
+			panic(http.ErrAbortHandler)
+		case a.launchCode != 0:
+			return a.launchCode
+		}
+		return "pending"
+	}
+	a.reads++
+	if a.onRead != nil {
+		a.onRead(a.reads)
+	}
+	answer := a.answers[0]
+	if len(a.answers) > 1 {
+		a.answers = a.answers[1:]
+	}
+	return answer
 }
 
 func (a *jobOutcomeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/vnd.api+json")
-	var answer any = "pending"
-	if r.Method == http.MethodPost {
-		a.launches++
-		if a.launchCode != 0 {
-			answer = a.launchCode
-		}
-	} else {
-		a.reads++
-		answer = a.answers[0]
-		if len(a.answers) > 1 {
-			a.answers = a.answers[1:]
-		}
-	}
+	answer := a.next(r.Method)
 	if code, ok := answer.(int); ok {
 		w.WriteHeader(code)
 		_, _ = fmt.Fprintf(w, `{"errors":[{"status":"%d","title":"%s"}]}`, code, http.StatusText(code))
@@ -137,25 +158,29 @@ func TestAnsibleJobWaitSurvivesReadErrors(t *testing.T) {
 // A wait that ends without an outcome keeps the job in state and says how to keep it.
 func TestAnsibleJobWaitKeepsJob(t *testing.T) {
 	for name, tc := range map[string]struct {
-		timeout time.Duration
 		answers []any
+		// interruptAt cancels the apply during this read; 0 never does.
+		interruptAt int
+		minReads    int
 	}{
-		"reads keep failing": {time.Minute, []any{"running", 500}},
-		"interrupted":        {50 * time.Millisecond, []any{"running"}},
+		"reads keep failing": {[]any{"running", 500}, 0, 5},
+		"interrupted":        {[]any{"running"}, 3, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			api := &jobOutcomeAPI{answers: tc.answers}
+			api.onRead = func(n int) {
+				if n == tc.interruptAt {
+					cancel()
+				}
+			}
 			resp, m := jobOutcomeCreate(t, ctx, jobOutcomeResource(t, api), true)
-			if api.reads < 3 {
-				t.Errorf("the wait ended after %d reads, want it to go on", api.reads)
+			if reads := api.readCount(); reads < tc.minReads {
+				t.Errorf("the wait ended after %d reads, want at least %d", reads, tc.minReads)
 			}
-			if m.Status.ValueString() != "running" || !resp.State.Raw.IsFullyKnown() {
-				t.Errorf("state = %s, want the last known status and no unknown value", resp.State.Raw)
-			}
-			if m.ID.ValueString() != "j-1" {
-				t.Fatalf("state holds job %q, want j-1", m.ID.ValueString())
+			if m.ID.ValueString() != "j-1" || m.Status.ValueString() != "running" || !resp.State.Raw.IsFullyKnown() {
+				t.Fatalf("state = %s, want job j-1 with its last known status and no unknown value", resp.State.Raw)
 			}
 			if text := fmt.Sprint(resp.Diagnostics); !resp.Diagnostics.HasError() || !strings.Contains(text, "terraform untaint") {
 				t.Errorf("diagnostics = %s, want an error naming terraform untaint", text)
@@ -176,14 +201,24 @@ func TestAnsibleJobWaitCountsFromFirstFailure(t *testing.T) {
 // A launch whose answer was lost may still have started the job, and the error says so. A refused one
 // did not.
 func TestAnsibleJobLaunchError(t *testing.T) {
-	for code, mayRun := range map[int]bool{500: true, 422: false, 404: false} {
-		resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, &jobOutcomeAPI{launchCode: code}), true)
-		if !resp.Diagnostics.HasError() || !m.ID.IsNull() {
-			t.Fatalf("%d: create = %v, state %+v; want an error and no job", code, resp.Diagnostics, m)
-		}
-		if got := strings.Contains(fmt.Sprint(resp.Diagnostics), "may have been launched"); got != mayRun {
-			t.Errorf("%d: diagnostics = %v, want the possible launch named %t", code, resp.Diagnostics, mayRun)
-		}
+	for name, tc := range map[string]struct {
+		api    *jobOutcomeAPI
+		mayRun bool
+	}{
+		"server error": {&jobOutcomeAPI{launchCode: 500}, true},
+		"no answer":    {&jobOutcomeAPI{dropLaunch: true}, true},
+		"refused":      {&jobOutcomeAPI{launchCode: 422}, false},
+		"no template":  {&jobOutcomeAPI{launchCode: 404}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, tc.api), true)
+			if !resp.Diagnostics.HasError() || !m.ID.IsNull() {
+				t.Fatalf("create = %v, state %+v; want an error and no job", resp.Diagnostics, m)
+			}
+			if got := strings.Contains(fmt.Sprint(resp.Diagnostics), "may have been launched"); got != tc.mayRun {
+				t.Errorf("diagnostics = %v, want the possible launch named %t", resp.Diagnostics, tc.mayRun)
+			}
+		})
 	}
 }
 

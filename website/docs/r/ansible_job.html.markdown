@@ -74,8 +74,8 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The launched job's ID.
-* `status` - Job status: `successful`, `failed`, `canceled`, or `error` after waiting; `pending`/`running`
-  when not waiting.
+* `status` - Job status: `successful`, `failed`, `canceled` or `error` after waiting. Without the wait it is
+  the status at launch, `pending` or `running`, until a refresh records a later one.
 * `started_at` - When the job started (RFC3339).
 * `finished_at` - When the job finished (RFC3339).
 * `exit_code` - The `ansible-playbook` exit code.
