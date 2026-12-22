@@ -1,7 +1,7 @@
 <!-- Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0 -->
 # Terraform Provider for Stackweaver
 
-The official Terraform provider for the [Stackweaver](https://stackweaver.io) platform - manage
+The official Terraform provider for the [Stackweaver](https://stackweaver.sh) platform - manage
 workspaces, projects, teams, variables, runs, agent pools, run tasks, the registry, the runner setup
 (identity bindings, pull Secrets, run images, launcher registration tokens), and the full Ansible/AWX
 surface (playbooks, inventories, credentials, job templates, schedules, notifications) as code.
@@ -25,7 +25,7 @@ terraform {
 }
 
 provider "stackweaver" {
-  hostname     = "app.stackweaver.io" # or your self-hosted host
+  hostname     = "app.stackweaver.sh" # or your self-hosted host
   token        = var.stackweaver_token
   organization = "my-org"
 }
