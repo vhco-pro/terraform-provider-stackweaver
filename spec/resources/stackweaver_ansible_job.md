@@ -60,7 +60,7 @@ that server change.
 | `tags` | string | Optional | yes | - | no | `--tags` override (**partial** - needs template-launch backend support) |
 | `extra_vars` | map/json (jsonb) | Optional | yes | `{}` | no | extra-vars override (**supported today** on the template-launch path) |
 | `wait_for_completion` | bool | Optional | no | `true` | no | provider-side: poll to a terminal status; `false` = fire-and-forget (record `pending`/`running`) |
-| `status` | string | Computed | - | - | no | terminal status after wait: `successful` \| `failed` \| `canceled` \| `error` (or `pending`/`running` if not waiting) |
+| `status` | string | Computed | - | - | no | `successful`, `failed`, `canceled` or `error` after the wait. Without the wait, the status at launch until a refresh records the one the API then answers | `failed` \| `canceled` \| `error` (or `pending`/`running` if not waiting) |
 | `started_at` | string (RFC3339) | Computed | - | - | no | |
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |

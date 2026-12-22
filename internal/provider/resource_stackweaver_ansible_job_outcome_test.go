@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -167,7 +168,8 @@ func TestAnsibleJobWaitKeepsJob(t *testing.T) {
 		"interrupted":        {[]any{"running"}, 3, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+			// The deadline only keeps a wait that never ends from hanging the test.
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			api := &jobOutcomeAPI{answers: tc.answers}
 			api.onRead = func(n int) {
@@ -184,6 +186,9 @@ func TestAnsibleJobWaitKeepsJob(t *testing.T) {
 			}
 			if text := fmt.Sprint(resp.Diagnostics); !resp.Diagnostics.HasError() || !strings.Contains(text, "terraform untaint") {
 				t.Errorf("diagnostics = %s, want an error naming terraform untaint", text)
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Error("the test's deadline ended the wait, not the wait's own limit or the interruption")
 			}
 		})
 	}
