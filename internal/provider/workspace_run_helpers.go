@@ -115,6 +115,11 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		if err != nil {
 			return err
 		}
+		if isPlannedAndFinished(run) {
+			log.Printf("[INFO] Run %q finished without an apply", run.ID)
+			d.SetId(run.ID)
+			return nil
+		}
 		return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun)
 	}
 
@@ -560,12 +565,17 @@ func awaitEmptyApply(tfeClient *tfe.Client, runID string, manualConfirm bool, or
 	log.Printf("[INFO] Plan has no changes, waiting for the empty apply of run %q", runID)
 	const isPlanOp = false
 	pending := emptyApplyPendingStatuses()
+	// The server can also end the run without an apply, as Stackweaver does when it could not read
+	// the plan's changes back.
+	isDone := func(run *tfe.Run) bool {
+		return isCompleted(run) || isPlannedAndFinished(run)
+	}
 
 	if !manualConfirm {
 		run, err := awaitRun(tfeClient, runID, organization, isPlanOp, pending, func(run *tfe.Run) bool {
-			return isCompleted(run) || isConfirmable(run)
+			return isDone(run) || isConfirmable(run)
 		})
-		if err != nil || isCompleted(run) {
+		if err != nil || isDone(run) {
 			return run, err
 		}
 		if err := applyRun(tfeClient, run); err != nil {
@@ -577,7 +587,7 @@ func awaitEmptyApply(tfeClient *tfe.Client, runID string, manualConfirm bool, or
 		}
 	}
 
-	return awaitRun(tfeClient, runID, organization, isPlanOp, pending, isCompleted)
+	return awaitRun(tfeClient, runID, organization, isPlanOp, pending, isDone)
 }
 
 // emptyApplyPendingStatuses are the statuses an empty apply can still have before it is applied: the

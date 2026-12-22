@@ -221,6 +221,7 @@ The `apply` block also supports:
 
 * `allow_empty_apply` - (Optional) Whether the run is applied even when its plan has no changes, for example to upgrade the workspace's state to a new Terraform or OpenTofu version. When `false`, a run whose plan has no changes finishes without an apply. Defaults to `false`.
   * Stackweaver applies a plan with no changes itself, without a confirmation, even when `manual_confirm` is `true` or the workspace does not apply automatically.
+  * If Stackweaver cannot read the plan's changes, it finishes the run without an apply, and the resource is still created. The run's status in Stackweaver shows whether it was applied.
   * If an earlier state change of the workspace is still unsettled, Stackweaver holds the apply back. The run then needs a confirmation, which follows `manual_confirm` as usual.
   * A plan with changes follows `manual_confirm` as usual.
   * Like the other settings in the block, it takes effect when the run is created. Changing it later does not start a new run.

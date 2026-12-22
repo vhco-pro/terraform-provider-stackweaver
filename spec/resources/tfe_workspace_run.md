@@ -62,7 +62,9 @@ provider sends.
   plan is empty it waits for `applied`; when the plan has changes it confirms as above. The server can
   hold an empty apply back and leave the run confirmable at `planned` (Stackweaver does while an earlier
   state change of the workspace is unsettled). The provider then confirms the run, or waits for a human
-  when `manual_confirm = true`.
+  when `manual_confirm = true`. The server can also end the run at `planned_and_finished` without an
+  apply (Stackweaver does when it could not read the plan's changes back); the provider accepts that as
+  a finished run.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` → `is-destroy` on the
   wire.
 - **Read:** for an apply resource, `Runs.Read(id)` → `GET /runs/:id`; a destroy-only resource has no

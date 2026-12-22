@@ -176,6 +176,14 @@ func TestWorkspaceRunAllowEmptyApplyWait(t *testing.T) {
 			manualConfirm:   true,
 			steps:           []runStep{planning, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunPlanned, isConfirmable: true}, {status: tfe.RunConfirmed}, applied},
 		},
+		"empty apply the server ends without applying": {
+			allowEmptyApply: true,
+			steps:           []runStep{planning, {status: tfe.RunPlanned}, {status: tfe.RunPlannedAndFinished}},
+		},
+		"empty apply waits for a pre-apply task stage": {
+			allowEmptyApply: true,
+			steps:           []runStep{planning, {status: tfe.RunPreApplyRunning}, {status: tfe.RunPreApplyCompleted}, {status: tfe.RunApplying}, applied},
+		},
 		"empty plan first seen applying": {
 			allowEmptyApply: true,
 			steps:           []runStep{planning, {status: tfe.RunApplying}, applied},
