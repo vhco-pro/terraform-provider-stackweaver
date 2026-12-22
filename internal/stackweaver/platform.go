@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -132,28 +131,15 @@ func platformCollectPages[R any](c *Client, path string, query url.Values, maxPa
 // ErrPlatformAdminTokenRequired, one with detail is an administrator's answer and becomes an
 // *APIError carrying it.
 func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+apiPrefix+path, http.NoBody)
+	status, body, err := c.send(ctx, method, path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("stackweaver: build request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.api+json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("stackweaver: read response body: %w", err)
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if status >= 200 && status < 300 {
 		return body, nil
 	}
-	apiErr := newAPIError(resp.StatusCode, body)
-	if resp.StatusCode == http.StatusNotFound && apiErr.Detail == "" {
+	apiErr := newAPIError(status, body)
+	if status == http.StatusNotFound && apiErr.Detail == "" {
 		return nil, ErrPlatformAdminTokenRequired
 	}
 	return nil, apiErr

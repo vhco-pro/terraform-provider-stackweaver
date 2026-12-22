@@ -114,6 +114,18 @@ the difference again, and a workflow schedule cannot be imported. `stackweaver_a
 no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
 sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
 
+### Temporary API errors
+
+This applies to the resources and data sources that only Stackweaver has. It also applies to the
+Stackweaver settings of `stackweaver_organization`, `stackweaver_project`, `stackweaver_workspace` and
+`stackweaver_agent_pool`, and of the same four under their `tfe_*` names.
+
+The provider sends a request again when Stackweaver answers 429 or reports that an inventory is busy, and
+a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six
+attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After` header asks for it, up to
+a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
+sent again, because it may have been applied.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
