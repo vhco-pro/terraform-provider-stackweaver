@@ -106,6 +106,26 @@ importing an inventory plans no change when the configuration names its project 
 `project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
 it empty, and a configured project then plans a replacement.
 
+The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
+`start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
+instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be
+imported. Against an older API a date change after create leaves the stored date, the next plan shows
+the difference again, and a workflow schedule cannot be imported. `stackweaver_ansible_inventory_source`
+no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
+sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
+
+### Temporary API errors
+
+This applies to the resources and data sources that only Stackweaver has. It also applies to the
+Stackweaver settings of `stackweaver_organization`, `stackweaver_project`, `stackweaver_workspace` and
+`stackweaver_agent_pool`, and of the same four under their `tfe_*` names.
+
+The provider sends a request again when Stackweaver answers 429 or reports that an inventory is busy, and
+a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six
+attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After` header asks for it, up to
+a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
+sent again, because it may have been applied.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
@@ -194,17 +214,12 @@ holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
 A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
 the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
 
-### Temporary API errors
+### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 
-This applies to the resources and data sources that only Stackweaver has. It also applies to the
-Stackweaver settings of `stackweaver_organization`, `stackweaver_project`, `stackweaver_workspace` and
-`stackweaver_agent_pool`, and of the same four under their `tfe_*` names.
-
-The provider sends a request again when Stackweaver answers 429 or reports that an inventory is busy, and
-a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six
-attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After` header asks for it, up to
-a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
-sent again, because it may have been applied.
+`stackweaver_ansible_job` used to report success whatever the job's outcome. With `wait_for_completion`,
+the default, a job that ends `failed`, `canceled` or `error` now fails the apply, and the next apply launches
+it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
+from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
 
 ## Documentation
 
