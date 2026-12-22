@@ -44,10 +44,8 @@ the API's error.
   When `email` is unknown at plan time, create performs the same checks. A different address on
   an existing resource gets the same check at plan, before the managed user's role is revoked, and its
   error names that user's address in state. The managed user's own new address updates in place. An
-  email unknown at plan is refused on an existing resource, because it could be that address and a
-  replacement with `create_before_destroy` would grant the role and then revoke it from the same user.
-  Terraform plans a replacement a second time without the prior state. The managed user's id is kept in
-  private state, so that call refuses an address that has become the managed user's own meanwhile.
+  email unknown at plan is refused on an existing resource, because it could be that address, which
+  needs no replacement.
 - **Create:** lookup, refuse a declared user and any user but the one the plan named in `user_id`, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
 - **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. The
@@ -58,7 +56,11 @@ the API's error.
   address, the user is looked up by it. A vanished user or a former administrator is removed from
   state; a managed user who became declared stays with `declared = true` and a warning.
 - **Delete:** `POST /admin/users/:id/actions/revoke_admin`; 400 "User is not an administrator." counts
-  as success; 422 for a declared administrator removes the resource from state with a warning.
+  as success; 422 for a declared administrator removes the resource from state with a warning. A user
+  whom the same provider run granted the role keeps it, with a warning and no request: the revoke is then
+  the old half of a replacement for the same user with `create_before_destroy`, or a second resource for
+  that user. Not handled: an apply that stops between the two halves, or halves that use different provider
+  configurations. The destroy then revokes the role, and the next plan grants it again.
 - **Import:** by email.
 - **JSON:API type:** `users`, attributes `email`, `username`, `is-admin`, `platform-admin-declared`.
 - **Token:** a user token minted with the platform administrator checkbox. Every other caller gets a

@@ -8,11 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
-	"reflect"
-	"strconv"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -51,21 +48,6 @@ type modelStackweaverPlatformAdmin struct {
 	Email    types.String `tfsdk:"email"`
 	UserID   types.String `tfsdk:"user_id"`
 	Declared types.Bool   `tfsdk:"declared"`
-}
-
-// platformAdminPrivateKey names the private state entry that holds the id of the user this resource manages.
-// Terraform plans a replacement twice, the second time without the prior state but with the private state
-// of the first, so ModifyPlan can tell there whom the replacement revokes. Create, Read and Update write
-// it, and so does the first plan call, for state from a provider that did not and a plan without a refresh.
-const platformAdminPrivateKey = "platform_admin"
-
-// platformAdminSetPrivate records the managed user's id. A response that a unit test builds by hand has no
-// private state, and is skipped.
-func platformAdminSetPrivate(ctx context.Context, private privateSetter, id string) diag.Diagnostics {
-	if v := reflect.ValueOf(private); !v.IsValid() || v.IsNil() {
-		return nil
-	}
-	return private.SetKey(ctx, platformAdminPrivateKey, []byte(strconv.Quote(id)))
 }
 
 // managedUserID is the id of the user in state, or "" right after an import, which knows only the address.
@@ -197,8 +179,8 @@ func platformAdminEligible(email string, u *stackweaver.PlatformAdminUser, err e
 // declared one and a token without the role fail the plan. A different address on an existing resource
 // is checked too, before the managed user's role is revoked: it replaces the resource, unless it is the
 // managed user's own new address, which only updates email. An email unknown at plan time is checked by
-// Create for a new resource and refused for an existing one: it could be the managed user's own, and a
-// replacement with create_before_destroy would then grant the role and revoke it from the same user.
+// Create for a new resource and refused for an existing one: it could be the managed user's own, which
+// needs no replacement.
 func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -209,7 +191,6 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 	exists := !req.State.Raw.IsNull()
 	if exists {
 		resp.Diagnostics.Append(req.State.Get(ctx, &managed)...)
-		resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, managed.managedUserID())...)
 	}
 	if resp.Diagnostics.HasError() || email.IsNull() {
 		return
@@ -234,15 +215,6 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 			return
 		}
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("email"))
-	} else if err == nil && u != nil {
-		revoked, d := req.Private.GetKey(ctx, platformAdminPrivateKey)
-		resp.Diagnostics.Append(d...)
-		if string(revoked) == strconv.Quote(u.ID) {
-			resp.Diagnostics.AddAttributeError(path.Root("email"), "The replacement would revoke the role it grants",
-				fmt.Sprintf("%s is the address of the user this resource already manages, so replacing it could leave that user without the role. "+
-					"Plan again; if the plan still replaces the resource, remove what forces the replacement, such as -replace or replace_triggered_by.", email.ValueString()))
-			return
-		}
 	}
 	if summary, detail := platformAdminEligible(email.ValueString(), u, err); summary != "" {
 		if exists {
@@ -296,7 +268,6 @@ func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resou
 	plan.UserID = types.StringValue(u.ID)
 	plan.Declared = types.BoolValue(false)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, u.ID)...)
 }
 
 // Read identifies the administrator by the user id in state, because a user's address can change and
@@ -346,7 +317,6 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 			fmt.Sprintf("The deployment now declares %s a platform administrator and manages the role. Destroying this resource removes it from state and leaves the role in place.", email))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, u.ID)...)
 }
 
 // Update records the managed user's new address; the address of a different user replaces the resource.
@@ -359,11 +329,12 @@ func (r *resourceStackweaverPlatformAdmin) Update(ctx context.Context, req resou
 	}
 	state.Email = plan.Email
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, state.managedUserID())...)
 }
 
 // Delete revokes the role. A user who is not an administrator counts as success; an administrator
-// the deployment declares is removed from state with a warning, as the role stays.
+// the deployment declares is removed from state with a warning, as the role stays. So is one the same
+// apply granted the role: when the same user's resource is replaced with create_before_destroy, destroying
+// the old object must not undo the new one's grant.
 func (r *resourceStackweaverPlatformAdmin) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state modelStackweaverPlatformAdmin
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -381,6 +352,9 @@ func (r *resourceStackweaverPlatformAdmin) Delete(ctx context.Context, req resou
 	case errors.Is(err, stackweaver.ErrPlatformAdminDeclared):
 		resp.Diagnostics.AddWarning("Platform administrator role kept",
 			fmt.Sprintf("%s stays a platform administrator because the deployment declares the role. The resource was removed from state.", state.Email.ValueString()))
+	case errors.Is(err, stackweaver.ErrPlatformAdminGranted):
+		resp.Diagnostics.AddWarning("Platform administrator role kept",
+			fmt.Sprintf("%s stays a platform administrator because this apply granted them the role through another object, such as this resource's replacement. The old object was removed from state.", state.Email.ValueString()))
 	case err != nil:
 		resp.Diagnostics.AddError("Error revoking the platform administrator role", err.Error())
 	}

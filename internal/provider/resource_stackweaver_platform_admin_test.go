@@ -11,13 +11,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -467,110 +465,6 @@ func TestPlatformAdminReadFullPage(t *testing.T) {
 	}
 }
 
-// platformAdminTestSetPrivate gives the request or response that target points at a private state holding
-// the managed user's id. The framework's type is internal, so it is built through reflection.
-func platformAdminTestSetPrivate(t *testing.T, target any, id string) {
-	t.Helper()
-	field := reflect.ValueOf(target).Elem().FieldByName("Private")
-	field.Set(reflect.New(field.Type().Elem()))
-	private, ok := field.Interface().(privateSetter)
-	if !ok {
-		t.Fatalf("%T is not private state", field.Interface())
-	}
-	if id != "" {
-		if diags := platformAdminSetPrivate(context.Background(), private, id); diags.HasError() {
-			t.Fatal(diags)
-		}
-	}
-}
-
-// Terraform plans a replacement twice, the second time without the prior state. An address that belonged
-// to another user in the first call and is the managed user's own in the second must not be planned: with
-// create_before_destroy the role would be granted and then revoked from the same user.
-func TestPlatformAdminPlanReplacementSecondCall(t *testing.T) {
-	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{
-		{id: "u-1", email: "ops@example.com", admin: true},
-		{id: "u-2", email: "other@example.com"},
-	}})
-	s := platformAdminTestSchema(t)
-	for name, tc := range map[string]struct {
-		email, managed string
-		refused        bool
-	}{
-		"first create":                         {"other@example.com", "", false},
-		"replacement by another user":          {"other@example.com", "u-1", false},
-		"replacement by the managed user":      {"ops@example.com", "u-1", true},
-		"create for an existing administrator": {"ops@example.com", "", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			email := platformAdminTestStr(tc.email)
-			req := resource.ModifyPlanRequest{
-				Config: tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": email})},
-				Plan:   tfsdk.Plan{Schema: s, Raw: platformAdminTestCreatePlan(t, s, email)},
-				State:  tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)},
-			}
-			platformAdminTestSetPrivate(t, &req, tc.managed)
-			resp := &resource.ModifyPlanResponse{Plan: req.Plan}
-			r.ModifyPlan(context.Background(), req, resp)
-			if resp.Diagnostics.HasError() != tc.refused {
-				t.Fatalf("plan = %v, want it refused %t", resp.Diagnostics, tc.refused)
-			}
-		})
-	}
-}
-
-// State from a provider that recorded no private state, planned without a refresh: the first plan call
-// records the managed user, and the second, which gets that private state, refuses the same user.
-func TestPlatformAdminPlanReplacementAfterUpgrade(t *testing.T) {
-	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true}}})
-	s := platformAdminTestSchema(t)
-	email := platformAdminTestStr("ops@example.com")
-	config := tfsdk.Config{Schema: s, Raw: platformAdminTestValue(t, s, map[string]tftypes.Value{"email": email})}
-	prior := platformAdminTestState(t, s, "ops@example.com", "u-1", false)
-
-	first := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: prior}}
-	platformAdminTestSetPrivate(t, first, "")
-	r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: first.Plan, State: tfsdk.State{Schema: s, Raw: prior}}, first)
-	if first.Diagnostics.HasError() {
-		t.Fatalf("first plan: %v", first.Diagnostics)
-	}
-
-	req := resource.ModifyPlanRequest{
-		Config: config, Plan: tfsdk.Plan{Schema: s, Raw: platformAdminTestCreatePlan(t, s, email)},
-		State: tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)}, Private: first.Private,
-	}
-	second := &resource.ModifyPlanResponse{Plan: req.Plan}
-	r.ModifyPlan(t.Context(), req, second)
-	if !second.Diagnostics.HasError() {
-		t.Fatal("the second plan call accepted a replacement by the managed user")
-	}
-}
-
-// Create, Read and Update record the managed user for the second plan call of a replacement.
-func TestPlatformAdminRecordsManagedUser(t *testing.T) {
-	ctx := context.Background()
-	r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com", admin: true}}})
-	s := platformAdminTestSchema(t)
-	state := tfsdk.State{Schema: s, Raw: platformAdminTestState(t, s, "ops@example.com", "u-1", false)}
-	plan := tfsdk.Plan{Schema: s, Raw: state.Raw}
-	created := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: platformAdminTestNull(t, s)}}
-	read := &resource.ReadResponse{State: state}
-	updated := &resource.UpdateResponse{State: state}
-	for _, target := range []any{created, read, updated} {
-		platformAdminTestSetPrivate(t, target, "")
-	}
-	r.Create(ctx, resource.CreateRequest{Plan: plan}, created)
-	r.Read(ctx, resource.ReadRequest{State: state}, read)
-	r.Update(ctx, resource.UpdateRequest{State: state, Plan: plan}, updated)
-	for name, private := range map[string]interface {
-		GetKey(context.Context, string) ([]byte, diag.Diagnostics)
-	}{"create": created.Private, "read": read.Private, "update": updated.Private} {
-		if raw, diags := private.GetKey(ctx, platformAdminPrivateKey); diags.HasError() || string(raw) != `"u-1"` {
-			t.Errorf("%s recorded %s, %v; want u-1", name, raw, diags)
-		}
-	}
-}
-
 // Create grants the role only to the user the plan named.
 func TestPlatformAdminCreateChecksPlannedUser(t *testing.T) {
 	api := &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com"}}}
@@ -722,6 +616,33 @@ func TestPlatformAdminDelete(t *testing.T) {
 	}
 	if api.users[0].admin {
 		t.Error("u-1 is still an administrator after delete")
+	}
+}
+
+// A replacement with create_before_destroy destroys the old object after the new one adopted the same
+// user, and Terraform tells the provider nothing about a tainted old object. The destroy keeps a role
+// that the same apply granted, and only that one; a later apply, with a client of its own, revokes it.
+func TestPlatformAdminDeleteKeepsRoleOfSameApply(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{
+		{id: "u-1", email: "ops@example.com", admin: true},
+		{id: "u-2", email: "other@example.com", admin: true},
+	}}
+	r := newPlatformAdminTestResource(t, api)
+	if resp := platformAdminTestCreate(t, r, "ops@example.com"); resp.Diagnostics.HasError() {
+		t.Fatalf("adopting the administrator: %v", resp.Diagnostics)
+	}
+	resp := platformAdminTestDelete(t, r, "ops@example.com", "u-1")
+	if resp.Diagnostics.HasError() || resp.Diagnostics.WarningsCount() != 1 || !strings.Contains(resp.Diagnostics[0].Detail(), "this apply") {
+		t.Errorf("deleting the old object answered %v, want a warning that this apply granted the role", resp.Diagnostics)
+	}
+	if !api.users[0].admin {
+		t.Error("u-1 lost the role that the same apply granted")
+	}
+	if resp := platformAdminTestDelete(t, r, "other@example.com", "u-2"); len(resp.Diagnostics) != 0 || api.users[1].admin {
+		t.Errorf("deleting another administrator: %v, still an administrator = %t", resp.Diagnostics, api.users[1].admin)
+	}
+	if resp := platformAdminTestDelete(t, newPlatformAdminTestResource(t, api), "ops@example.com", "u-1"); len(resp.Diagnostics) != 0 || api.users[0].admin {
+		t.Errorf("deleting in a later apply: %v, still an administrator = %t", resp.Diagnostics, api.users[0].admin)
 	}
 }
 

@@ -52,6 +52,9 @@ var ErrPlatformAdminTokenRequired = errors.New("stackweaver: managing platform a
 // the administrator.
 var ErrPlatformAdminDeclared = errors.New("stackweaver: the platform administrator is declared by the deployment and cannot be revoked through the API")
 
+// ErrPlatformAdminGranted is returned when a revoke is refused because the same client granted the role.
+var ErrPlatformAdminGranted = errors.New("stackweaver: the platform administrator role was granted by the same provider run and is not revoked")
+
 // platformPageSize is the page size of every paged platform listing, the largest the API allows.
 const platformPageSize = 100
 
@@ -235,16 +238,34 @@ func (s *PlatformService) ReadAdmin(ctx context.Context, userID, email string) (
 // GrantAdmin makes the user a platform administrator. A user who already is one counts as
 // success.
 func (s *PlatformService) GrantAdmin(ctx context.Context, userID string) error {
+	s.client.grantedMu.Lock()
+	defer s.client.grantedMu.Unlock()
 	err := s.adminAction(ctx, userID, "grant_admin")
 	if platformAPIDetail(err, http.StatusBadRequest) == "User is already an administrator." {
-		return nil
+		err = nil
+	}
+	if err == nil {
+		if s.client.granted == nil {
+			s.client.granted = map[string]bool{}
+		}
+		s.client.granted[userID] = true
 	}
 	return err
 }
 
 // RevokeAdmin removes the user's platform administrator role. A user who is not an administrator
 // counts as success; an administrator the deployment declares is ErrPlatformAdminDeclared.
+//
+// A user this client granted the role is ErrPlatformAdminGranted, without a request. Terraform
+// configures one client per provider configuration and apply, so the revoke then belongs to an older
+// object for the same user: the old half of a replacement with create_before_destroy, or a resource
+// that another one took over. The user is meant to keep the role.
 func (s *PlatformService) RevokeAdmin(ctx context.Context, userID string) error {
+	s.client.grantedMu.Lock()
+	defer s.client.grantedMu.Unlock()
+	if s.client.granted[userID] {
+		return ErrPlatformAdminGranted
+	}
 	err := s.adminAction(ctx, userID, "revoke_admin")
 	if platformAPIDetail(err, http.StatusBadRequest) == "User is not an administrator." {
 		return nil

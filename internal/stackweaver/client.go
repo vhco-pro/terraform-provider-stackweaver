@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,6 +89,11 @@ type Client struct {
 	// sleep waits d before a retry and returns the context's error if it ends first. Tests
 	// replace it to record the waits.
 	sleep func(ctx context.Context, d time.Duration) error
+
+	// granted holds the ids of the users this client made or kept platform administrators, and
+	// grantedMu orders those grants with the revokes (PlatformService).
+	grantedMu sync.Mutex
+	granted   map[string]bool
 
 	// Services. One field per resource family (added over the native waves).
 	AnsiblePlaybooks *AnsiblePlaybooksService

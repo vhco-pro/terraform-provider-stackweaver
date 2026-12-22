@@ -48,8 +48,11 @@ the identity provider. The next plan then shows the new address against the one 
 Set `email` to the new address to keep managing the user. If you leave the old address and another user
 has it, the plan shows the role moving to that user; if nobody has it, the plan fails.
 
-Replacing the resource without changing the user, with `-replace` or `replace_triggered_by`, fails at plan,
-because it could revoke the role that it grants. Leave this resource out of such triggers.
+When one apply grants a user the role and also destroys another object for the same user, the user keeps the
+role and the destroy shows a warning. This covers replacing the resource for the same user with
+`create_before_destroy`, for example with `-replace`, and two resources for one user of which one is removed.
+If the apply stops between the two steps, the next one can revoke the role; the plan after it then shows
+the grant again.
 
 On an installation with 100 or more platform administrators, a refresh fails when it can neither find the
 user nor show that the user lost the role. Try again, or use `terraform state rm` if you know that the user
