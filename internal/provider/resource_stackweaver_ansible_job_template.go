@@ -12,10 +12,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -242,68 +242,68 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Description: "Human-readable description of the job template.",
 				Optional:    true,
 				Computed:    true,
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"extra_vars": ansibleVarsAttributeWithDefault("Extra variables passed to the playbook run, as an object of variable names to values."),
 			"limit": schema.StringAttribute{
 				Description: "Host pattern limit (--limit).",
 				Optional:    true,
 				Computed:    true,
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"tags": schema.StringAttribute{
 				Description: "Only run plays and tasks tagged with these values (--tags).",
 				Optional:    true,
 				Computed:    true,
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"skip_tags": schema.StringAttribute{
 				Description: "Skip plays and tasks tagged with these values (--skip-tags).",
 				Optional:    true,
 				Computed:    true,
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"verbosity": schema.Int64Attribute{
 				Description: "Ansible verbosity level, 0-4.",
 				Optional:    true,
 				Computed:    true,
-				Default: int64default.StaticInt64(0),
+				Default:     int64default.StaticInt64(0),
 			},
 			"forks": schema.Int64Attribute{
 				Description: "Number of parallel forks. Defaults to 5; 0 is coerced to 5.",
 				Optional:    true,
 				Computed:    true,
-				Default: int64default.StaticInt64(5),
+				Default:     int64default.StaticInt64(5),
 			},
 			"become_enabled": schema.BoolAttribute{
 				Description: "Enable privilege escalation (become / sudo).",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"diff_mode": schema.BoolAttribute{
 				Description: "Run in diff mode (--diff).",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the template is enabled. Defaults to true. (API projection of the inverted model field Disabled.)",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(true),
+				Default:     booldefault.StaticBool(true),
 			},
 			"timeout_seconds": schema.Int64Attribute{
 				Description: "Run timeout in seconds. 0 means no timeout.",
 				Optional:    true,
 				Computed:    true,
-				Default: int64default.StaticInt64(0),
+				Default:     int64default.StaticInt64(0),
 			},
 			"allow_simultaneous": schema.BoolAttribute{
 				Description: "Allow simultaneous runs of this template (AWX concurrent-run semantics).",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"retention_days": schema.Int64Attribute{
 				Description: "Per-template job retention override in days. 0 keeps jobs forever; -1 removes the override so the template inherits the organization setting, which can delete old jobs. Left out, the provider never sends it and reads the value Stackweaver holds. Other negative values are refused.",
@@ -315,31 +315,31 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Description: "Number of job slices. Defaults to 1; a value greater than 1 slices the launch.",
 				Optional:    true,
 				Computed:    true,
-				Default: int64default.StaticInt64(1),
+				Default:     int64default.StaticInt64(1),
 			},
 			"schedule_enabled": schema.BoolAttribute{
 				Description: "Whether the template's schedule is enabled.",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"schedule_cron": schema.StringAttribute{
 				Description: "Cron expression for the template's schedule.",
 				Optional:    true,
 				Computed:    true,
-				Default: stringdefault.StaticString(""),
+				Default:     stringdefault.StaticString(""),
 			},
 			"allow_callbacks": schema.BoolAttribute{
 				Description: "Enable provisioning callbacks. Update-only: it is not accepted on create and is applied by a follow-up update.",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"launch_on_webhook": schema.BoolAttribute{
 				Description: "Launch on webhook. Update-only: it is not accepted on create and is applied by a follow-up update.",
 				Optional:    true,
 				Computed:    true,
-				Default: booldefault.StaticBool(false),
+				Default:     booldefault.StaticBool(false),
 			},
 			"host_config_key": schema.StringAttribute{
 				Description: "Host config key for provisioning callbacks. Read-only.",
