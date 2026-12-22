@@ -86,6 +86,9 @@ new launch (a new resource), never an in-place mutation.
     State keeps the job, and Terraform taints the resource, so the next apply launches a new job.
   - A failed read, a 404 included, does not end the wait until reads have failed for five minutes. A
     wait that ends without an outcome keeps the job in state and names `terraform untaint` in the error.
+    Nothing else bounds the wait.
+  - A launch that fails with a 5xx or without an answer may have started the job, because the API
+    creates it before it answers. The error says so.
   - A launch that answers `slice-count` above 1 created that many jobs. Only the first is tracked, and
     the create warns.
 - **Read:** `GET /ansible/jobs/:id` - reads back `status` + timing + recap. Retention and a template's

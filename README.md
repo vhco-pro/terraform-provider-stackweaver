@@ -199,7 +199,7 @@ the first apply with the new provider, for example with `terraform state pull > 
 `stackweaver_ansible_job` used to report success whatever the job's outcome. With `wait_for_completion`,
 the default, a job that ends `failed`, `canceled` or `error` now fails the apply, and the next apply launches
 it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
-from Stackweaver no longer plans a new launch.
+from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
 
 ## Documentation
 

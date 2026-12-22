@@ -200,7 +200,13 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 	tflog.Debug(ctx, fmt.Sprintf("Launch ansible job from template %s", plan.JobTemplateID.ValueString()))
 	job, err := svc.Launch(ctx, plan.JobTemplateID.ValueString(), extraVars)
 	if err != nil {
-		resp.Diagnostics.AddError("Error launching ansible job", err.Error())
+		// The API creates the job before it answers, so only its refusal shows that nothing was launched.
+		detail := err.Error()
+		var apiErr *stackweaver.APIError
+		if !errors.Is(err, stackweaver.ErrNotFound) && (!errors.As(err, &apiErr) || apiErr.StatusCode >= 500) {
+			detail += ". The job, or some slices of it, may have been launched all the same. Check the template's jobs in Stackweaver before you apply again, because that launches a new one."
+		}
+		resp.Diagnostics.AddError("Error launching ansible job", detail)
 		return
 	}
 
@@ -304,20 +310,23 @@ func (r *resourceStackweaverAnsibleJob) ImportState(ctx context.Context, req res
 
 // waitForTerminal polls the launched job until it reaches a terminal status or ctx is done, and returns
 // the job as last read. A read that fails, a 404 included, is tried again until reads have failed for
-// pollErrorLimit: the job runs on without them.
+// pollErrorLimit: the job runs on without them. Nothing else bounds the wait; an interrupted apply ends it.
 func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc *stackweaver.AnsibleJobsService, job *stackweaver.AnsibleJob) (*stackweaver.AnsibleJob, error) {
-	lastRead := time.Now()
+	var failingSince time.Time
 	for {
 		read, err := svc.Read(ctx, job.ID)
 		switch {
 		case err == nil:
-			job, lastRead = read, time.Now()
+			job, failingSince = read, time.Time{}
 			if stackweaver.IsTerminalJobStatus(job.Status) {
 				return job, nil
 			}
 		case ctx.Err() != nil:
 			return job, ctx.Err()
-		case time.Since(lastRead) > r.pollErrorLimit:
+		case failingSince.IsZero():
+			failingSince = time.Now()
+			tflog.Warn(ctx, fmt.Sprintf("Reading ansible job %s failed, trying again: %s", job.ID, err))
+		case time.Since(failingSince) > r.pollErrorLimit:
 			return job, fmt.Errorf("its status could not be read for %s: %w", r.pollErrorLimit, err)
 		default:
 			tflog.Warn(ctx, fmt.Sprintf("Reading ansible job %s failed, trying again: %s", job.ID, err))

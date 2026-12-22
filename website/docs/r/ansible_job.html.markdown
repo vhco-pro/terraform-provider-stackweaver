@@ -18,12 +18,18 @@ inputs are `ForceNew`, so changing them **launches a new job** (replacement) rat
 existing one, and a no-op re-plan does **not** re-launch. Destroying the resource removes it from state
 without undoing the run - a completed job is immutable history.
 
-If the job ends `failed`, `canceled` or `error`, the apply fails and the next apply launches a new job. The
-same happens when the wait ends before the job does, for example because you interrupt the apply. To keep
-the launched job in that case, run `terraform untaint` on the resource before the next apply.
+While the apply waits, which is the default, a job that ends `failed`, `canceled` or `error` fails the
+apply, and the next apply launches a new job. The same happens when the wait ends before the job does,
+for example because you interrupt the apply. To keep the launched job in that case, run
+`terraform untaint` on the resource before the next apply. The wait has no time limit of its own: a job
+that stays pending because no launcher takes it holds the apply until you interrupt it.
+
+If the launch itself fails without an answer from Stackweaver, the job may have started all the same. The
+error says so; check the template's jobs before you apply again.
 
 The recorded launch stays in state after Stackweaver removes the job, through retention or with its
-template. To launch again, use `terraform apply -replace` or change a launch input.
+template. A launch that Terraform already marked for replacement is still launched again. To launch again
+on purpose, use `terraform apply -replace` or change a launch input.
 
 ## Example Usage
 
@@ -59,7 +65,8 @@ The following arguments are supported:
   honored today; limit/tags/inventory overrides are not yet backed.
 * `wait_for_completion` - (Optional) Whether to poll until the job reaches a terminal status. Defaults to
   `true`, and a job that does not succeed then fails the apply. When `false`, apply returns immediately
-  with a pending/running status and does not report how the job ends. For a job template with more than
+  with a pending/running status, and a job that fails later does not fail anything. A refresh records its
+  final `status`. For a job template with more than
   one slice, only the first job is tracked, and the apply shows a warning.
 
 ## Attributes Reference

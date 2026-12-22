@@ -25,6 +25,9 @@ type jobOutcomeAPI struct {
 	answers  []any
 	slices   int
 	launches int
+	reads    int
+	// launchCode answers the launch with this HTTP code instead of a job.
+	launchCode int
 }
 
 func (a *jobOutcomeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +37,11 @@ func (a *jobOutcomeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var answer any = "pending"
 	if r.Method == http.MethodPost {
 		a.launches++
+		if a.launchCode != 0 {
+			answer = a.launchCode
+		}
 	} else {
+		a.reads++
 		answer = a.answers[0]
 		if len(a.answers) > 1 {
 			a.answers = a.answers[1:]
@@ -120,7 +127,7 @@ func TestAnsibleJobCreateWithoutWait(t *testing.T) {
 // Reads that fail for a while do not end the wait: the error would taint the resource, and the next
 // apply would launch a second job beside the running one.
 func TestAnsibleJobWaitSurvivesReadErrors(t *testing.T) {
-	api := &jobOutcomeAPI{answers: []any{"running", 503, 404, 500, "running", "successful"}}
+	api := &jobOutcomeAPI{answers: []any{"running", 500, 404, 500, "running", "successful"}}
 	resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, api), true)
 	if resp.Diagnostics.HasError() || m.Status.ValueString() != "successful" || api.launches != 1 {
 		t.Fatalf("create = %v, status %s, %d launches; want one successful job", resp.Diagnostics, m.Status, api.launches)
@@ -133,13 +140,20 @@ func TestAnsibleJobWaitKeepsJob(t *testing.T) {
 		timeout time.Duration
 		answers []any
 	}{
-		"reads keep failing": {time.Minute, []any{"running", 503}},
+		"reads keep failing": {time.Minute, []any{"running", 500}},
 		"interrupted":        {50 * time.Millisecond, []any{"running"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
 			defer cancel()
-			resp, m := jobOutcomeCreate(t, ctx, jobOutcomeResource(t, &jobOutcomeAPI{answers: tc.answers}), true)
+			api := &jobOutcomeAPI{answers: tc.answers}
+			resp, m := jobOutcomeCreate(t, ctx, jobOutcomeResource(t, api), true)
+			if api.reads < 3 {
+				t.Errorf("the wait ended after %d reads, want it to go on", api.reads)
+			}
+			if m.Status.ValueString() != "running" || !resp.State.Raw.IsFullyKnown() {
+				t.Errorf("state = %s, want the last known status and no unknown value", resp.State.Raw)
+			}
 			if m.ID.ValueString() != "j-1" {
 				t.Fatalf("state holds job %q, want j-1", m.ID.ValueString())
 			}
@@ -147,6 +161,42 @@ func TestAnsibleJobWaitKeepsJob(t *testing.T) {
 				t.Errorf("diagnostics = %s, want an error naming terraform untaint", text)
 			}
 		})
+	}
+}
+
+// The failure window starts at the first failed read, not at the last good one.
+func TestAnsibleJobWaitCountsFromFirstFailure(t *testing.T) {
+	r := jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{"running", 500, "successful"}})
+	r.pollInterval, r.pollErrorLimit = 30*time.Millisecond, 10*time.Millisecond
+	if resp, m := jobOutcomeCreate(t, t.Context(), r, true); resp.Diagnostics.HasError() || m.Status.ValueString() != "successful" {
+		t.Fatalf("create = %v, status %s; want one failed read survived", resp.Diagnostics, m.Status)
+	}
+}
+
+// A launch whose answer was lost may still have started the job, and the error says so. A refused one
+// did not.
+func TestAnsibleJobLaunchError(t *testing.T) {
+	for code, mayRun := range map[int]bool{500: true, 422: false, 404: false} {
+		resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, &jobOutcomeAPI{launchCode: code}), true)
+		if !resp.Diagnostics.HasError() || !m.ID.IsNull() {
+			t.Fatalf("%d: create = %v, state %+v; want an error and no job", code, resp.Diagnostics, m)
+		}
+		if got := strings.Contains(fmt.Sprint(resp.Diagnostics), "may have been launched"); got != mayRun {
+			t.Errorf("%d: diagnostics = %v, want the possible launch named %t", code, resp.Diagnostics, mayRun)
+		}
+	}
+}
+
+// A refresh of a job launched without the wait records how it ended and does not fail.
+func TestAnsibleJobRefreshWithoutWait(t *testing.T) {
+	r := jobOutcomeResource(t, &jobOutcomeAPI{answers: []any{"failed"}})
+	created, _ := jobOutcomeCreate(t, t.Context(), r, false)
+	resp := &resource.ReadResponse{State: created.State}
+	r.Read(t.Context(), resource.ReadRequest{State: created.State}, resp)
+	var m modelStackweaverAnsibleJob
+	resp.Diagnostics.Append(resp.State.Get(t.Context(), &m)...)
+	if resp.Diagnostics.HasError() || m.Status.ValueString() != "failed" {
+		t.Fatalf("read = %v, status %s; want failed recorded without an error", resp.Diagnostics, m.Status)
 	}
 }
 
