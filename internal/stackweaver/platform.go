@@ -248,7 +248,8 @@ func (s *PlatformService) ReadAdmin(ctx context.Context, userID string) (*Platfo
 			missed = 0
 			continue
 		}
-		if missed++; missed == adminListingsWithoutUser {
+		missed++
+		if missed == adminListingsWithoutUser {
 			return nil, nil
 		}
 	}
