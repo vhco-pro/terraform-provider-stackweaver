@@ -221,7 +221,11 @@ func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req r
 			detail += fmt.Sprintf(" This resource manages the user whose address is %s; to keep that user, set email to that address.", managed.Email.ValueString())
 		}
 		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
+		return
 	}
+	// The plan names the user, and Create grants the role to no one else.
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("id"), u.ID)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("user_id"), u.ID)...)
 }
 
 func (r *resourceStackweaverPlatformAdmin) service() (*stackweaver.PlatformService, error) {
@@ -247,6 +251,11 @@ func (r *resourceStackweaverPlatformAdmin) Create(ctx context.Context, req resou
 	u, err := svc.LookupAdminUser(ctx, email)
 	if summary, detail := platformAdminEligible(email, u, err); summary != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
+		return
+	}
+	if planned := plan.UserID.ValueString(); planned != "" && planned != u.ID {
+		resp.Diagnostics.AddAttributeError(path.Root("email"), "The address belongs to another user now",
+			fmt.Sprintf("The plan was to make user %s an administrator, but %s is the address of user %s now. Nothing was changed; plan again.", planned, email, u.ID))
 		return
 	}
 	tflog.Debug(ctx, fmt.Sprintf("Granting the platform administrator role to user %s", u.ID))
@@ -282,7 +291,7 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 	email := state.Email.ValueString()
 	var u *stackweaver.PlatformAdminUser
 	if id := state.managedUserID(); id != "" {
-		u, err = svc.ReadAdmin(ctx, id)
+		u, err = svc.ReadAdmin(ctx, id, email)
 	} else {
 		u, err = svc.LookupAdminUser(ctx, email)
 	}

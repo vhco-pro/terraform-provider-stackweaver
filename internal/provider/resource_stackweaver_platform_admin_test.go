@@ -43,13 +43,9 @@ type platformAdminTestAPI struct {
 	mu        sync.Mutex
 	users     []*platformAdminTestUser
 	forbidden bool
-	// hidden is how many administrator listings leave the last administrator out while counting it, as
-	// one paged while an address changes does.
-	hidden int
-	// displaced is how many administrator listings hold a newcomer in the last administrator's place, so
-	// that they look complete.
-	displaced int
-	requests  []string
+	// hidden leaves the last administrator out of the listing, as paging does while the listing changes.
+	hidden   bool
+	requests []string
 }
 
 func (a *platformAdminTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,16 +71,10 @@ func (a *platformAdminTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request)
 				data = append(data, platformAdminTestUserDoc(u))
 			}
 		}
-		total := len(data)
-		if admins && a.displaced > 0 && total > 0 {
-			a.displaced--
-			data[total-1] = platformAdminTestUserDoc(&platformAdminTestUser{id: "u-newcomer", email: "zz@example.com", admin: true})
+		if admins && a.hidden {
+			data = data[:len(data)-1]
 		}
-		if admins && a.hidden > 0 && total > 0 {
-			a.hidden--
-			data = data[:total-1]
-		}
-		reply(200, `{"data":[`+strings.Join(data, ",")+`],"meta":{"pagination":{"current-page":1,"page-size":20,"prev-page":null,"next-page":null,"total-pages":1,"total-count":`+fmt.Sprint(total)+`}}}`)
+		reply(200, `{"data":[`+strings.Join(data, ",")+`],"meta":{"pagination":{"current-page":1,"page-size":20,"prev-page":null,"next-page":null,"total-pages":1,"total-count":`+fmt.Sprint(len(data))+`}}}`)
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v2/admin/users/"), "/")
@@ -440,31 +430,57 @@ func TestPlatformAdminReadRemovesByUserID(t *testing.T) {
 	}
 }
 
-// A listing that changed while it was paged is read again, and never taken as proof that the user is no
-// longer an administrator.
-func TestPlatformAdminReadIncompleteListing(t *testing.T) {
-	user := &platformAdminTestUser{id: "u-1", email: "new@example.com", admin: true}
-	api := &platformAdminTestAPI{users: []*platformAdminTestUser{user}, hidden: 1}
-	if resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "old@example.com", "u-1"); resp.State.Raw.IsNull() || m.UserID.ValueString() != "u-1" {
-		t.Fatalf("state = %+v after one incomplete listing, want user u-1", m)
+// A listing that fills a page may have missed a user, so it alone never drops the resource: a lookup of
+// the address has to show that the same user lost the role.
+func TestPlatformAdminReadFullPage(t *testing.T) {
+	page := func(last *platformAdminTestUser) []*platformAdminTestUser {
+		users := make([]*platformAdminTestUser, 0, 101)
+		for i := range 100 {
+			users = append(users, &platformAdminTestUser{id: fmt.Sprintf("a-%d", i), email: fmt.Sprintf("a%d@example.com", i), admin: true})
+		}
+		return append(users, last)
 	}
-	if got := len(api.seen()); got != 2 {
-		t.Errorf("read made %d requests, want the listing read twice", got)
+	for name, tc := range map[string]struct {
+		user        *platformAdminTestUser
+		hidden      bool
+		stateEmail  string
+		kept, fails bool
+	}{
+		"listed":                                {&platformAdminTestUser{id: "u-1", email: "new@example.com", admin: true}, false, "old@example.com", true, false},
+		"missed, found by address":              {&platformAdminTestUser{id: "u-1", email: "ops@example.com", admin: true}, true, "ops@example.com", true, false},
+		"missed, address changed":               {&platformAdminTestUser{id: "u-1", email: "new@example.com", admin: true}, true, "old@example.com", true, true},
+		"lost the role":                         {&platformAdminTestUser{id: "u-1", email: "ops@example.com"}, false, "ops@example.com", false, false},
+		"address held by another administrator": {&platformAdminTestUser{id: "u-2", email: "ops@example.com", admin: true}, true, "ops@example.com", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPlatformAdminTestResource(t, &platformAdminTestAPI{users: page(tc.user), hidden: tc.hidden})
+			s := platformAdminTestSchema(t)
+			state := platformAdminTestState(t, s, tc.stateEmail, "u-1", false)
+			resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: state}}
+			r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: state}}, resp)
+			if resp.Diagnostics.HasError() != tc.fails || resp.State.Raw.IsNull() == tc.kept {
+				t.Fatalf("read = %v, null state %t; want an error %t and the resource kept %t", resp.Diagnostics, resp.State.Raw.IsNull(), tc.fails, tc.kept)
+			}
+		})
 	}
+}
 
-	api = &platformAdminTestAPI{users: []*platformAdminTestUser{user}, displaced: 1}
-	if resp, m := platformAdminTestRead(t, newPlatformAdminTestResource(t, api), "old@example.com", "u-1"); resp.State.Raw.IsNull() || m.UserID.ValueString() != "u-1" {
-		t.Fatalf("state = %+v after one complete listing without the user, want user u-1", m)
-	}
-
-	api = &platformAdminTestAPI{users: []*platformAdminTestUser{user}, hidden: 100}
+// Create grants the role only to the user the plan named.
+func TestPlatformAdminCreateChecksPlannedUser(t *testing.T) {
+	api := &platformAdminTestAPI{users: []*platformAdminTestUser{{id: "u-1", email: "ops@example.com"}}}
 	r := newPlatformAdminTestResource(t, api)
-	s := platformAdminTestSchema(t)
-	state := platformAdminTestState(t, s, "old@example.com", "u-1", false)
-	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: state}}
-	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: state}}, resp)
-	if !resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
-		t.Fatalf("read = %v, null state %t; want an error and the resource kept", resp.Diagnostics, resp.State.Raw.IsNull())
+	planned := platformAdminTestModifyPlan(t, r, platformAdminTestStr("ops@example.com"))
+	var m modelStackweaverPlatformAdmin
+	planned.Diagnostics.Append(planned.Plan.Get(context.Background(), &m)...)
+	if planned.Diagnostics.HasError() || m.UserID.ValueString() != "u-1" || m.ID.ValueString() != "u-1" {
+		t.Fatalf("plan = %v, %+v; want user u-1 named", planned.Diagnostics, m)
+	}
+
+	api.users = []*platformAdminTestUser{{id: "u-2", email: "ops@example.com"}, {id: "u-1", email: "new@example.com"}}
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: planned.Plan.Schema, Raw: platformAdminTestNull(t, platformAdminTestSchema(t))}}
+	r.Create(context.Background(), resource.CreateRequest{Plan: planned.Plan}, resp)
+	if !resp.Diagnostics.HasError() || api.users[0].admin || api.users[1].admin {
+		t.Fatalf("create = %v, administrators %t and %t; want an error and no grant", resp.Diagnostics, api.users[0].admin, api.users[1].admin)
 	}
 }
 
