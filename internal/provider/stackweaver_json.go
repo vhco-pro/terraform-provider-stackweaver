@@ -6,7 +6,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -94,40 +94,37 @@ func mapNumbers(v any, f func(json.Number) any) any {
 }
 
 // canonicalNumber spells a JSON number as its significant digits and a power of ten, so equal numbers
-// have one spelling. It never expands the exponent, which could need any amount of memory. An exponent
-// too large for an int keeps the number as written.
+// have one spelling. It never expands the power, which could need any amount of memory.
 func canonicalNumber(s string) json.Number {
 	mantissa, exponent, _ := strings.Cut(strings.ToLower(s), "e")
-	exp := 0
-	if exponent != "" {
-		var err error
-		if exp, err = strconv.Atoi(exponent); err != nil {
-			return json.Number(s)
-		}
+	exp, ok := new(big.Int).SetString(exponent, 10)
+	if !ok {
+		exp = new(big.Int)
 	}
 	digits, negative := strings.CutPrefix(mantissa, "-")
 	whole, fraction, _ := strings.Cut(digits, ".")
 	digits = strings.TrimLeft(whole+fraction, "0")
 	significant := strings.TrimRight(digits, "0")
-	exp += len(digits) - len(significant) - len(fraction)
 	if significant == "" {
 		return "0"
 	}
+	exp.Add(exp, big.NewInt(int64(len(digits)-len(significant)-len(fraction))))
 	if negative {
 		significant = "-" + significant
 	}
-	return json.Number(significant + "e" + strconv.Itoa(exp))
+	return json.Number(significant + "e" + exp.String())
 }
 
-// jsonRoundedNumber returns the first number in s that would be stored as another one: these settings
-// pass through 64-bit floats, in this provider's client and for an inventory source in Stackweaver too. It returns "" when there is none, or when s is not JSON.
-func jsonRoundedNumber(s string) string {
+// jsonHasRoundedNumber reports whether s holds a number that would be stored as another one: these
+// settings pass through 64-bit floats, in this provider's client and for an inventory source in
+// Stackweaver too. Text that is not JSON has none.
+func jsonHasRoundedNumber(s string) bool {
 	v, _ := decodeJSONNumbers(s)
-	rounded := ""
+	rounded := false
 	mapNumbers(v, func(n json.Number) any {
 		f, err := n.Float64()
-		if rounded == "" && (err != nil || canonicalNumber(strconv.FormatFloat(f, 'g', -1, 64)) != canonicalNumber(n.String())) {
-			rounded = n.String()
+		if err != nil || canonicalNumber(strconv.FormatFloat(f, 'g', -1, 64)) != canonicalNumber(n.String()) {
+			rounded = true
 		}
 		return n
 	})
@@ -153,9 +150,9 @@ func (jsonNumbersValidator) ValidateString(_ context.Context, req validator.Stri
 // jsonNumbersCheck is the validator's rule for Create and Update too, where a value unknown at plan is known.
 func jsonNumbersCheck(p path.Path, v types.String) diag.Diagnostics {
 	var diags diag.Diagnostics
-	if n := jsonRoundedNumber(v.ValueString()); n != "" {
+	if jsonHasRoundedNumber(v.ValueString()) {
 		diags.AddAttributeError(p, "Number too precise",
-			fmt.Sprintf("%s would be rounded when it is stored. Write it as a string, for example \"%s\".", n, n))
+			"A number in this value would be rounded when it is stored. Write a number with more digits than a 64-bit float holds as a string, for example \"9007199254740995\". The number is not shown, because the value can be sensitive.")
 	}
 	return diags
 }

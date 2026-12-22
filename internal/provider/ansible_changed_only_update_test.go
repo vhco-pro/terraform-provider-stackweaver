@@ -246,6 +246,25 @@ func TestAnsibleVariableReplacementNeedsSensitive(t *testing.T) {
 }
 
 // The API ignores an empty value, so the update refuses it instead of recording it.
+func TestAnsibleVariableLateEmptyCategory(t *testing.T) {
+	r := &resourceStackweaverAnsibleJobTemplateVariable{}
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
+	r.config = ConfiguredClient{Stackweaver: c}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	value := func(category string) tftypes.Value {
+		return updateValue(t, sr.Schema, map[string]any{"id": "v-1", "job_template_id": "t-1", "key": "k", "value": "v", "category": category})
+	}
+	plan, state := tfsdk.Plan{Schema: sr.Schema, Raw: value("")}, tfsdk.State{Schema: sr.Schema, Raw: value("env")}
+	updated := &resource.UpdateResponse{State: state}
+	r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: plan}, updated)
+	created := &resource.CreateResponse{State: tfsdk.State{Schema: sr.Schema}}
+	r.Create(t.Context(), resource.CreateRequest{Plan: plan}, created)
+	if !updated.Diagnostics.HasError() || !created.Diagnostics.HasError() || len(api.seen()) != 0 {
+		t.Fatalf("update = %v, create = %v after %v, want two errors and no request", updated.Diagnostics, created.Diagnostics, api.seen())
+	}
+}
+
 func TestAnsibleVariableDescriptionCannotBeEmptied(t *testing.T) {
 	r := &resourceStackweaverAnsibleJobTemplateVariable{}
 	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
@@ -422,6 +441,11 @@ func TestAnsibleValidatorsRefuseIgnoredValues(t *testing.T) {
 		for _, v := range attribute.Validators {
 			v.ValidateString(t.Context(), validator.StringRequest{Path: path.Root(tc.attribute), ConfigValue: types.StringValue(tc.value)}, resp)
 		}
+		for _, d := range resp.Diagnostics {
+			if tc.attribute == "config" && tc.value != "" && (strings.Contains(d.Detail(), "740993") || strings.Contains(d.Detail(), "1e999")) {
+				t.Errorf("%T: the refusal shows the configured number: %s", tc.resource, d.Detail())
+			}
+		}
 		if resp.Diagnostics.HasError() != tc.refused {
 			t.Errorf("%T: %s = %q: %v, want it refused %t", tc.resource, tc.attribute, tc.value, resp.Diagnostics, tc.refused)
 		}
@@ -444,6 +468,8 @@ func TestJSONSemanticEqualNumbers(t *testing.T) {
 		{`{"a":-12.50E+1}`, `{"a":-125}`, true},
 		{`{"a":12}`, `{"a":120}`, false},
 		{`{"a":1e99999999999999999999}`, `{"a":1e99999999999999999999}`, true},
+		{`{"a":10e9223372036854775807}`, `{"a":1e-9223372036854775808}`, false},
+		{`{"a":10e9223372036854775807}`, `{"a":1e9223372036854775808}`, true},
 		{`{"a":"1"}`, `{"a":1}`, false},
 		{`{"a":1} x`, `{"a":1}`, false},
 	} {

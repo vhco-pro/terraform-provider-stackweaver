@@ -212,6 +212,11 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Create(ctx context.Conte
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The validator could not refuse a category that was unknown at plan.
+	if plan.Category.Equal(types.StringValue("")) {
+		resp.Diagnostics.AddAttributeError(path.Root("category"), "Invalid category", "The category cannot be empty. Set env or terraform, or remove the argument for env.")
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -277,6 +282,11 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 	var plan modelStackweaverAnsibleJobTemplateVariable
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The validator could not refuse a category that was unknown at plan.
+	if plan.Category.Equal(types.StringValue("")) {
+		resp.Diagnostics.AddAttributeError(path.Root("category"), "Invalid category", "The category cannot be empty. Set env or terraform, or remove the argument for env.")
 		return
 	}
 
