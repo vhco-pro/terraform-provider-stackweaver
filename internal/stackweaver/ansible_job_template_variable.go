@@ -71,10 +71,11 @@ type AnsibleJobTemplateVariableCreateOptions struct {
 // a variable. Empty Key/Value/Description/Category leave the field unchanged;
 // HCL and Sensitive are pointers so a nil leaves them unchanged.
 type AnsibleJobTemplateVariableUpdateOptions struct {
-	Key         string
-	Value       string
-	Description string
-	Category    string
+	// Every field is sent when non-nil and left as it is when nil. The API ignores an empty string.
+	Key         *string
+	Value       *string
+	Description *string
+	Category    *string
 	HCL         *bool
 	Sensitive   *bool
 }
@@ -225,17 +226,12 @@ func (s *AnsibleJobTemplateVariablesService) Update(ctx context.Context, jobTemp
 	}
 
 	attributes := map[string]any{}
-	if options.Key != "" {
-		attributes["key"] = options.Key
-	}
-	if options.Value != "" {
-		attributes["value"] = options.Value
-	}
-	if options.Description != "" {
-		attributes["description"] = options.Description
-	}
-	if options.Category != "" {
-		attributes["category"] = options.Category
+	for key, value := range map[string]*string{
+		"key": options.Key, "value": options.Value, "description": options.Description, "category": options.Category,
+	} {
+		if value != nil {
+			attributes[key] = *value
+		}
 	}
 	if options.HCL != nil {
 		attributes["hcl"] = *options.HCL

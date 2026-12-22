@@ -26,6 +26,15 @@ func changedIntPtr(plan, state types.Int64) *int {
 	return &v
 }
 
+// changedInt64Ptr returns a known planned value that differs from state, or nil (not sent).
+func changedInt64Ptr(plan, state types.Int64) *int64 {
+	if plan.IsUnknown() || plan.IsNull() || plan.Equal(state) {
+		return nil
+	}
+	v := plan.ValueInt64()
+	return &v
+}
+
 // changedBoolPtr returns a known planned value that differs from state, or nil (not sent).
 func changedBoolPtr(plan, state types.Bool) *bool {
 	if plan.IsUnknown() || plan.IsNull() || plan.Equal(state) {

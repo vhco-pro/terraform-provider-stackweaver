@@ -60,7 +60,7 @@ that server change.
 | `tags` | string | Optional | yes | - | no | `--tags` override (**partial** - needs template-launch backend support) |
 | `extra_vars` | map/json (jsonb) | Optional | yes | `{}` | no | extra-vars override (**supported today** on the template-launch path) |
 | `wait_for_completion` | bool | Optional | no | `true` | no | provider-side: poll to a terminal status; `false` = fire-and-forget (record `pending`/`running`) |
-| `status` | string | Computed | - | - | no | terminal status after wait: `successful` \| `failed` \| `canceled` \| `error` (or `pending`/`running` if not waiting) |
+| `status` | string | Computed | - | - | no | `successful`, `failed`, `canceled` or `error` after the wait. Without the wait, the status at launch until a refresh records the one the API then answers |
 | `started_at` | string (RFC3339) | Computed | - | - | no | |
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
@@ -82,9 +82,20 @@ new launch (a new resource), never an in-place mutation.
     (see reconciliation note); until then only `extra_vars` is honored on the template-launch path.
     (The org-scoped `POST /organizations/:name/ansible/jobs` accepts `limit`/`tags`/`extra-vars` but is
     playbook+inventory driven, not template driven - not this resource's primary path.)
-- **Read:** `GET /ansible/jobs/:id` - reads back `status` + timing + recap. A job deleted/expired
-  server-side reads 404; the resource treats a terminal, already-recorded job as stable (does not
-  re-launch).
+  - With the wait, a job that ends `failed`, `error` or `canceled` fails the apply with the job's `error-message`.
+    State keeps the job, and Terraform taints the resource, so the next apply launches a new job.
+  - Without the wait, create records the launch status, and a later refresh records the final one without
+    an error.
+  - A failed read, a 404 included, does not end the wait until reads have failed for five minutes. A
+    wait that ends without an outcome keeps the job in state and names `terraform untaint` in the error.
+    Nothing else bounds the wait.
+  - A launch that fails with a 5xx or without an answer may have started the job, because the API
+    creates it before it answers. The error says so.
+  - A launch that answers `slice-count` above 1 created that many jobs. Only the first is tracked, and
+    the create warns.
+- **Read:** `GET /ansible/jobs/:id` - reads back `status` + timing + recap. Retention and a template's
+  deletion remove the job's record; the 404 then leaves the state as it is, because a removed resource
+  would be launched again. A 404 right after an import is an error.
 - **Update:** **no-op** for the trigger. All launch inputs are ForceNew, so a change forces a new
   launch rather than an in-place update; the provider `Update` for non-ForceNew fields (only
   `wait_for_completion`) returns without launching.

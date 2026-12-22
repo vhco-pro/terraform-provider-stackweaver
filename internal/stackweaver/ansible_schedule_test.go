@@ -289,3 +289,61 @@ func TestScheduleSetEnabledAndCreateAttributes(t *testing.T) {
 		t.Errorf("requests = %v, want %v", paths, want)
 	}
 }
+
+// TestAnsibleScheduleUpdateSendsDates pins the Schedules redesign's in-place window: a date set in
+// the options is sent as its value, an empty one as null, which clears it, and a nil one is left out
+// (AC-01, AC-02).
+func TestAnsibleScheduleUpdateSendsDates(t *testing.T) {
+	start, cleared := "2027-01-01T00:00:00Z", ""
+	c, got := newRecordingClient(t, http.StatusOK, scheduleUpdateResponse)
+	if _, err := NewAnsibleSchedulesService(c).Update(t.Context(), testScheduleID, AnsibleScheduleUpdateOptions{
+		StartDateTime: &start, EndDateTime: &cleared,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertRequest(t, got, http.MethodPatch, "/api/v2/ansible/schedules/"+testScheduleID,
+		`{"data":{"type":"schedules","attributes":{"start-date-time":"2027-01-01T00:00:00Z","end-date-time":null}}}`)
+}
+
+// TestAnsibleScheduleReadsWorkflowAndRecentRuns pins the read of the redesign's workflow
+// relationship, and whether the read carries recent-run-counts, which tells an API that returns the
+// workflow from one that never does (AC-04, AC-06).
+func TestAnsibleScheduleReadsWorkflowAndRecentRuns(t *testing.T) {
+	const current = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
+	  "name":"flow","schedule-type":"workflow",
+	  "recent-run-counts":{"pending":0,"running":0,"successful":0,"failed":0,"canceled":0}},
+	  "relationships":{"workflow":{"data":{"id":"wf-1","type":"ansible-workflows"}}}}}`
+	c, _ := newRecordingClient(t, http.StatusOK, current)
+	s, err := NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.WorkflowID != "wf-1" || !s.HasRecentRuns {
+		t.Errorf("workflow %q, recent runs %v; want wf-1 and true", s.WorkflowID, s.HasRecentRuns)
+	}
+	const older = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
+	  "name":"flow","schedule-type":"workflow"}}}`
+	c, _ = newRecordingClient(t, http.StatusOK, older)
+	if s, err = NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID); err != nil {
+		t.Fatal(err)
+	}
+	if s.WorkflowID != "" || s.HasRecentRuns {
+		t.Errorf("an older read: workflow %q, recent runs %v; want none", s.WorkflowID, s.HasRecentRuns)
+	}
+}
+
+// TestScheduleTargetOrganizationWorkflow pins the replacement check's workflow case: a workflow
+// relates its organization by UUID, as an inventory does (AC-05).
+func TestScheduleTargetOrganizationWorkflow(t *testing.T) {
+	const doc = `{"data":{"id":"wf-1","type":"ansible-workflows","attributes":{"name":"flow"},
+	  "relationships":{"organization":{"data":{"id":"` + testScheduleOrgID + `","type":"organizations"}}}}}`
+	c, got := newRecordingClient(t, http.StatusOK, doc)
+	org, err := NewAnsibleSchedulesService(c).ScheduleTargetOrganization(t.Context(), "workflow_id", "wf-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if org != (TargetOrganization{ID: testScheduleOrgID}) {
+		t.Errorf("organization = %+v, want ID %s", org, testScheduleOrgID)
+	}
+	assertRequest(t, got, http.MethodGet, "/api/v2/ansible/workflows/wf-1", "")
+}

@@ -11,7 +11,7 @@ Adds and removes allowed projects on an agent pool.
 
 ~> **NOTE:** This resource requires using the provider with Stackweaver and a Stackweaver
 for Business account.
-[Learn more about Stackweaver pricing here](https://stackweaver.io/pricing).
+[Learn more about Stackweaver pricing here](https://stackweaver.sh).
 
 ## Example Usage
 

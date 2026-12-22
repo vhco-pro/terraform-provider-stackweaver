@@ -1731,7 +1731,8 @@ func startLevelAPI(t *testing.T, api *levelAPI) ConfiguredClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client(),
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }})
 	if err != nil {
 		t.Fatal(err)
 	}

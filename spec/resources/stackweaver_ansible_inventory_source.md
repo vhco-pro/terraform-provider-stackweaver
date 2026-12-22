@@ -52,7 +52,6 @@ envelope (confirm exact keys against the handler at implement time).
 | `group_by_tag` | string | Optional | no | `""` | no | tag key to group by (e.g. `Environment`) |
 | `hostname_var` | string | Optional+Computed | no | `public_ip` | no | which var becomes the ansible hostname |
 | `instance_filters` | string | Optional | no | `""` | no | JSON array of filters |
-| `sync_schedule` | string | Optional | no | `""` | no | cron expression for scheduled sync (e.g. `0 */6 * * *`) |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled sources reject sync |
 | `sync_timeout` | int | Optional+Computed | no | `0` | no | `sync-timeout`; seconds, 0 to 86400 (the API's range); a value outside it is refused with the API's sentence "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)", at plan when known, otherwise at apply in create and update before any request; 0 inherits from the project, organization or deployment; removing it from configuration sends 0 |
 | `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the source's own Ansible run image. Not Computed: null inherits, a value set outside Terraform shows as drift; the API's 422 (another organization's image, a `tofu` image) reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
@@ -60,11 +59,16 @@ envelope (confirm exact keys against the handler at implement time).
 | `status` | string | Computed | - | - | no | `never_synced` \| `syncing` \| `successful` \| `failed` |
 | `last_sync_at` / `last_sync_error` / `last_sync_log` / `hosts_count` | (various) | Computed | - | - | no | sync-status readback |
 
+There is no `sync_schedule`: Stackweaver refuses a non-empty `sync-schedule` and never started a sync from
+it. A recurring sync is a `stackweaver_ansible_schedule` with `type = "inventory_source"`. A configuration
+that sets `sync_schedule` fails at plan with Terraform's unsupported argument error; state that holds it
+loads, because the framework ignores attributes the schema lacks.
+
 ## Wire contract
 
 - **Create:** `POST /ansible/inventories/:id/sources` - `inventory_id` comes from the **path, not the
   body**. Body attributes: `name`, `description?`, `source-type`, `credential-id?`, `config?`,
-  `sync-schedule?`, `update-on-launch?`, `update-cache-timeout?`, `overwrite?`, `overwrite-vars?`,
+  `update-on-launch?`, `update-cache-timeout?`, `overwrite?`, `overwrite-vars?`,
   `verbosity?`, `group-by-instance-id?`, `group-by-region?`, `group-by-availability-zone?`,
   `group-by-tag?`, `hostname-var?`, `instance-filters?`, `enabled?`, `sync-timeout?`, `run-image-id?`,
   `identity-binding-id?` (the two ids sent only when set). (Handler creates the source then
@@ -72,9 +76,11 @@ envelope (confirm exact keys against the handler at implement time).
 - **Read:** `GET /ansible/inventory-sources/:source_id`.
 - **Update:** `PATCH /ansible/inventory-sources/:source_id` - name/description/config/enabled/grouping/
   hostname/filters/schedule/sync-behavior in place. `credential-id: ""` clears the credential.
-  `sync-timeout` carries the planned value (0 once removed from configuration). `run-image-id` and
-  `identity-binding-id` carry the planned value when set, `""` when the plan is null and the state
-  holds a value (clears the level so it inherits), and are omitted when both are null.
+  An update sends only the attributes whose planned value is known and differs from state, so one the
+  plan left unknown is never sent as an empty value. An argument removed from the configuration plans
+  its default.
+  `run-image-id` and `identity-binding-id` carry `""` when the plan is null and the state holds a value
+  (clears the level so it inherits).
   `source-type` is **not** applied by the update handler → treat as ForceNew. `inventory_id` cannot
   be changed → ForceNew.
 - **Delete:** `DELETE /ansible/inventory-sources/:source_id` → `204`.

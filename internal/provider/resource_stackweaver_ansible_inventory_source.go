@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -60,7 +63,6 @@ type modelStackweaverAnsibleInventorySource struct {
 	GroupByTag              types.String `tfsdk:"group_by_tag"`
 	HostnameVar             types.String `tfsdk:"hostname_var"`
 	InstanceFilters         types.String `tfsdk:"instance_filters"`
-	SyncSchedule            types.String `tfsdk:"sync_schedule"`
 	Status                  types.String `tfsdk:"status"`
 	LastSyncAt              types.String `tfsdk:"last_sync_at"`
 	LastSyncError           types.String `tfsdk:"last_sync_error"`
@@ -76,16 +78,19 @@ type modelStackweaverAnsibleInventorySource struct {
 // stored normalized; credential_id maps an absent relationship to null.
 func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.AnsibleInventorySource) {
 	m.ID = types.StringValue(s.ID)
-	m.InventoryID = types.StringValue(s.InventoryID)
+	m.InventoryID = keepIDSpelling(m.InventoryID, types.StringValue(s.InventoryID))
 	m.Name = types.StringValue(s.Name)
 	m.Description = types.StringValue(s.Description)
 	m.SourceType = types.StringValue(s.Type)
 	if s.CredentialID != "" {
-		m.CredentialID = types.StringValue(s.CredentialID)
+		m.CredentialID = keepIDSpelling(m.CredentialID, types.StringValue(s.CredentialID))
 	} else {
 		m.CredentialID = types.StringNull()
 	}
-	m.Config = types.StringValue(s.Config)
+	// The same JSON in another spelling stays as configured.
+	if m.Config.IsNull() || m.Config.IsUnknown() || !jsonSemanticEqual(m.Config.ValueString(), s.Config) {
+		m.Config = types.StringValue(s.Config)
+	}
 	m.UpdateOnLaunch = types.BoolValue(s.UpdateOnLaunch)
 	m.UpdateCacheTimeout = types.Int64Value(s.UpdateCacheTimeout)
 	m.Overwrite = types.BoolValue(s.Overwrite)
@@ -97,7 +102,6 @@ func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.Ansi
 	m.GroupByTag = types.StringValue(s.GroupByTag)
 	m.HostnameVar = types.StringValue(s.HostnameVar)
 	m.InstanceFilters = types.StringValue(s.InstanceFilters)
-	m.SyncSchedule = types.StringValue(s.SyncSchedule)
 	m.Status = types.StringValue(s.Status)
 	m.LastSyncAt = types.StringValue(s.LastSyncAt)
 	m.LastSyncError = types.StringValue(s.LastSyncError)
@@ -157,6 +161,7 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Description: "Human-readable description of the source.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"source_type": schema.StringAttribute{
 				Description: "Source type: one of aws, azure, gcp, vmware, custom. Immutable - changing it forces a new source.",
@@ -173,71 +178,80 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Description: "Provider-specific configuration as a JSON string (use jsonencode). Defaults to an empty object.",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("{}"),
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1), jsonNumbersValidator{}},
 			},
 			"update_on_launch": schema.BoolAttribute{
 				Description: "Sync the source before each job run. Defaults to true.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(true),
 			},
 			"update_cache_timeout": schema.Int64Attribute{
 				Description: "Seconds a prior sync stays fresh for update-on-launch (0 = always sync). Defaults to 0.",
 				Optional:    true,
 				Computed:    true,
+				Default:     int64default.StaticInt64(0),
 			},
 			"overwrite": schema.BoolAttribute{
 				Description: "Remove source-owned hosts/groups the provider no longer reports. Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"overwrite_vars": schema.BoolAttribute{
 				Description: "Replace host vars wholesale on sync (false = merge). Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"verbosity": schema.Int64Attribute{
 				Description: "Verbosity 0-4, adds -v..-vvvv to ansible-inventory. Defaults to 0.",
 				Optional:    true,
 				Computed:    true,
+				Default:     int64default.StaticInt64(0),
 			},
 			"group_by_instance_id": schema.BoolAttribute{
 				Description: "Group discovered hosts by instance ID. Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"group_by_region": schema.BoolAttribute{
 				Description: "Group discovered hosts by region. Defaults to true.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(true),
 			},
 			"group_by_availability_zone": schema.BoolAttribute{
 				Description: "Group discovered hosts by availability zone. Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"group_by_tag": schema.StringAttribute{
 				Description: "Tag key to group discovered hosts by (e.g. \"Environment\").",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"hostname_var": schema.StringAttribute{
 				Description: "Which variable becomes the Ansible hostname. Defaults to \"public_ip\".",
 				Optional:    true,
 				Computed:    true,
+				Default:     stringdefault.StaticString("public_ip"),
 			},
 			"instance_filters": schema.StringAttribute{
 				Description: "JSON array of provider-specific instance filters.",
 				Optional:    true,
 				Computed:    true,
-			},
-			"sync_schedule": schema.StringAttribute{
-				Description: "Cron expression for scheduled sync (e.g. \"0 */6 * * *\").",
-				Optional:    true,
-				Computed:    true,
+				Default:     stringdefault.StaticString(""),
 			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the source is enabled. Disabled sources reject sync. Defaults to true.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(true),
 			},
 			"sync_timeout": schema.Int64Attribute{
 				Description: "Sync timeout in seconds, from 0 to 86400. 0, the default, inherits the timeout of the project, organization or deployment; removing it returns to 0.",
@@ -326,6 +340,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
 		return
 	}
+	if d := jsonNumbersCheck(path.Root("config"), plan.Config); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -340,7 +358,6 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		Type:                    plan.SourceType.ValueString(),
 		CredentialID:            plan.CredentialID.ValueString(),
 		Config:                  plan.Config.ValueString(),
-		SyncSchedule:            plan.SyncSchedule.ValueString(),
 		GroupByTag:              plan.GroupByTag.ValueString(),
 		HostnameVar:             plan.HostnameVar.ValueString(),
 		InstanceFilters:         plan.InstanceFilters.ValueString(),
@@ -417,6 +434,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		resp.Diagnostics.AddAttributeError(path.Root("sync_timeout"), "Invalid sync_timeout", msg)
 		return
 	}
+	if d := jsonNumbersCheck(path.Root("config"), plan.Config); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 
 	var state modelStackweaverAnsibleInventorySource
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -430,32 +451,36 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		return
 	}
 
+	// Only a known planned value that differs from state is sent, so a value another writer stored
+	// since the plan stays.
 	options := stackweaver.AnsibleInventorySourceUpdateOptions{
-		Name:                    plan.Name.ValueString(),
-		Description:             plan.Description.ValueString(),
-		Config:                  plan.Config.ValueString(),
-		SyncSchedule:            plan.SyncSchedule.ValueString(),
-		GroupByTag:              plan.GroupByTag.ValueString(),
-		HostnameVar:             plan.HostnameVar.ValueString(),
-		InstanceFilters:         plan.InstanceFilters.ValueString(),
-		UpdateOnLaunch:          boolPtr(plan.UpdateOnLaunch),
-		UpdateCacheTimeout:      int64Ptr(plan.UpdateCacheTimeout),
-		Overwrite:               boolPtr(plan.Overwrite),
-		OverwriteVars:           boolPtr(plan.OverwriteVars),
-		Verbosity:               int64Ptr(plan.Verbosity),
-		GroupByInstanceID:       boolPtr(plan.GroupByInstanceID),
-		GroupByRegion:           boolPtr(plan.GroupByRegion),
-		GroupByAvailabilityZone: boolPtr(plan.GroupByAvailabilityZone),
-		Enabled:                 boolPtr(plan.Enabled),
-		SyncTimeout:             syncTimeoutPtr(plan.SyncTimeout),
-		RunImageID:              levelRefForUpdate(plan.RunImageID, state.RunImageID),
-		IdentityBindingID:       levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID),
+		Name:                    changedStringPtr(plan.Name, state.Name),
+		Description:             changedStringPtr(plan.Description, state.Description),
+		Config:                  changedStringPtr(plan.Config, state.Config),
+		GroupByTag:              changedStringPtr(plan.GroupByTag, state.GroupByTag),
+		HostnameVar:             changedStringPtr(plan.HostnameVar, state.HostnameVar),
+		InstanceFilters:         changedStringPtr(plan.InstanceFilters, state.InstanceFilters),
+		UpdateOnLaunch:          changedBoolPtr(plan.UpdateOnLaunch, state.UpdateOnLaunch),
+		UpdateCacheTimeout:      changedInt64Ptr(plan.UpdateCacheTimeout, state.UpdateCacheTimeout),
+		Overwrite:               changedBoolPtr(plan.Overwrite, state.Overwrite),
+		OverwriteVars:           changedBoolPtr(plan.OverwriteVars, state.OverwriteVars),
+		Verbosity:               changedInt64Ptr(plan.Verbosity, state.Verbosity),
+		GroupByInstanceID:       changedBoolPtr(plan.GroupByInstanceID, state.GroupByInstanceID),
+		GroupByRegion:           changedBoolPtr(plan.GroupByRegion, state.GroupByRegion),
+		GroupByAvailabilityZone: changedBoolPtr(plan.GroupByAvailabilityZone, state.GroupByAvailabilityZone),
+		Enabled:                 changedBoolPtr(plan.Enabled, state.Enabled),
+		SyncTimeout:             changedIntPtr(plan.SyncTimeout, state.SyncTimeout),
 	}
-	// Empty/null credential_id clears the credential (switch to OIDC).
-	if plan.CredentialID.IsNull() || plan.CredentialID.ValueString() == "" {
-		options.ClearCredential = true
-	} else {
-		options.CredentialID = plan.CredentialID.ValueString()
+	if idChanged(plan.RunImageID, state.RunImageID) {
+		options.RunImageID = levelRefForUpdate(plan.RunImageID, state.RunImageID)
+	}
+	if idChanged(plan.IdentityBindingID, state.IdentityBindingID) {
+		options.IdentityBindingID = levelRefForUpdate(plan.IdentityBindingID, state.IdentityBindingID)
+	}
+	// A null or empty credential_id clears the credential (switch to OIDC).
+	if idChanged(plan.CredentialID, state.CredentialID) {
+		credential := plan.CredentialID.ValueString()
+		options.CredentialID = &credential
 	}
 
 	id := state.ID.ValueString()
@@ -466,7 +491,11 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		return
 	}
 
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	planned := plan
 	plan.applyServer(source)
+	keepKnownPlanned(&plan, planned)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
