@@ -50,6 +50,14 @@ type modelStackweaverPlatformAdmin struct {
 	Declared types.Bool   `tfsdk:"declared"`
 }
 
+// managedUserID is the id of the user in state, or "" right after an import, which knows only the address.
+func (m modelStackweaverPlatformAdmin) managedUserID() string {
+	if id := m.UserID.ValueString(); id != "" {
+		return id
+	}
+	return m.ID.ValueString()
+}
+
 // platformEmailCaseModifier keeps the prior state value of email when the configured value matches
 // it case-insensitively. The API matches email that way, so letter case never plans a replacement,
 // which with create_before_destroy would grant (already an administrator) and then revoke.
@@ -129,13 +137,11 @@ func (r *resourceStackweaverPlatformAdmin) Schema(_ context.Context, _ resource.
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"email": schema.StringAttribute{
-				Description: "Email address of the user, who must have signed in once. Compared without regard to letter case. A different address forces replacement.",
+				Description: "Email address of the user, who must have signed in once. Compared without regard to letter case. The address of a different user forces replacement.",
 				Required:    true,
 				Validators:  []validator.String{platformEmailValidator{}},
-				PlanModifiers: []planmodifier.String{
-					platformEmailCaseModifier{},
-					stringplanmodifier.RequiresReplace(),
-				},
+				// ModifyPlan decides whether a different address replaces the resource.
+				PlanModifiers: []planmodifier.String{platformEmailCaseModifier{}},
 			},
 			"user_id": schema.StringAttribute{
 				Description:   "The user's identifier.",
@@ -170,24 +176,44 @@ func platformAdminEligible(ctx context.Context, svc *stackweaver.PlatformService
 }
 
 // ModifyPlan checks a new administrator at plan time when its email is known: an unknown user, a
-// declared one and a token without the role fail the plan. A replacement is checked too, before it
-// revokes the managed user's role. With an email unknown at plan time the check is skipped and Create
-// performs it.
+// declared one and a token without the role fail the plan. A different address on an existing resource
+// is checked too, before the managed user's role is revoked: it replaces the resource, unless it is the
+// managed user's own new address, which only updates email. With an email unknown at plan time the
+// check is skipped, the resource is replaced and Create performs the check.
 func (r *resourceStackweaverPlatformAdmin) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || r.config.Stackweaver == nil {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
-	var email, managed types.String
+	var email types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
-	if !req.State.Raw.IsNull() {
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email"), &managed)...)
+	var managed modelStackweaverPlatformAdmin
+	exists := !req.State.Raw.IsNull()
+	if exists {
+		resp.Diagnostics.Append(req.State.Get(ctx, &managed)...)
 	}
-	if resp.Diagnostics.HasError() || email.IsNull() || email.IsUnknown() || strings.EqualFold(email.ValueString(), managed.ValueString()) {
+	if resp.Diagnostics.HasError() || email.IsNull() {
 		return
 	}
-	if _, summary, detail := platformAdminEligible(ctx, stackweaver.NewPlatformService(r.config.Stackweaver), email.ValueString()); summary != "" {
-		if !managed.IsNull() {
-			detail += fmt.Sprintf(" This resource manages the user whose address is now %s; to keep that user, set email to that address.", managed.ValueString())
+	if exists {
+		if email.Equal(managed.Email) {
+			return
+		}
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("email"))
+	}
+	if email.IsUnknown() || r.config.Stackweaver == nil {
+		return
+	}
+	svc := stackweaver.NewPlatformService(r.config.Stackweaver)
+	if exists {
+		u, err := svc.LookupAdminUser(ctx, email.ValueString())
+		if err == nil && u != nil && u.ID == managed.managedUserID() {
+			resp.RequiresReplace = nil
+			return
+		}
+	}
+	if _, summary, detail := platformAdminEligible(ctx, svc, email.ValueString()); summary != "" {
+		if exists {
+			detail += fmt.Sprintf(" This resource manages the user whose address is %s; to keep that user, set email to that address.", managed.Email.ValueString())
 		}
 		resp.Diagnostics.AddAttributeError(path.Root("email"), summary, detail)
 	}
@@ -250,8 +276,8 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 
 	email := state.Email.ValueString()
 	var u *stackweaver.PlatformAdminUser
-	if id := state.UserID.ValueString(); id != "" {
-		u, err = svc.ReadAdmin(ctx, id, email)
+	if id := state.managedUserID(); id != "" {
+		u, err = svc.ReadAdmin(ctx, id)
 	} else {
 		u, err = svc.LookupAdminUser(ctx, email)
 	}
@@ -267,7 +293,7 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 
 	state.ID = types.StringValue(u.ID)
 	state.UserID = types.StringValue(u.ID)
-	if !strings.EqualFold(email, u.Email) {
+	if u.Email != "" && !strings.EqualFold(email, u.Email) {
 		email = u.Email
 		state.Email = types.StringValue(email)
 	}
@@ -279,14 +305,15 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update only carries the state forward: email is the one argument, and a different address
-// replaces the resource.
+// Update records the managed user's new address; the address of a different user replaces the resource.
 func (r *resourceStackweaverPlatformAdmin) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var state modelStackweaverPlatformAdmin
+	var state, plan modelStackweaverPlatformAdmin
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	state.Email = plan.Email
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -304,7 +331,7 @@ func (r *resourceStackweaverPlatformAdmin) Delete(ctx context.Context, req resou
 		return
 	}
 
-	err = svc.RevokeAdmin(ctx, state.UserID.ValueString())
+	err = svc.RevokeAdmin(ctx, state.managedUserID())
 	switch {
 	case errors.Is(err, stackweaver.ErrPlatformAdminDeclared):
 		resp.Diagnostics.AddWarning("Platform administrator role kept",

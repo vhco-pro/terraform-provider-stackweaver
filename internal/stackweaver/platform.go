@@ -5,6 +5,7 @@ package stackweaver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -89,7 +90,8 @@ type platformListDocument[R any] struct {
 	Data []R `json:"data"`
 	Meta struct {
 		Pagination struct {
-			NextPage *int `json:"next-page"`
+			NextPage   *int `json:"next-page"`
+			TotalCount int  `json:"total-count"`
 		} `json:"pagination"`
 	} `json:"meta"`
 }
@@ -198,28 +200,49 @@ func (s *PlatformService) ListAdmins(ctx context.Context) ([]*PlatformAdminUser,
 	return out, nil
 }
 
+// adminListingAttempts bounds how often ReadAdmin reads the listing again because it changed meanwhile.
+const adminListingAttempts = 3
+
 // ReadAdmin returns the platform administrator with the user id, or nil when that user is not an
-// administrator. The API has no read by id, so it searches the administrators. email, the last known
-// address, is a second lookup for an administrator the paged listing missed because another grant
-// changed between two pages; it never answers with a different user.
-func (s *PlatformService) ReadAdmin(ctx context.Context, userID, email string) (*PlatformAdminUser, error) {
+// administrator. The API has no read by id, so it searches the administrators. They are paged by offset
+// in order of address, so a grant, a revoke or a changed address between two pages can hide one. A user
+// counts as gone only when a listing held as many different users as the API counted; after
+// adminListingAttempts incomplete ones it returns an error.
+func (s *PlatformService) ReadAdmin(ctx context.Context, userID string) (*PlatformAdminUser, error) {
 	if userID == "" {
 		return nil, errors.New("stackweaver: ReadAdmin requires a user id")
 	}
-	admins, err := s.ListAdmins(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, u := range admins {
-		if u.ID == userID {
-			return u, nil
+	query := url.Values{}
+	query.Set("filter[admin]", "true")
+	for range adminListingAttempts {
+		counts := map[int]bool{}
+		admins, err := platformCollectPages[platformAdminUserResource](s.client, "/admin/users", query, 0, func(path string) ([]byte, error) {
+			body, err := s.client.platformAdminDo(ctx, http.MethodGet, path)
+			if err != nil {
+				return nil, err
+			}
+			var page platformListDocument[json.RawMessage]
+			if err := json.Unmarshal(body, &page); err != nil {
+				return nil, fmt.Errorf("stackweaver: decode the administrator listing: %w", err)
+			}
+			counts[page.Meta.Pagination.TotalCount] = true
+			return body, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for i := range admins {
+			if admins[i].ID == userID {
+				return admins[i].toModel(), nil
+			}
+			seen[admins[i].ID] = true
+		}
+		if len(counts) == 1 && counts[len(seen)] {
+			return nil, nil
 		}
 	}
-	u, err := s.LookupAdminUser(ctx, email)
-	if err != nil || u == nil || u.ID != userID || !u.IsAdmin {
-		return nil, err
-	}
-	return u, nil
+	return nil, fmt.Errorf("stackweaver: the platform administrators changed while they were listed, so user %s could not be found or ruled out; try again", userID)
 }
 
 // GrantAdmin makes the user a platform administrator. A user who already is one counts as

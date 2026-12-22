@@ -31,7 +31,7 @@ the API's error.
 
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
-| `email` | string | Required | yes | - | no | one full address, validated at plan; a plan modifier keeps the prior value when the configured one matches it case-insensitively, so letter case never plans a replacement |
+| `email` | string | Required | when it is another user's | - | no | one full address, validated at plan; `ModifyPlan` replaces the resource unless the new address is the managed user's own; a plan modifier keeps the prior value when the configured one matches it case-insensitively, so letter case never plans a replacement |
 | `id` | string | Computed | - | - | no | the user's id |
 | `user_id` | string | Computed | - | - | no | the user's id |
 | `declared` | bool | Computed | - | - | no | true only when the deployment started declaring a managed user |
@@ -41,13 +41,16 @@ the API's error.
 - **Lookup:** `GET /admin/users?q=<email>` (case-insensitive match; one full address or 400).
 - **Plan:** when `email` is known, `ModifyPlan` looks the user up on create: a declared user and an
   unknown user are plan errors; a token without the role fails at plan with the missing-token error.
-  When `email` is unknown at plan time, create performs the same checks. A replacement gets the same
-  check at plan, before it revokes the managed user's role, and its error names that user's current
-  address.
+  When `email` is unknown at plan time, create performs the same checks. A different address on
+  an existing resource gets the same check at plan, before the managed user's role is revoked, and its
+  error names that user's address in state. The managed user's own new address updates in place, so a
+  plan without a refresh never revokes the role from the user it grants it to.
 - **Create:** lookup, refuse a declared user, then `POST /admin/users/:id/actions/grant_admin`; 400
   "User is already an administrator." counts as success.
-- **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. An administrator
-  the listing missed is kept when a lookup of the address in state answers the same user. A changed
+- **Read:** by `user_id`, found in `GET /admin/users?filter[admin]=true`, every page. The
+  listing pages by offset in order of address, so the user counts as gone only when the listing held as
+  many different users as `total-count`; after three incomplete listings the read fails and keeps the
+  resource. A changed
   address is written to `email`; a different letter case is not. After an import, which knows only the
   address, the user is looked up by it. A vanished user or a former administrator is removed from
   state; a managed user who became declared stays with `declared = true` and a warning.
