@@ -183,6 +183,19 @@ resource "stackweaver_workspace_run" "ws_run_parent" {
 
 ```
 
+With an empty apply, for example to upgrade the workspace's state after moving it to a new Terraform or OpenTofu version:
+
+```hcl
+resource "stackweaver_workspace_run" "state_upgrade" {
+  workspace_id = stackweaver_workspace.parent.id
+
+  apply {
+    manual_confirm    = false
+    allow_empty_apply = true
+  }
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -204,7 +217,12 @@ Both `apply` and `destroy` block supports:
 * `wait_for_run` - (Optional) Whether or not to wait for a run to reach completion before considering this a success. When set to `false`, the provider considers the `stackweaver_workspace_run` resource to have been created immediately after the run has been queued. When set to `true`, the provider waits for a successful apply on the target workspace to have applied successfully (or if it resulted in a no-change plan). Defaults to `true`.
 * `message` - (Optional) A custom message to associate with the run. If omitted, the default run message is used. Defaults to `Triggered by stackweaver_workspace_run resource via terraform-provider-tfe on <date>`.
 
+The `apply` block also supports:
 
+* `allow_empty_apply` - (Optional) Whether the run is applied even when its plan has no changes, for example to upgrade the workspace's state to a new Terraform or OpenTofu version. When `false`, a run whose plan has no changes finishes without an apply. Defaults to `false`.
+  * Stackweaver applies a plan with no changes itself, without a confirmation, even when `manual_confirm` is `true` or the workspace does not apply automatically.
+  * A plan with changes follows `manual_confirm` as usual.
+  * Like the other settings in the block, it takes effect when the run is created. Changing it later does not start a new run.
 
 ## Attributes Reference
 

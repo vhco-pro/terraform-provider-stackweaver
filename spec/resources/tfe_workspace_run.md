@@ -46,6 +46,7 @@ provider sends.
 | `apply/destroy.retry_backoff_min` | int | Optional | no | `1` | no | provider-side (seconds) |
 | `apply/destroy.retry_backoff_max` | int | Optional | no | `30` | no | provider-side (seconds) |
 | `apply/destroy.wait_for_run` | bool | Optional | no | `true` | no | provider-side: poll to completion; `false` = fire-and-forget (relies on server-side `auto-apply`) |
+| `apply.allow_empty_apply` | bool | Optional | no | `false` | no | Stackweaver addition, `apply` block only: `allow-empty-apply` on create, sent only when `true` |
 
 ## Wire contract
 
@@ -54,6 +55,12 @@ provider sends.
   `POST /runs/:id/actions/apply`, then poll to `applied`/`errored`. Standard go-tfe **`auto-apply`** and
   **`plan-only`** wire attrs are honored server-side (a plain go-tfe run resolves to an applyable
   `plan-and-apply`).
+- **Empty apply:** `allow_empty_apply = true` sends `allow-empty-apply: true`; otherwise the attribute is
+  left out, so the request is the one stock go-tfe sends. The server applies such a run without a
+  confirm when its plan has no changes, whatever `auto-apply` and `manual_confirm` say. With
+  `wait_for_run = true` the provider reads `allow-empty-apply` and `has-changes` from the run: when the
+  plan is empty it waits for `applied` and never calls `POST /runs/:id/actions/apply`; when the plan has
+  changes it confirms as above.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` → `is-destroy` on the
   wire.
 - **Read:** for an apply resource, `Runs.Read(id)` → `GET /runs/:id`; a destroy-only resource has no
@@ -82,6 +89,13 @@ Concrete, testable - the `implement` pipeline generates fixture assertions from 
    `POST /runs/:id/actions/apply`, and the run reaches `applied` (does not hang at `planned`).
 7. `wait_for_run = false, manual_confirm = false` fire-and-forget: the run auto-applies server-side via
    `auto-apply:true` and does not hang at `planned`.
+8. `allow_empty_apply = true` with a plan that has no changes: the run reaches **`applied`** without a
+   confirm from the provider, with `manual_confirm` `false` and `true`. Without the attribute the same
+   run ends at `planned_and_finished`.
+9. `allow_empty_apply = true` with a plan that has changes: the provider confirms the run as usual and it
+   reaches **`applied`**.
+
+Criteria 8 and 9 are `TestAccTFEWorkspaceRun_allowEmptyApply`.
 
 ## Runtime criterion
 
@@ -92,19 +106,21 @@ reaches `applied`. The apply-and-wait confirmation and the destroy path both exe
 
 ## Docs + example
 
-- Provider docs page: `docs/resources/workspace_run.md` - `workspace_id`, the `apply {}` / `destroy {}`
+- Provider docs page: `website/docs/r/workspace_run.html.markdown` - `workspace_id`, the `apply {}` / `destroy {}`
   blocks and their `manual_confirm` / `message` / `wait_for_run` / retry fields, the lifecycle-only /
-  no-import nature, and the note that `refresh` / `refresh_only` / `target_addrs` / `allow_empty_apply`
-  run options are not modelled by Stackweaver runs.
+  no-import nature, and `allow_empty_apply` in the `apply {}` block.
 - Example: `examples/resources/stackweaver_workspace_run/resource.tf` - a workspace + a
   `stackweaver_workspace_run` with `apply { manual_confirm = false }` and
   `destroy { manual_confirm = false }`.
 
 ## Divergences from upstream / TFE
 
-None (drop-in for the common `apply {}` / `destroy {}` usage with `manual_confirm` and default
-`wait_for_run = true`). The `operation` / `auto-apply-after-plan` wire bindings are Stackweaver-side
-**additive fallbacks** for the frontend and are *not* used by this resource - the provider sends stock
-go-tfe `auto-apply` / `plan-only` / `is-destroy`. `refresh`, `refresh_only`, `target_addrs`, and
-`allow_empty_apply` inside the triggered run are not yet modelled by Stackweaver runs; this resource
-does not set them, so they are documented as unsupported rather than silently dropped.
+`allow_empty_apply` in the `apply {}` block is a Stackweaver addition: upstream's resource has no such
+attribute, although go-tfe and TFE have the run option. A configuration that leaves it out behaves as
+upstream does, so the resource stays a drop-in for `apply {}` / `destroy {}` usage. The `destroy {}` block
+does not take it, because an empty destroy plan already ends the run successfully.
+
+The `operation` / `auto-apply-after-plan` wire bindings are Stackweaver-side **additive fallbacks** for
+the frontend and are *not* used by this resource - the provider sends stock go-tfe `auto-apply` /
+`plan-only` / `is-destroy`. This resource, like upstream's, has no attributes for the `refresh`,
+`refresh_only` and `target_addrs` run options.
