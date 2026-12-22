@@ -67,7 +67,7 @@ func (e *APIError) Error() string {
 
 // Config configures a native Stackweaver Client.
 type Config struct {
-	// BaseURL is the Stackweaver API base, e.g. "https://app.stackweaver.io".
+	// BaseURL is the Stackweaver API base, e.g. "https://app.stackweaver.sh".
 	BaseURL string
 	// Token is the bearer/API token used to authenticate requests.
 	Token string

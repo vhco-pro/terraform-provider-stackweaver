@@ -96,6 +96,7 @@ func Provider() *schema.Provider {
 			"token": {
 				Type:        schema.TypeString,
 				Optional:    true,
+				Sensitive:   true,
 				Description: descriptions["token"],
 			},
 
@@ -234,7 +235,7 @@ func configureClient(d *schema.ResourceData) (*client.ProviderClient, error) {
 }
 
 var descriptions = map[string]string{
-	"hostname": "The Stackweaver hostname to connect to. Defaults to app.stackweaver.io. Can also be set with the TFE_HOSTNAME environment variable.",
+	"hostname": "The Stackweaver hostname to connect to. Defaults to app.stackweaver.sh. Can also be set with the TFE_HOSTNAME environment variable.",
 	"token": "The token used to authenticate with Stackweaver. We recommend omitting\n" +
 		"the token which can be set as credentials in the CLI config file. Can also be set with the TFE_TOKEN environment variable.",
 	"ssl_skip_verify": "Whether or not to skip certificate verifications.",

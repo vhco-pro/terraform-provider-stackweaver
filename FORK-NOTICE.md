@@ -2,7 +2,7 @@
 
 `terraform-provider-stackweaver` is a **standalone provider derived from**
 [`hashicorp/terraform-provider-tfe`](https://github.com/hashicorp/terraform-provider-tfe),
-maintained by VH & Co BV for the [Stackweaver](https://stackweaver.io) platform. It is **not** an
+maintained by VH & Co BV for the [Stackweaver](https://stackweaver.sh) platform. It is **not** an
 official HashiCorp product and is not affiliated with or endorsed by HashiCorp.
 
 - **License:** Mozilla Public License 2.0 (MPL-2.0), inherited from upstream and unchanged. Upstream
