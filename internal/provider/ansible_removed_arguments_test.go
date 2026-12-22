@@ -40,7 +40,7 @@ var keptWhenRemoved = map[string]map[string]string{
 	"stackweaver_ansible_schedule": {"description": "documented: left out, the provider does not manage it"},
 }
 
-const hostGroupKept = "inventory syncs write it too, and the registry page documents that it is left alone when left out"
+const hostGroupKept = "hosts and groups are shared with inventory syncs, and the registry page documents that an argument left out is left alone"
 
 // TestAnsibleRemovedArgumentsHaveDefaults pins the rule for every Ansible resource, and that each
 // exception still names an argument that needs one.

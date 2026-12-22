@@ -66,7 +66,9 @@ resource `Read` must not assume a by-id fetch.
   An update sends only the attributes whose planned value is known and differs from state, so one the
   plan left unknown is never sent as an empty value. An argument removed from the configuration plans
   its default.
-  A removed `secret` sends `""`.
+  A removed `secret` sends `""`. A read never returns the secret, but `has-secret` tells whether one is
+  set: a secret that state does not know, for example one an earlier provider left behind, reads as a
+  marker value, so the next plan clears or sets it.
 - **Delete:** `DELETE /ansible/notification-templates/:id`.
 - **Action (not part of CRUD):** `POST /ansible/notification-templates/:id/test` - sends a test message
   through the channel. Exposed as an optional action, never a lifecycle step.

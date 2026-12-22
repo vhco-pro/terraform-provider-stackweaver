@@ -59,14 +59,15 @@ type modelStackweaverAnsiblePlaybook struct {
 	CachedAt            types.String `tfsdk:"cached_at"`
 }
 
-// modelFromPlaybook maps a native playbook into the resource model.
-func modelFromPlaybook(p *stackweaver.AnsiblePlaybook) modelStackweaverAnsiblePlaybook {
+// modelFromPlaybook maps a native playbook into the resource model. The API answers canonical ids; the
+// spelling in prior, the plan or state, stays for the same UUID.
+func modelFromPlaybook(p *stackweaver.AnsiblePlaybook, prior modelStackweaverAnsiblePlaybook) modelStackweaverAnsiblePlaybook {
 	return modelStackweaverAnsiblePlaybook{
 		ID:                  types.StringValue(p.ID),
-		ProjectID:           types.StringValue(p.ProjectID),
+		ProjectID:           keepIDSpelling(prior.ProjectID, types.StringValue(p.ProjectID)),
 		Name:                types.StringValue(p.Name),
 		Description:         types.StringValue(p.Description),
-		VCSConnectionID:     types.StringValue(p.VCSConnectionID),
+		VCSConnectionID:     keepIDSpelling(prior.VCSConnectionID, types.StringValue(p.VCSConnectionID)),
 		VCSRepository:       types.StringValue(p.VCSRepository),
 		VCSBranch:           types.StringValue(p.VCSBranch),
 		PlaybookPath:        types.StringValue(p.PlaybookPath),
@@ -249,7 +250,7 @@ func (r *resourceStackweaverAnsiblePlaybook) Create(ctx context.Context, req res
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook, plan))...)
 }
 
 // Read implements resource.Resource.
@@ -279,7 +280,7 @@ func (r *resourceStackweaverAnsiblePlaybook) Read(ctx context.Context, req resou
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook, state))...)
 }
 
 // Update implements resource.Resource.
@@ -325,7 +326,11 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromPlaybook(playbook))...)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	model := modelFromPlaybook(playbook, plan)
+	keepKnownPlanned(&model, plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }
 
 // Delete implements resource.Resource.

@@ -5,22 +5,26 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // updateDocument runs r's Update against a fake API and returns the attributes and relationships of the
-// PATCH it sent. state holds the prior values; plan overrides them. Every other attribute is null.
+// PATCH it sent. state holds the prior values; plan overrides them. Every other attribute is null. The API
+// answers a name that another writer set meanwhile, and the state after the update must still match the plan.
 func updateDocument(t *testing.T, r resource.ResourceWithConfigure, typ string, state, plan map[string]any) (attributes, relationships map[string]any) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -38,7 +42,7 @@ func updateDocument(t *testing.T, r resource.ResourceWithConfigure, typ string, 
 			attributes, relationships = doc.Data.Attributes, doc.Data.Relationships
 		}
 		w.Header().Set("Content-Type", "application/vnd.api+json")
-		_, _ = fmt.Fprintf(w, `{"data":{"id":"x-1","type":%q,"attributes":{"name":"n"}}}`, typ)
+		_, _ = fmt.Fprintf(w, `{"data":{"id":"x-1","type":%q,"attributes":{"name":"renamed by another writer","key":"renamed","category":"terraform"}}}`, typ)
 	}))
 	defer srv.Close()
 	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
@@ -67,6 +71,15 @@ func updateDocument(t *testing.T, r resource.ResourceWithConfigure, typ string, 
 	}, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("update: %v", resp.Diagnostics)
+	}
+	var want, got map[string]tftypes.Value
+	if err := errors.Join(planned.As(&want), resp.State.Raw.As(&got)); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range want {
+		if v.IsFullyKnown() && !v.Equal(got[name]) {
+			t.Errorf("%s = %s after the update, want the planned %s", name, got[name], v)
+		}
 	}
 	return attributes, relationships
 }
@@ -174,5 +187,118 @@ func TestAnsibleUpdateSendsOnlyChanges(t *testing.T) {
 				t.Errorf("relationships = %v, want %v", relationships, tc.wantRelationships)
 			}
 		})
+	}
+}
+
+// setTestPrivate gives the request or response that target points at an empty private state. The
+// framework's type is internal, so it is built through reflection.
+func setTestPrivate(t *testing.T, target any) privateSetter {
+	t.Helper()
+	field := reflect.ValueOf(target).Elem().FieldByName("Private")
+	field.Set(reflect.New(field.Type().Elem()))
+	private, ok := field.Interface().(privateSetter)
+	if !ok {
+		t.Fatalf("%T is not private state", field.Interface())
+	}
+	return private
+}
+
+// Terraform plans a replacement a second time without the prior state. A sensitive variable must not be
+// recreated without protection because the configuration leaves sensitive out.
+func TestAnsibleVariableReplacementNeedsSensitive(t *testing.T) {
+	var sr resource.SchemaResponse
+	r := &resourceStackweaverAnsibleJobTemplateVariable{}
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	for name, tc := range map[string]struct {
+		private    string
+		configured any
+		refused    bool
+	}{
+		"first create":                   {"", nil, false},
+		"was not sensitive":              {"false", nil, false},
+		"was sensitive, left out":        {"true", nil, true},
+		"was sensitive, set to true":     {"true", true, false},
+		"was sensitive, set to false":    {"true", false, false},
+		"was sensitive, unknown at plan": {"true", updateUnknown{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := updateValue(t, sr.Schema, map[string]any{"job_template_id": "t-2", "key": "k", "value": "v", "sensitive": tc.configured})
+			req := resource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: sr.Schema, Raw: raw},
+				Plan:   tfsdk.Plan{Schema: sr.Schema, Raw: raw},
+				State:  tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(raw.Type(), nil)},
+			}
+			private := setTestPrivate(t, &req)
+			if tc.private != "" {
+				if diags := private.SetKey(t.Context(), variablePrivateKey, []byte(tc.private)); diags.HasError() {
+					t.Fatal(diags)
+				}
+			}
+			resp := &resource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(t.Context(), req, resp)
+			if resp.Diagnostics.HasError() != tc.refused {
+				t.Fatalf("plan = %v, want it refused %t", resp.Diagnostics, tc.refused)
+			}
+		})
+	}
+}
+
+// The API ignores an empty value, so the update refuses it instead of recording it.
+func TestAnsibleVariableValueCannotBeEmptied(t *testing.T) {
+	r := &resourceStackweaverAnsibleJobTemplateVariable{}
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 500, "" })
+	r.config = ConfiguredClient{Stackweaver: c}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	value := func(v string) tftypes.Value {
+		return updateValue(t, sr.Schema, map[string]any{"id": "v-1", "job_template_id": "t-1", "key": "k", "value": v, "sensitive": true})
+	}
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: value("v")}}
+	r.Update(t.Context(), resource.UpdateRequest{State: tfsdk.State{Schema: sr.Schema, Raw: value("v")}, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("")}}, resp)
+	if !resp.Diagnostics.HasError() || len(api.seen()) != 0 || !resp.State.Raw.Equal(value("v")) {
+		t.Fatalf("update = %v after %v, want an error, no request and the state unchanged", resp.Diagnostics, api.seen())
+	}
+}
+
+// Reads tell only whether a secret is set. State must differ from the configuration when Stackweaver holds
+// a secret that state does not know, or holds none where state has one.
+func TestNotificationSecretState(t *testing.T) {
+	null, known, empty, marker := types.StringNull(), types.StringValue("s"), types.StringValue(""), types.StringValue(notificationSecretUnknown)
+	for name, tc := range map[string]struct {
+		prior types.String
+		set   bool
+		want  types.String
+	}{
+		"none anywhere":                 {null, false, null},
+		"known":                         {known, true, known},
+		"removed outside Terraform":     {known, false, null},
+		"left behind or imported":       {null, true, marker},
+		"configured empty, none stored": {empty, false, empty},
+		"configured empty, one stored":  {empty, true, marker},
+		"still unknown":                 {marker, true, marker},
+		"unknown one removed":           {marker, false, null},
+	} {
+		if got := notificationSecretState(tc.prior, tc.set); !got.Equal(tc.want) {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// The API answers canonical ids and JSON; the configured spelling of the same value stays.
+func TestAnsibleSourceKeepsSpelling(t *testing.T) {
+	const id = "a128bbf5-a525-4142-a7d7-ca44cfdc9ab2"
+	upper := strings.ToUpper(id)
+	m := modelStackweaverAnsibleInventorySource{InventoryID: types.StringValue(upper), CredentialID: types.StringValue(upper), Config: types.StringValue(`{ "b": 1, "a": [2] }`)}
+	m.applyServer(&stackweaver.AnsibleInventorySource{InventoryID: id, CredentialID: id, Config: `{"a":[2],"b":1}`})
+	if m.InventoryID.ValueString() != upper || m.CredentialID.ValueString() != upper || m.Config.ValueString() != `{ "b": 1, "a": [2] }` {
+		t.Errorf("model = %s %s %s, want the configured spellings", m.InventoryID, m.CredentialID, m.Config)
+	}
+	m.applyServer(&stackweaver.AnsibleInventorySource{InventoryID: id, Config: `{"a":[3]}`})
+	if !m.CredentialID.IsNull() || m.Config.ValueString() != `{"a":[3]}` {
+		t.Errorf("model = %s %s, want the API's changed values", m.CredentialID, m.Config)
+	}
+	p := modelFromPlaybook(&stackweaver.AnsiblePlaybook{ProjectID: id, VCSConnectionID: id}, modelStackweaverAnsiblePlaybook{ProjectID: types.StringValue(upper), VCSConnectionID: types.StringValue(upper)})
+	if p.ProjectID.ValueString() != upper || p.VCSConnectionID.ValueString() != upper {
+		t.Errorf("playbook = %s %s, want the configured spellings", p.ProjectID, p.VCSConnectionID)
 	}
 }

@@ -58,7 +58,7 @@ The following arguments are supported:
 * `description` - (Optional) Human-readable description of the variable. Removing it keeps the stored description, because Stackweaver does not accept an empty one.
 * `category` - (Optional) Variable category, either `env` (default) or `terraform`.
 * `hcl` - (Optional) Whether the value is HCL. Carried for Stackweaver compatibility; not used for Ansible execution. Defaults to `false`.
-* `sensitive` - (Optional) Whether the value is sensitive. When `true`, the server encrypts it at rest and masks it on read. Defaults to `false`. Removing the argument from a sensitive variable keeps it sensitive; set `sensitive = false` to store and show the value in clear.
+* `sensitive` - (Optional) Whether the value is sensitive. When `true`, the server encrypts it at rest and masks it on read. Defaults to `false`. Removing the argument from a sensitive variable keeps it sensitive; set `sensitive = false` to store and show the value in clear. Set the argument before you replace a sensitive variable, for example by moving it to another job template.
 
 ## Attributes Reference
 

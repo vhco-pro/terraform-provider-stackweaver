@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -29,6 +32,7 @@ var (
 	_ resource.Resource                = &resourceStackweaverAnsibleJobTemplateVariable{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleJobTemplateVariable{}
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleJobTemplateVariable{}
+	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleJobTemplateVariable{}
 )
 
 // NewAnsibleJobTemplateVariableResource is the factory registered in
@@ -160,6 +164,35 @@ func modelFromVariable(v *stackweaver.AnsibleJobTemplateVariable, configuredValu
 	}
 }
 
+// variablePrivateKey names the private state entry Create, Read and Update write: whether the variable is
+// sensitive. Terraform hands it to the second plan call of a replacement, which has no prior state.
+const variablePrivateKey = "sensitive"
+
+// variableSetPrivate records whether the variable is sensitive. A response that a unit test builds by hand
+// has no private state, and is skipped.
+func variableSetPrivate(ctx context.Context, private privateSetter, sensitive bool) diag.Diagnostics {
+	if v := reflect.ValueOf(private); !v.IsValid() || v.IsNil() {
+		return nil
+	}
+	return private.SetKey(ctx, variablePrivateKey, []byte(strconv.FormatBool(sensitive)))
+}
+
+// ModifyPlan refuses to replace a sensitive variable while the configuration leaves sensitive out: a new
+// variable without it is not sensitive.
+func (r *resourceStackweaverAnsibleJobTemplateVariable) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+		return
+	}
+	var configured types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("sensitive"), &configured)...)
+	was, d := req.Private.GetKey(ctx, variablePrivateKey)
+	resp.Diagnostics.Append(d...)
+	if !resp.Diagnostics.HasError() && configured.IsNull() && string(was) == "true" {
+		resp.Diagnostics.AddAttributeError(path.Root("sensitive"), "Set sensitive to replace this variable",
+			"The variable is sensitive, the configuration does not say so, and this plan replaces it. Set sensitive = true to keep the new variable sensitive, or sensitive = false to store its value in clear.")
+	}
+}
+
 // Create implements resource.Resource.
 func (r *resourceStackweaverAnsibleJobTemplateVariable) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan modelStackweaverAnsibleJobTemplateVariable
@@ -192,6 +225,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Create(ctx context.Conte
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromVariable(variable, plan.Value))...)
+	resp.Diagnostics.Append(variableSetPrivate(ctx, resp.Private, variable.Sensitive)...)
 }
 
 // Read implements resource.Resource.
@@ -223,6 +257,7 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Read(ctx context.Context
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromVariable(variable, state.Value))...)
+	resp.Diagnostics.Append(variableSetPrivate(ctx, resp.Private, variable.Sensitive)...)
 }
 
 // Update implements resource.Resource.
@@ -245,6 +280,12 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 		return
 	}
 
+	if plan.Value.ValueString() == "" && state.Value.ValueString() != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("value"), "The value cannot be emptied",
+			"Stackweaver keeps the stored value when it is sent an empty one. Delete the variable, or give it another value.")
+		return
+	}
+
 	// Only a known planned value that differs from state is sent.
 	options := stackweaver.AnsibleJobTemplateVariableUpdateOptions{
 		Key:         changedStringPtr(plan.Key, state.Key),
@@ -264,7 +305,12 @@ func (r *resourceStackweaverAnsibleJobTemplateVariable) Update(ctx context.Conte
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, modelFromVariable(variable, plan.Value))...)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	model := modelFromVariable(variable, plan.Value)
+	keepKnownPlanned(&model, plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(variableSetPrivate(ctx, resp.Private, variable.Sensitive)...)
 }
 
 // Delete implements resource.Resource.

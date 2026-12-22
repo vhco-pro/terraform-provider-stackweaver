@@ -65,7 +65,8 @@ The following arguments are supported:
 * `secret` - (Optional, Sensitive) The channel's single sensitive value (webhook basic-auth password /
   SMTP password). Terraform keeps it in state; Stackweaver stores it encrypted, and notification template
   reads never return it, so a refresh keeps the value from state and Terraform does not report drift on it.
-  Removing the argument deletes the stored value.
+  Removing the argument deletes the stored value. If Stackweaver holds a secret that Terraform does not
+  know, for example after an import, the next plan replaces it with yours or deletes it.
 
 ## Attributes Reference
 

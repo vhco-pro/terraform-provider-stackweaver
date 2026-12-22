@@ -191,14 +191,13 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Read(ctx context.Contex
 		return
 	}
 
-	// secret is never returned by reads: preserve the prior state value.
 	newState := modelStackweaverAnsibleNotificationTemplate{
 		ID:          types.StringValue(template.ID),
 		Name:        types.StringValue(template.Name),
 		Description: types.StringValue(template.Description),
 		Type:        types.StringValue(template.Type),
 		Config:      refreshJSONState(state.Config, template.Config),
-		Secret:      state.Secret,
+		Secret:      notificationSecretState(state.Secret, template.HasSecret),
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, newState)...)
 }
@@ -253,6 +252,9 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 	}
 
 	newState := r.modelFromTemplate(template, plan.Config, plan.Secret)
+	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
+	// one does not fail the apply; the next refresh shows it.
+	keepKnownPlanned(&newState, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, newState)...)
 }
 
@@ -285,6 +287,22 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) ImportState(ctx context
 
 // modelFromTemplate builds resource state after a write, echoing the configured
 // config/secret so the result matches the plan exactly.
+// notificationSecretUnknown is the secret in state when Stackweaver holds one that state does not know. It
+// differs from every configuration, a missing secret included, so the plan sets or clears the stored one.
+const notificationSecretUnknown = "(set outside this Terraform state)"
+
+// notificationSecretState is secret after a read. Reads never return the value, only whether one is set:
+// a known value stays while one is, and goes when none is.
+func notificationSecretState(prior types.String, set bool) types.String {
+	switch {
+	case !set && prior.ValueString() != "":
+		return types.StringNull()
+	case set && prior.ValueString() == "":
+		return types.StringValue(notificationSecretUnknown)
+	}
+	return prior
+}
+
 func (r *resourceStackweaverAnsibleNotificationTemplate) modelFromTemplate(t *stackweaver.AnsibleNotificationTemplate, planConfig, planSecret types.String) modelStackweaverAnsibleNotificationTemplate {
 	return modelStackweaverAnsibleNotificationTemplate{
 		ID:          types.StringValue(t.ID),

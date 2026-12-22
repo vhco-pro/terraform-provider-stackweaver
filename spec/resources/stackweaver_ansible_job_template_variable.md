@@ -43,7 +43,7 @@ job-template id comes from the URL path, not the body.
 | `description` | string | Optional | no | `""` | no | |
 | `category` | string | Optional+Computed | no | `env` | no | `env` \| `terraform`; defaults to `env` for Ansible |
 | `hcl` | bool | Optional | no | `false` | no | TFE-compat; not used for Ansible execution |
-| `sensitive` | bool | Optional | no | `false` | no | when true, server encrypts at rest and masks on read; removing the argument keeps the variable as it is (`UseStateForUnknown`), because a default of `false` would store and show a secret in clear |
+| `sensitive` | bool | Optional | no | `false` | no | when true, server encrypts at rest and masks on read; removing the argument keeps the variable as it is (`UseStateForUnknown`), because a default of `false` would store and show a secret in clear; a plan that replaces a sensitive variable without the argument fails |
 | `created_at` / `updated_at` | string (rfc3339) | Computed | - | - | no | present on the model; confirm surfacing at implement time |
 
 The `encrypted` model field is an internal at-rest flag driven by `sensitive`; it is not a

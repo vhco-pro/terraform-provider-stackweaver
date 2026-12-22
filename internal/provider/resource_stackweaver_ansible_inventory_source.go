@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -78,16 +79,19 @@ type modelStackweaverAnsibleInventorySource struct {
 // stored normalized; credential_id maps an absent relationship to null.
 func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.AnsibleInventorySource) {
 	m.ID = types.StringValue(s.ID)
-	m.InventoryID = types.StringValue(s.InventoryID)
+	m.InventoryID = keepIDSpelling(m.InventoryID, types.StringValue(s.InventoryID))
 	m.Name = types.StringValue(s.Name)
 	m.Description = types.StringValue(s.Description)
 	m.SourceType = types.StringValue(s.Type)
 	if s.CredentialID != "" {
-		m.CredentialID = types.StringValue(s.CredentialID)
+		m.CredentialID = keepIDSpelling(m.CredentialID, types.StringValue(s.CredentialID))
 	} else {
 		m.CredentialID = types.StringNull()
 	}
-	m.Config = types.StringValue(s.Config)
+	// The same JSON in another spelling stays as configured.
+	if m.Config.IsNull() || m.Config.IsUnknown() || !jsonSemanticEqual(m.Config.ValueString(), s.Config) {
+		m.Config = types.StringValue(s.Config)
+	}
 	m.UpdateOnLaunch = types.BoolValue(s.UpdateOnLaunch)
 	m.UpdateCacheTimeout = types.Int64Value(s.UpdateCacheTimeout)
 	m.Overwrite = types.BoolValue(s.Overwrite)
@@ -177,6 +181,7 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("{}"),
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"update_on_launch": schema.BoolAttribute{
 				Description: "Sync the source before each job run. Defaults to true.",

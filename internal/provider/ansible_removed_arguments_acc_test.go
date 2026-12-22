@@ -294,6 +294,7 @@ func TestAccStackweaverAnsibleNotificationTemplate_removedSecret(t *testing.T) {
 	}
 	testAccStackweaverPreCheck(t)
 	name := testAccName("secret")
+	var id string
 	step := func(argument string, want bool) resource.TestStep {
 		return resource.TestStep{
 			Config: fmt.Sprintf(`
@@ -305,7 +306,7 @@ resource "stackweaver_ansible_notification_template" "t" {
 }
 `, name, argument),
 			Check: func(s *terraform.State) error {
-				id := s.RootModule().Resources["stackweaver_ansible_notification_template.t"].Primary.ID
+				id = s.RootModule().Resources["stackweaver_ansible_notification_template.t"].Primary.ID
 				doc := testAccAPI(t, "GET", "/organizations/"+testAccOrganization()+"/ansible/notification-templates", nil)
 				list, _ := doc["data"].([]any)
 				for _, item := range list {
@@ -323,6 +324,19 @@ resource "stackweaver_ansible_notification_template" "t" {
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps:                    []resource.TestStep{step(`secret = "tf-acc-not-a-secret"`, true), step("", false)},
+		Steps: []resource.TestStep{
+			step(`secret = "tf-acc-not-a-secret"`, true),
+			step("", false),
+			{
+				// A secret that state does not know, as an earlier provider's removal left behind.
+				PreConfig: func() {
+					testAccAPI(t, "PATCH", "/ansible/notification-templates/"+id, map[string]any{"data": map[string]any{
+						"type": "ansible-notification-templates", "attributes": map[string]any{"secret": "left-behind"},
+					}})
+				},
+				Config: step("", false).Config,
+				Check:  step("", false).Check,
+			},
+		},
 	})
 }
