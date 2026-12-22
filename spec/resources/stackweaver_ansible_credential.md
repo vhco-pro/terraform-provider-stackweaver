@@ -68,7 +68,7 @@ Provider consequences:
 | `username` | string | Optional | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
-| `azure_subscription_id` | string | Optional | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
+| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); the schema default makes an omitted or null attribute plan as `""`, which clears it; a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
@@ -95,8 +95,10 @@ Provider consequences:
   `201`, `type: ansible-credentials`.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
-- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets/ssh-options and
-  `project` relationship in place. `credential-type` is **not** accepted by the update handler → ForceNew.
+- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets/ssh-options,
+  `azure-tenant-id`, `azure-client-id`, `azure-subscription-id` and the `project` relationship in
+  place. Create leaves `azure-subscription-id` out when it is empty; every update sends it, and an
+  empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew.
 - **Delete:** `DELETE /ansible/credentials/:id` → `204`; returns **`409`** if the credential is still
   referenced by a job template, job, or inventory source.
 - **JSON:API type:** `ansible-credentials`. Response `relationships` always includes `organization`;

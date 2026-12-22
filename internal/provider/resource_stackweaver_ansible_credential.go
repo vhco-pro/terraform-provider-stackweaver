@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -168,9 +169,11 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Computed:    true,
 			},
 			"azure_subscription_id": schema.StringAttribute{
-				Description: "Azure subscription ID (readable, not a secret). Jobs receive it as AZURE_SUBSCRIPTION_ID and ARM_SUBSCRIPTION_ID, so tasks can omit subscription_id.",
+				Description: "Azure subscription ID (readable, not a secret). Jobs receive it as AZURE_SUBSCRIPTION_ID and ARM_SUBSCRIPTION_ID, so tasks can omit subscription_id. Removing it from the configuration clears it.",
 				Optional:    true,
 				Computed:    true,
+				// Without a default, an attribute removed from the configuration keeps its prior value.
+				Default: stringdefault.StaticString(""),
 			},
 			"ssh_port": schema.Int64Attribute{
 				Description: "SSH port for host access. Defaults to 22.",

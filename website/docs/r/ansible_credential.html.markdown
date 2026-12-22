@@ -119,6 +119,7 @@ The following arguments are supported:
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
 * `azure_subscription_id` - (Optional) Azure subscription ID (not a secret). Jobs receive it as
   `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID`, so tasks can omit `subscription_id`.
+  Removing it from the configuration clears it.
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.

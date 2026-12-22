@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// The subscription ID of an Azure credential is sent on create only when set, always on update, so
-// removing it from configuration clears it, and read back from the answer.
+// The subscription ID of an Azure credential is sent on create only when set, sent on every update
+// (an empty value clears it), and read back from the answer.
 func TestAnsibleCredentialAzureSubscriptionID(t *testing.T) {
 	const subscription = "33333333-3333-3333-3333-333333333333"
 	var sent map[string]any

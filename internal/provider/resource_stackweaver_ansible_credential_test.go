@@ -104,7 +104,9 @@ resource "stackweaver_ansible_credential" "reg" {
 }
 
 // TestAccStackweaverAnsibleCredential_azureSubscription applies an Azure credential with a
-// subscription ID, changes it, imports it, and clears it with an empty string.
+// subscription ID, changes it, imports it, and clears it each way a configuration can: without the
+// attribute, with null and with an empty string. The framework fails a step whose next plan is not
+// empty.
 func TestAccStackweaverAnsibleCredential_azureSubscription(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -112,29 +114,33 @@ func TestAccStackweaverAnsibleCredential_azureSubscription(t *testing.T) {
 	testAccStackweaverPreCheck(t)
 	addr := "stackweaver_ansible_credential.az"
 	name := testAccName("azure")
-	step := func(subscription string) resource.TestStep {
+	step := func(argument, want string) resource.TestStep {
 		return resource.TestStep{
 			Config: fmt.Sprintf(`
 resource "stackweaver_ansible_credential" "az" {
-  organization          = %q
-  name                  = %q
-  credential_type       = "azure"
-  azure_tenant_id       = "22222222-2222-2222-2222-222222222222"
-  azure_client_id       = "11111111-1111-1111-1111-111111111111"
-  azure_client_secret   = "tf-acc-not-a-secret"
-  azure_subscription_id = %q
+  organization        = %q
+  name                = %q
+  credential_type     = "azure"
+  azure_tenant_id     = "22222222-2222-2222-2222-222222222222"
+  azure_client_id     = "11111111-1111-1111-1111-111111111111"
+  azure_client_secret = "tf-acc-not-a-secret"
+  %s
 }
-`, testAccOrganization(), name, subscription),
+`, testAccOrganization(), name, argument),
 			ConfigStateChecks: []statecheck.StateCheck{
-				statecheck.ExpectKnownValue(addr, tfjsonpath.New("azure_subscription_id"), knownvalue.StringExact(subscription)),
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("azure_subscription_id"), knownvalue.StringExact(want)),
 			},
 		}
 	}
+	set := func(id string) resource.TestStep {
+		return step(fmt.Sprintf("azure_subscription_id = %q", id), id)
+	}
+	const first, second = "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
-			step("33333333-3333-3333-3333-333333333333"),
-			step("44444444-4444-4444-4444-444444444444"),
+			set(first),
+			set(second),
 			{
 				ResourceName:            addr,
 				ImportState:             true,
@@ -142,7 +148,11 @@ resource "stackweaver_ansible_credential" "az" {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"azure_client_secret", "project_id"},
 			},
-			step(""),
+			step("", ""),
+			set(first),
+			step("azure_subscription_id = null", ""),
+			set(second),
+			step(`azure_subscription_id = ""`, ""),
 		},
 	})
 }
