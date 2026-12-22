@@ -330,6 +330,9 @@ func (r *resourceStackweaverPlatformAdmin) Read(ctx context.Context, req resourc
 	if u == nil || !u.IsAdmin {
 		tflog.Debug(ctx, fmt.Sprintf("%s is no longer a platform administrator", email))
 		resp.State.RemoveResource(ctx)
+		// An in-place plan can have left the entry of ModifyPlan in state, and the plan that follows is a
+		// create, which must not look like a replacement.
+		resp.Diagnostics.Append(platformAdminSetPrivate(ctx, resp.Private, "")...)
 		return
 	}
 

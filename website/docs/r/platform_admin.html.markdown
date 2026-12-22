@@ -51,10 +51,11 @@ has it, the plan shows the role moving to that user; if nobody has it, the plan 
 Replacing the resource without changing the user, with `-replace` or `replace_triggered_by`, fails at plan,
 because it could revoke the role that it grants. Leave this resource out of such triggers.
 
-When one apply grants a user the role and also destroys another object for the same user, the user keeps the
+When an apply grants a user the role before it destroys another object for the same user, the user keeps the
 role and the destroy shows a warning. This covers a tainted resource with `create_before_destroy`. It works
 only when the same provider configuration handles both and the apply is not interrupted between them.
-Otherwise the user can lose the role, and an apply with a token that still has the role grants it again.
+Otherwise the user can lose the role. A new plan with a refresh then shows the grant, and applying it with a
+token that still has the role restores it.
 
 Terraform replaces a tainted resource without that check at plan. Without `create_before_destroy` it revokes
 the role first, so if the provider uses that user's own token, it cannot grant the role again. Run

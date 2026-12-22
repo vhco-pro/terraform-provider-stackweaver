@@ -375,9 +375,13 @@ func TestPlatformAdminReadRemovesFormerAdministrator(t *testing.T) {
 			s := platformAdminTestSchema(t)
 			state := platformAdminTestState(t, s, "ops@example.com", "u-1", false)
 			resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: state}}
+			platformAdminTestSetPrivate(t, resp, "u-1")
 			r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: state}}, resp)
 			if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
 				t.Fatalf("read = %v, null state %t; want the resource removed", resp.Diagnostics, resp.State.Raw.IsNull())
+			}
+			if raw, diags := resp.Private.GetKey(context.Background(), platformAdminPrivateKey); diags.HasError() || string(raw) != `""` {
+				t.Errorf("private entry %s, %v; want it cleared, so the next create is no replacement", raw, diags)
 			}
 		})
 	}
