@@ -258,8 +258,8 @@ func TestAccStackweaverAnsibleCredential_adoptExisting(t *testing.T) {
 			org, credential := testAccOrganization(), testAccName("adopt-"+name)
 			id := testAccCreate(t, "/organizations/"+org+"/ansible/credentials", "ansible-credentials", map[string]any{
 				"name":                  credential,
-				"credential-type":       "machine-ssh",
-				"password":              "tf-acc-not-a-secret",
+				"credential-type":       "azure",
+				"azure-client-secret":   "tf-acc-not-a-secret",
 				"description":           "set outside Terraform",
 				"username":              "deploy",
 				"azure-tenant-id":       "22222222-2222-2222-2222-222222222222",
@@ -272,7 +272,7 @@ func TestAccStackweaverAnsibleCredential_adoptExisting(t *testing.T) {
 resource "stackweaver_ansible_credential" "adopted" {
   organization    = %q
   name            = %q
-  credential_type = "machine-ssh"
+  credential_type = "azure"
   %s
 }
 `, org, credential, tc.arguments)

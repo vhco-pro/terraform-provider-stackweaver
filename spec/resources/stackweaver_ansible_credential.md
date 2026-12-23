@@ -68,7 +68,7 @@ Provider consequences:
 | `username` | string | Optional+Computed | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
-| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set |
+| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set; the API refuses a value that is not a UUID or a credential of another type |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
