@@ -166,9 +166,11 @@ The following arguments are supported:
 -> **The scope is not reset.** Removing `project_id` or `organization_wide` from the configuration leaves the
 credential where it is. To move it, set the other argument or another project. A change of `credential_type`
 creates a new credential: if the old one served another project than `default`, or the whole organization, the
-plan asks you to set the scope of the new one.
+plan asks you to set the scope of the new one. Terraform does not give the provider the old scope of a tainted
+credential, so set `project_id` or `organization_wide` before you replace one. Otherwise it goes to the
+`default` project.
 
--> **Deleting a project.** Stackweaver refuses to delete a project that still has Ansible credentials. To
+-> **Deleting a project.** Newer Stackweaver versions refuse to delete a project that still has Ansible credentials. To
 destroy both together, let `project_id` refer to the project resource, so that Terraform deletes the
 credential first. With a written-out ID, or without `project_id`, the order is not certain.
 
