@@ -68,7 +68,8 @@ func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/organizations/acme":
 		_, _ = w.Write([]byte(`{"data":{"id":"acme","type":"organizations","attributes":{"external-id":"` + testAcmeOrgID + `"}}}`))
 	default:
-		http.NotFound(w, r)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found","detail":"resource not found"}]}`))
 	}
 }
 
