@@ -279,6 +279,9 @@ on one of them, the next plan moves it back to that project, and the other proje
 To keep it organization-wide, replace `project_id` with `organization_wide = true`. A configuration that sets
 neither plans no change.
 
+That Stackweaver version also refuses to delete a project that still has Ansible credentials. Let `project_id`
+refer to the project resource instead of writing the ID out, so that a destroy removes the credential first.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

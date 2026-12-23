@@ -5,8 +5,11 @@ package provider
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -18,6 +21,9 @@ import (
 const credentialScopeAddr = "stackweaver_ansible_credential.t"
 
 func credentialScopeConfig(name, arguments string) string {
+	if !strings.Contains(arguments, "credential_type") {
+		arguments += credentialScopeType("vault")
+	}
 	return fmt.Sprintf(`
 resource "stackweaver_project" "p" {
   organization = %[1]q
@@ -26,11 +32,14 @@ resource "stackweaver_project" "p" {
 resource "stackweaver_ansible_credential" "t" {
   organization    = %[1]q
   name            = %[2]q
-  credential_type = "vault"
-  vault_password  = "tf-acc-not-a-secret"
   %[3]s
 }
 `, testAccOrganization(), name, arguments)
+}
+
+// credentialScopeType is the type and secret of the credential; another type replaces it.
+func credentialScopeType(typ string) string {
+	return fmt.Sprintf("\n  credential_type = %q\n  %s = \"tf-acc-not-a-secret\"", typ, map[string]string{"vault": "vault_password", "ssh": "password"}[typ])
 }
 
 // credentialScopeStep applies arguments, expects action and wants the credential organization-wide or not.
@@ -135,6 +144,66 @@ func TestAccStackweaverAnsibleCredential_scopeUpgrade(t *testing.T) {
 				Config:                   config,
 				ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(credentialScopeAddr, plancheck.ResourceActionNoop)}},
 			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleCredential_scopeReplacement replaces a credential whose scope arguments were
+// deleted: the plan refuses to move it to the default project, and one that was there is replaced. A project
+// ID that turns out empty at apply is refused.
+func TestAccStackweaverAnsibleCredential_scopeReplacement(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	name := testAccName("scope-replace")
+	const project = "project_id = stackweaver_project.p.id"
+	step := func(arguments, typ string, action plancheck.ResourceActionType, wide bool) resource.TestStep {
+		return credentialScopeStep(t, name, arguments+credentialScopeType(typ), action, wide)
+	}
+	inProject := func(s resource.TestStep) resource.TestStep {
+		s.ConfigStateChecks = append(s.ConfigStateChecks, statecheck.CompareValuePairs(
+			credentialScopeAddr, tfjsonpath.New("project_id"), "stackweaver_project.p", tfjsonpath.New("id"), compare.ValuesSame()))
+		return s
+	}
+	refused := func(typ string) resource.TestStep {
+		return resource.TestStep{Config: credentialScopeConfig(name, credentialScopeType(typ)), ExpectError: regexp.MustCompile("Set the scope of the new credential")}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			inProject(step(project, "vault", plancheck.ResourceActionCreate, false)),
+			inProject(step("", "vault", plancheck.ResourceActionNoop, false)),
+			refused("ssh"),
+			inProject(step(project, "ssh", plancheck.ResourceActionReplace, false)),
+			step("organization_wide = true", "ssh", plancheck.ResourceActionUpdate, true),
+			refused("vault"),
+			step("organization_wide = true", "vault", plancheck.ResourceActionReplace, true),
+			step("organization_wide = false", "ssh", plancheck.ResourceActionReplace, false),
+			step("", "vault", plancheck.ResourceActionReplace, false),
+			{
+				Config: credentialScopeConfig(name, "project_id = terraform_data.empty.output"+credentialScopeType("ssh")) + `
+resource "terraform_data" "empty" {
+  input = ""
+}
+`,
+				ExpectError: regexp.MustCompile("(?i)project_id"),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleCredential_destroyWithProject destroys a project together with a credential that
+// refers to it. Stackweaver refuses to delete a project with credentials, so the order matters.
+func TestAccStackweaverAnsibleCredential_destroyWithProject(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			credentialScopeStep(t, testAccName("scope-destroy"), "project_id = stackweaver_project.p.id", plancheck.ResourceActionCreate, false),
 		},
 	})
 }

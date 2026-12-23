@@ -5,6 +5,7 @@ package stackweaver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -252,6 +253,27 @@ func (s *AnsibleCredentialsService) Read(ctx context.Context, id string) (*Ansib
 	}
 
 	return s.decode(body)
+}
+
+// IsDefaultProject reports whether the project id is the one a credential created without a project goes to.
+// A project that no longer exists is not.
+func (s *AnsibleCredentialsService) IsDefaultProject(ctx context.Context, id string) (bool, error) {
+	body, err := s.client.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(id), nil)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var project struct {
+		Attributes struct {
+			Name string `json:"name"`
+		} `json:"attributes"`
+	}
+	if err := s.client.jsonapi.Unmarshal(body, &project); err != nil {
+		return false, err
+	}
+	return project.Attributes.Name == "default", nil
 }
 
 // Update updates the credential identified by id.

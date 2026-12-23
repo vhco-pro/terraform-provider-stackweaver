@@ -87,7 +87,8 @@ Provider consequences:
 | `has_become_password` | bool | Computed | - | - | no | presence readback |
 
 Each default is set in the schema, so an argument that is omitted or null plans as its default. Removing
-an argument from the configuration therefore resets it.
+an argument from the configuration therefore resets it. `project_id` and `organization_wide` have no
+default and stay as they are.
 
 ## Wire contract
 
@@ -127,7 +128,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
    `organization` forces recreate.
 5. `project_id` can be set/changed in place without recreate, and so can `organization_wide`. A write sends the
    project relationship only when the scope changes.
-6. Removing either argument plans no change.
+6. Removing either argument plans no change. A replacement in the same organization that names no project is
+   refused at plan when the old credential served another project than `default`, or the whole organization
+   (unless `organization_wide = false`). Terraform plans the new object once more at apply without the prior
+   scope, so the provider cannot carry the scope over itself.
 7. `destroy` removes it; a subsequent `GET /ansible/credentials/:id` returns 404; attempting to
    `destroy` a credential still attached to a job template / inventory source surfaces the `409`.
 

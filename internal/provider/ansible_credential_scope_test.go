@@ -157,6 +157,8 @@ func TestCredentialScopeWrites(t *testing.T) {
 		"create in the default project": {api: credentialScopeAPI{}, create: true, project: unknown, wide: unknown, sent: "absent", stateProject: scopeProjectB, stateWide: false},
 		"create in a project":           {api: credentialScopeAPI{}, create: true, project: scopeProjectA, wide: false, sent: scopeProjectA, stateProject: scopeProjectA, stateWide: false},
 		"create organization-wide":      {api: credentialScopeAPI{}, create: true, wide: true, sent: "null", stateWide: true},
+		"empty project at apply":        {api: credentialScopeAPI{}, create: true, project: "", wide: false, fails: true},
+		"state of an earlier provider":  {api: credentialScopeAPI{}, priorProject: scopeProjectA, project: scopeProjectA, wide: false, sent: scopeProjectA, stateProject: scopeProjectA, stateWide: false},
 		"both, one known at apply":      {api: credentialScopeAPI{}, create: true, project: scopeProjectA, wide: true, fails: true},
 		"unrelated edit, project":       {api: credentialScopeAPI{project: scopeProjectA}, priorProject: scopeProjectA, priorWide: false, project: scopeProjectA, wide: false, sent: "absent", stateProject: scopeProjectA, stateWide: false},
 		"unrelated edit, wide":          {api: credentialScopeAPI{}, priorWide: true, wide: true, sent: "absent", stateWide: true},
@@ -233,6 +235,60 @@ func TestCredentialScopeRead(t *testing.T) {
 			resp.Diagnostics.Append(resp.State.Get(t.Context(), &m)...)
 			if resp.Diagnostics.HasError() || !m.ProjectID.Equal(tc.project) || m.OrganizationWide.ValueBool() != tc.wide || m.OrganizationWide.IsNull() {
 				t.Errorf("read = %v: project %s, organization-wide %s; want %s, %t", resp.Diagnostics, m.ProjectID, m.OrganizationWide, tc.project, tc.wide)
+			}
+		})
+	}
+}
+
+// Terraform plans a replacement a second time without the prior state. A replacement that names no project
+// would go to the default project, so it is refused unless the old credential was there.
+func TestCredentialScopeReplacement(t *testing.T) {
+	unknown := updateUnknown{}
+	for name, tc := range map[string]struct {
+		priorProject, priorWide any
+		organization            string
+		wide                    any // configured
+		wantProject, wantWide   any
+		refused                 bool
+	}{
+		"in a project":               {scopeProjectA, false, "acme", nil, nil, nil, true},
+		"in the default project":     {scopeProjectB, false, "acme", nil, unknown, unknown, false},
+		"in a project that is gone":  {"cccccccc-0000-4000-8000-000000000003", false, "acme", nil, nil, nil, true},
+		"organization-wide":          {nil, true, "acme", nil, nil, nil, true},
+		"wide set to false":          {nil, true, "acme", false, unknown, false, false},
+		"in another organization":    {scopeProjectA, false, "other", nil, unknown, unknown, false},
+		"made organization-wide":     {scopeProjectA, false, "acme", true, nil, true, false},
+		"in a project, wide = false": {scopeProjectA, false, "acme", false, nil, nil, true},
+		"state of an earlier one":    {nil, nil, "acme", nil, unknown, unknown, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := credentialScopeSchema(t)
+			raw := func(organization, typ string, project, wide any) tftypes.Value {
+				return updateValue(t, s, map[string]any{"organization": organization, "name": "n", "credential_type": typ, "project_id": project, "organization_wide": wide})
+			}
+			c, _ := newPlatformDataTestClient(t, func(r *http.Request) (int, string) {
+				names := map[string]string{"/api/v2/projects/" + scopeProjectA: "web", "/api/v2/projects/" + scopeProjectB: "default"}
+				if name := names[r.URL.Path]; name != "" {
+					return 200, fmt.Sprintf(`{"data":{"id":"p","type":"projects","attributes":{"name":%q}}}`, name)
+				}
+				return 404, `{"errors":[{"status":"404","title":"Not Found"}]}`
+			})
+			r := &resourceStackweaverAnsibleCredential{config: ConfiguredClient{Stackweaver: c}}
+			config := tfsdk.Config{Schema: s, Raw: raw(tc.organization, "ssh", nil, tc.wide)}
+			first := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: raw(tc.organization, "ssh", tc.priorProject, tc.priorWide)}}
+			setTestPrivate(t, first)
+			r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: first.Plan, State: tfsdk.State{Schema: s, Raw: raw("acme", "vault", tc.priorProject, tc.priorWide)}}, first)
+			if first.Diagnostics.HasError() {
+				t.Fatalf("first plan call: %v", first.Diagnostics)
+			}
+			second := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: raw(tc.organization, "ssh", unknown, unknown)}}
+			r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Config: config, Plan: second.Plan, Private: first.Private,
+				State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(t.Context()), nil)}}, second)
+			if second.Diagnostics.HasError() != tc.refused {
+				t.Fatalf("second plan call = %v, want it refused %t", second.Diagnostics, tc.refused)
+			}
+			if want := raw(tc.organization, "ssh", tc.wantProject, tc.wantWide); !tc.refused && !second.Plan.Raw.Equal(want) {
+				t.Errorf("planned %s, %v; want %s", second.Plan.Raw, second.Diagnostics, want)
 			}
 		})
 	}

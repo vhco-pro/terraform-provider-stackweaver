@@ -5,8 +5,10 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -116,6 +118,18 @@ func (m *modelStackweaverAnsibleCredential) applyScope(c *stackweaver.AnsibleCre
 // scopeConflict reports whether the credential is asked to serve one project and the whole organization.
 func (m *modelStackweaverAnsibleCredential) scopeConflict() bool {
 	return m.ProjectID.ValueString() != "" && m.OrganizationWide.ValueBool()
+}
+
+// checkScope refuses, before a write, a scope that only became known at apply.
+func (m *modelStackweaverAnsibleCredential) checkScope() diag.Diagnostics {
+	var diags diag.Diagnostics
+	if m.scopeConflict() {
+		diags.AddAttributeError(path.Root("organization_wide"), scopeConflictTitle, scopeConflictDetail)
+	}
+	if m.ProjectID.Equal(types.StringValue("")) {
+		diags.AddAttributeError(path.Root("project_id"), "Empty project_id", "Leave project_id out, or set it to the ID of a project.")
+	}
+	return diags
 }
 
 const (
@@ -294,8 +308,33 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 	}
 }
 
+// credentialScopePrivateKey names the private state entry in which the first plan call of a replacement hands
+// the credential's scope to the second, which has no prior state.
+const credentialScopePrivateKey = "scope"
+
+// credentialScope is where a credential of organization is.
+type credentialScope struct {
+	Organization     string `json:"organization"`
+	ProjectID        string `json:"project_id"`
+	OrganizationWide bool   `json:"organization_wide"`
+}
+
+// setCredentialScope records scope. A response that a unit test builds by hand has no private state, and is
+// skipped.
+func setCredentialScope(ctx context.Context, private privateSetter, scope credentialScope) diag.Diagnostics {
+	if v := reflect.ValueOf(private); !v.IsValid() || v.IsNil() {
+		return nil
+	}
+	raw, err := json.Marshal(scope)
+	if err != nil {
+		return diag.Diagnostics{diag.NewErrorDiagnostic("Error recording the credential's scope", err.Error())}
+	}
+	return private.SetKey(ctx, credentialScopePrivateKey, raw)
+}
+
 // ModifyPlan plans the credential's scope. Each argument decides the other, and with both left out an
-// existing credential stays where it is.
+// existing credential stays where it is. A new credential then goes to the default project, so a
+// replacement that would move it there is refused: deleting a line must never let other projects use it.
 func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -310,6 +349,22 @@ func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, r
 		return
 	}
 	project, wide := config.ProjectID, config.OrganizationWide
+	replaced := credentialScope{}
+	if exists {
+		resp.Diagnostics.Append(setCredentialScope(ctx, resp.Private, credentialScope{
+			Organization: prior.Organization.ValueString(), ProjectID: prior.ProjectID.ValueString(), OrganizationWide: prior.OrganizationWide.ValueBool(),
+		})...)
+		// Another organization or type makes a new credential, which the prior scope does not bind.
+		exists = config.Organization.Equal(prior.Organization) && config.CredentialType.Equal(prior.CredentialType)
+	} else if raw, diags := req.Private.GetKey(ctx, credentialScopePrivateKey); len(raw) > 0 {
+		resp.Diagnostics.Append(diags...)
+		if err := json.Unmarshal(raw, &replaced); err != nil {
+			resp.Diagnostics.AddError("Error reading the credential's scope", err.Error())
+		}
+		if replaced.Organization != config.Organization.ValueString() {
+			replaced = credentialScope{}
+		}
+	}
 	switch {
 	case config.scopeConflict():
 		resp.Diagnostics.AddAttributeError(path.Root("organization_wide"), scopeConflictTitle, scopeConflictDetail)
@@ -326,6 +381,7 @@ func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, r
 		wide = types.BoolValue(false)
 	case wide.ValueBool():
 	case !exists:
+		resp.Diagnostics.Append(r.checkReplacedScope(ctx, replaced, wide.IsNull())...)
 		project = types.StringUnknown()
 		if wide.IsNull() {
 			wide = types.BoolUnknown()
@@ -341,6 +397,29 @@ func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, r
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("project_id"), project)...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("organization_wide"), wide)...)
+}
+
+// checkReplacedScope refuses a replacement whose configuration names no project when the replaced credential
+// served another project than the default one, or the whole organization and unset says that nothing asks
+// to end that.
+func (r *resourceStackweaverAnsibleCredential) checkReplacedScope(ctx context.Context, replaced credentialScope, unset bool) diag.Diagnostics {
+	var diags diag.Diagnostics
+	const title = "Set the scope of the new credential"
+	switch {
+	case replaced.OrganizationWide && unset:
+		diags.AddAttributeError(path.Root("organization_wide"), title,
+			"This plan replaces a credential of the whole organization, and the new one would serve only the default project. Set organization_wide = true to keep the scope, or project_id to choose a project.")
+	case replaced.ProjectID != "" && r.config.Stackweaver != nil:
+		// Only the default project may take the new credential without being named.
+		isDefault, err := stackweaver.NewAnsibleCredentialsService(r.config.Stackweaver).IsDefaultProject(ctx, replaced.ProjectID)
+		if err != nil {
+			diags.AddError("Error reading the credential's project", err.Error())
+		} else if !isDefault {
+			diags.AddAttributeError(path.Root("project_id"), title,
+				fmt.Sprintf("This plan replaces a credential of project %s, and the new one would serve the default project instead. Set project_id = %q to keep the scope, or name another one.", replaced.ProjectID, replaced.ProjectID))
+		}
+	}
+	return diags
 }
 
 // service returns the native credentials service, or an error diagnostic when
@@ -359,9 +438,9 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// The plan could not compare the two when one was unknown.
-	if plan.scopeConflict() {
-		resp.Diagnostics.AddAttributeError(path.Root("organization_wide"), scopeConflictTitle, scopeConflictDetail)
+	// The plan could not check the two when one was unknown.
+	resp.Diagnostics.Append(plan.checkScope()...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -432,6 +511,8 @@ func (r *resourceStackweaverAnsibleCredential) Read(ctx context.Context, req res
 		if errors.Is(err, stackweaver.ErrNotFound) {
 			tflog.Debug(ctx, fmt.Sprintf("Ansible credential %s no longer exists", id))
 			resp.State.RemoveResource(ctx)
+			// The plan that follows is a create, which must not look like a replacement.
+			resp.Diagnostics.Append(setCredentialScope(ctx, resp.Private, credentialScope{})...)
 			return
 		}
 		resp.Diagnostics.AddError("Error reading ansible credential", err.Error())
@@ -461,9 +542,9 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// The plan could not compare the two when one was unknown.
-	if plan.scopeConflict() {
-		resp.Diagnostics.AddAttributeError(path.Root("organization_wide"), scopeConflictTitle, scopeConflictDetail)
+	// The plan could not check the two when one was unknown.
+	resp.Diagnostics.Append(plan.checkScope()...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -501,10 +582,12 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 	}
 
 	// The scope is sent only when it changes, so any other edit leaves a credential where someone put it.
+	// State that an earlier provider wrote does not say whether the credential is organization-wide, so
+	// there a configured project is sent.
 	switch {
 	case plan.OrganizationWide.ValueBool():
 		options.OrganizationWide = !state.OrganizationWide.ValueBool()
-	case idChanged(plan.ProjectID, state.ProjectID):
+	case idChanged(plan.ProjectID, state.ProjectID) || state.OrganizationWide.IsNull():
 		options.ProjectID = plan.ProjectID.ValueString()
 	}
 
