@@ -110,9 +110,11 @@ The following arguments are supported:
 * `credential_type` - (Required) Credential type: one of `ssh`, `vault`, `machine-ssh`, `aws`, `azure`,
   `gcp`, `vmware`, `registry`. Immutable - changing it forces a new credential. Any other value fails
   at apply with the API's error.
-* `project_id` - (Optional) ID of the project to narrow the credential to. Omit for an org-scoped
-  credential (resolves to the organization's default project). Not returned by the API, so it is
-  tracked from configuration only.
+* `project_id` - (Optional) ID of the project the credential serves. A new credential without it goes to the
+  organization's `default` project and serves only that one.
+* `organization_wide` - (Optional) Set to `true` to let every project of the organization use the credential.
+  This needs the organization-level permission to manage Ansible, and conflicts with `project_id`. To go back
+  to one project, set `project_id` instead.
 * `description` - (Optional) Human-readable description of the credential.
 * `username` - (Optional) Username for host, VMware or container registry access.
 * `azure_tenant_id` - (Optional) Azure tenant ID (not a secret).
@@ -137,6 +139,10 @@ The following arguments are supported:
   attribute.
 * `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
   presence attribute.
+
+-> **The scope is not reset.** Removing `project_id` or `organization_wide` from the configuration leaves the
+credential where it is, so deleting a line never lets more projects use it. To move it, set the other argument
+or another project.
 
 ~> **Omitted arguments are reset.** When `description`, `username`, `azure_tenant_id`,
 `azure_client_id`, `azure_subscription_id`, `ssh_port` or `ssh_become_user` is omitted or null, the

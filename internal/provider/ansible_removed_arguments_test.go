@@ -15,6 +15,10 @@ import (
 // leave the configuration, each with the reason. Every other optional and computed argument needs a
 // default: without one Terraform plans the prior value, so removing the argument changes nothing.
 var keptWhenRemoved = map[string]map[string]string{
+	"stackweaver_ansible_credential": {
+		"project_id":        "a removed argument leaves the credential where it is, so deleting a line widens nothing",
+		"organization_wide": "a removed argument leaves the credential where it is, so deleting a line moves nothing",
+	},
 	"stackweaver_ansible_host": {
 		"description": hostGroupKept, "hostname": hostGroupKept, "port": hostGroupKept,
 		"enabled": hostGroupKept, "variables": hostGroupKept,
@@ -44,6 +48,7 @@ const hostGroupKept = "hosts and groups are shared with inventory syncs, and the
 // exception still names an argument that needs one.
 func TestAnsibleRemovedArgumentsHaveDefaults(t *testing.T) {
 	for name, factory := range map[string]func() resource.Resource{
+		"stackweaver_ansible_credential":            NewAnsibleCredentialResource,
 		"stackweaver_ansible_group":                 NewAnsibleGroupResource,
 		"stackweaver_ansible_host":                  NewAnsibleHostResource,
 		"stackweaver_ansible_inventory":             NewAnsibleInventoryResource,

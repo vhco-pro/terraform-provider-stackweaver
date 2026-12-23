@@ -17,7 +17,8 @@ const credentialResourceType = "ansible-credentials" //nolint:gosec // G101: a J
 
 // AnsibleCredentialsService is the native service for Ansible credentials. The
 // endpoint uses the JSON:API envelope with kebab-case attribute keys and a
-// `project` request relationship (the response echoes only `organization`).
+// `project` relationship, whose null data is a credential of the whole
+// organization. An earlier Stackweaver version leaves it out of the answer.
 // Wire contract (all paths relative to /api/v2):
 //
 //	Create: POST   /organizations/:org/ansible/credentials
@@ -44,8 +45,12 @@ func NewAnsibleCredentialsService(c *Client) *AnsibleCredentialsService {
 // the four `has-*` presence booleans are ever returned by the API; secret
 // material is write-only and never echoed.
 type AnsibleCredential struct {
-	ID                  string
-	OrganizationID      string
+	ID             string
+	OrganizationID string
+	// ProjectID is empty for a credential of the whole organization. ProjectKnown is false when the answer
+	// names no project relationship, as an earlier Stackweaver version's does not.
+	ProjectID           string
+	ProjectKnown        bool
 	Name                string
 	Description         string
 	Type                string
@@ -62,11 +67,13 @@ type AnsibleCredential struct {
 }
 
 // AnsibleCredentialCreateOptions are the fields accepted when creating a
-// credential. Organization scopes the create endpoint; ProjectID is sent as a
-// JSON:API relationship; the secrets are write-only attributes.
+// credential. Organization scopes the create endpoint; ProjectID, or null for
+// OrganizationWide, is sent as a JSON:API relationship, and neither leaves the
+// credential to the default project; the secrets are write-only attributes.
 type AnsibleCredentialCreateOptions struct {
 	Organization        string
 	ProjectID           string
+	OrganizationWide    bool
 	Name                string
 	Description         string
 	Type                string
@@ -89,7 +96,8 @@ type AnsibleCredentialCreateOptions struct {
 }
 
 // AnsibleCredentialUpdateOptions are the fields accepted when updating a
-// credential. ProjectID is sent as a relationship only when non-empty; a secret
+// credential. ProjectID, or null for OrganizationWide, is sent as a relationship,
+// and neither leaves the credential where it is; a secret
 // is sent only when non-empty (an empty value leaves the stored secret
 // unchanged - the API cannot echo it, so it is config-driven). credential-type
 // is not accepted by the update handler and is therefore ForceNew.
@@ -103,6 +111,7 @@ type AnsibleCredentialUpdateOptions struct {
 	SSHPort             int64
 	SSHBecomeUser       string
 	ProjectID           string
+	OrganizationWide    bool
 	SSHPrivateKey       string
 	SSHPassphrase       string
 	Password            string
@@ -134,8 +143,20 @@ type credentialResource struct {
 		HasBecomePassword   bool   `json:"has-become-password"`
 	} `json:"attributes"`
 	Relationships struct {
-		Organization jsonAPIRelationship `json:"organization"`
+		Organization jsonAPIRelationship  `json:"organization"`
+		Project      *jsonAPIRelationship `json:"project"`
 	} `json:"relationships"`
+}
+
+// credentialProject is the project relationship of a write, or none.
+func credentialProject(projectID string, organizationWide bool) map[string]jsonAPIRelationship {
+	switch {
+	case organizationWide:
+		return map[string]jsonAPIRelationship{"project": {}}
+	case projectID != "":
+		return map[string]jsonAPIRelationship{"project": {Data: &jsonAPIResourceRef{Type: "projects", ID: projectID}}}
+	}
+	return nil
 }
 
 // toModel flattens the wire resource into the public AnsibleCredential.
@@ -158,6 +179,12 @@ func (r *credentialResource) toModel() *AnsibleCredential {
 	}
 	if r.Relationships.Organization.Data != nil {
 		cred.OrganizationID = r.Relationships.Organization.Data.ID
+	}
+	if project := r.Relationships.Project; project != nil {
+		cred.ProjectKnown = true
+		if project.Data != nil {
+			cred.ProjectID = project.Data.ID
+		}
 	}
 	return cred
 }
@@ -192,13 +219,9 @@ func (s *AnsibleCredentialsService) Create(ctx context.Context, options AnsibleC
 	setIfNotEmpty(attributes, "ssh-become-user", options.SSHBecomeUser)
 
 	data := jsonAPIRequestData{
-		Type:       credentialResourceType,
-		Attributes: attributes,
-	}
-	if options.ProjectID != "" {
-		data.Relationships = map[string]jsonAPIRelationship{
-			"project": {Data: &jsonAPIResourceRef{Type: "projects", ID: options.ProjectID}},
-		}
+		Type:          credentialResourceType,
+		Attributes:    attributes,
+		Relationships: credentialProject(options.ProjectID, options.OrganizationWide),
 	}
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{Data: data})
@@ -260,13 +283,9 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 	setIfNotEmpty(attributes, "gcp-service-account", options.GCPServiceAccount)
 
 	data := jsonAPIRequestData{
-		Type:       credentialResourceType,
-		Attributes: attributes,
-	}
-	if options.ProjectID != "" {
-		data.Relationships = map[string]jsonAPIRelationship{
-			"project": {Data: &jsonAPIResourceRef{Type: "projects", ID: options.ProjectID}},
-		}
+		Type:          credentialResourceType,
+		Attributes:    attributes,
+		Relationships: credentialProject(options.ProjectID, options.OrganizationWide),
 	}
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{Data: data})
