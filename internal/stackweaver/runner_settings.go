@@ -85,12 +85,13 @@ type HostedCapacity struct {
 // is an *APIError carrying the API's sentence ("You are not a member of this organization", "the
 // organization has no hosted capacity").
 func (s *RunnerSettingsService) ReadHostedCapacity(ctx context.Context, org string) (*HostedCapacity, error) {
-	status, body, err := s.client.send(ctx, http.MethodGet, fmt.Sprintf("/organizations/%s/hosted-capacity", url.PathEscape(org)), nil)
+	path := fmt.Sprintf("/organizations/%s/hosted-capacity", url.PathEscape(org))
+	status, body, err := s.client.send(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, body)
+		return nil, newAPIError(status, body).during(http.MethodGet, path)
 	}
 	var r struct {
 		ID         string `json:"id"`
