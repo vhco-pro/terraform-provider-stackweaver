@@ -470,8 +470,8 @@ func TestErrorsNameTheRequestOnly(t *testing.T) {
 	}
 }
 
-// Only Stackweaver's own 404, an error document, says that an object is gone. A gateway's 404 says nothing
-// about it, and a resource that took it for a deletion would leave state and be created again.
+// Only a 404 with an error document, as Stackweaver sends it, counts as an object that is gone. A gateway's
+// page says nothing about it, and a resource that took it for a deletion would leave state and be created again.
 func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
 	for body, gone := range map[string]bool{
 		`{"errors":[{"status":"404","title":"Not Found","detail":"resource not found"}]}`: true,

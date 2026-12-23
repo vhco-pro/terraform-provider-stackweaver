@@ -23,7 +23,7 @@ type TargetOrganization struct {
 // (job_template_id, inventory_source_id, playbook_id, workflow_id or inventory_id): an inventory or a
 // workflow directly, an inventory source through its inventory, and a job template or playbook
 // through its project.
-// A 404 at any step returns ErrNotFound.
+// A 404 with an error document at any step returns ErrNotFound.
 func (s *AnsibleSchedulesService) ScheduleTargetOrganization(ctx context.Context, argument, id string) (TargetOrganization, error) {
 	switch argument {
 	case "inventory_id":

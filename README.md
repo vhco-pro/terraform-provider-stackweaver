@@ -128,8 +128,9 @@ attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After`
 a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
 sent again, because it may have been applied.
 
-A 404 means that an object is gone only when Stackweaver itself says so. When a gateway answers 404 instead,
-the provider reports an error and keeps the object in state. Resources that also have a `tfe_*` name differ:
+The provider treats a 404 as "this object is gone" only when it carries an error document with a title or a
+detail, as Stackweaver sends. Any other 404, such as a gateway's error page, is reported as an error and the
+object stays in state. Resources that also have a `tfe_*` name differ:
 apart from the settings above, HashiCorp's client reads them, and any 404 counts as gone there.
 
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform

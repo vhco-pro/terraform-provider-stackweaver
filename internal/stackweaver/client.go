@@ -35,13 +35,13 @@ const apiPrefix = "/api/v2"
 // wired up yet. Native waves replace these with real implementations.
 var ErrNotImplemented = errors.New("stackweaver: not implemented")
 
-// ErrNotFound is the sentinel returned by do when Stackweaver answers that an object does not exist. Resources
+// ErrNotFound is the sentinel returned by do for a 404 with an error document (APIError.documented). Resources
 // detect it (via errors.Is) to distinguish a deleted/absent resource from a real
 // error, so Read can drop the resource from state instead of failing the plan.
 var ErrNotFound = errors.New("stackweaver: resource not found")
 
-// APIError is the typed error returned for a non-2xx (and non-404) response. It
-// carries the HTTP status plus the decoded JSON:API error envelope when present.
+// APIError is the typed error returned for every other non-2xx response, a 404 without an error
+// document included. It carries the HTTP status plus the decoded JSON:API error envelope when present.
 type APIError struct {
 	StatusCode int
 	// Code is the JSON:API error code, such as inventory-busy, when the API sends one.
@@ -189,8 +189,8 @@ func NewClient(cfg Config) (*Client, error) {
 // do executes an authenticated request against baseURL+apiPrefix+path. body is an
 // already-encoded request body (nil for GET/DELETE). On success it returns the
 // raw response body; callers decode it with the codec their endpoint uses. Error
-// mapping: Stackweaver's own 404 (APIError.notFound) becomes ErrNotFound (so resources can detect
-// deletion), any other non-2xx becomes an *APIError carrying the decoded error envelope.
+// mapping: a 404 with an error document (APIError.documented) becomes ErrNotFound (so resources can
+// detect deletion), any other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
 // send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -201,7 +201,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 
 	if status < 200 || status >= 300 {
 		apiErr := newAPIError(status, respBody).during(method, path)
-		if apiErr.notFound() {
+		if status == http.StatusNotFound && apiErr.documented() {
 			return nil, ErrNotFound
 		}
 		return nil, apiErr
@@ -266,10 +266,18 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
 }
 
-// notFound reports whether e is Stackweaver's answer for an object that does not exist, which always is
-// an error document. A gateway's 404, or one for a route that this Stackweaver version lacks, is not.
-func (e *APIError) notFound() bool {
-	return e.StatusCode == http.StatusNotFound && (e.Title != "" || e.Detail != "")
+// documented reports whether the first error of the answer has a title or a detail. Every error of
+// Stackweaver's own handlers has; a gateway's page and the router's answer for an unknown route have not.
+func (e *APIError) documented() bool {
+	return e.Title != "" || e.Detail != ""
+}
+
+// Refused reports whether err shows that a request had no effect: a 4xx with an error document, the
+// 404 that becomes ErrNotFound included. After any other error the outcome is unknown.
+func Refused(err error) bool {
+	var apiErr *APIError
+	return errors.Is(err, ErrNotFound) ||
+		errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.documented()
 }
 
 // requestLabel names a request in an error, without its query, which can hold an email address.

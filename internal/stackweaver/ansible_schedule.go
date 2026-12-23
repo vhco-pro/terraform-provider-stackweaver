@@ -389,7 +389,7 @@ func (s *AnsibleSchedulesService) decode(body []byte) (*AnsibleSchedule, error) 
 }
 
 // TargetExists reports whether the resource at path, relative to /api/v2 (such as
-// /ansible/job-templates/<id>), answers a GET: false on 404, an error on any other failure. The provider
+// /ansible/job-templates/<id>), answers a GET: false on a 404 with an error document, an error on any other failure. The provider
 // uses it at plan to check that a schedule's configured target exists before a replacement.
 func (s *AnsibleSchedulesService) TargetExists(ctx context.Context, path string) (bool, error) {
 	if _, err := s.client.do(ctx, http.MethodGet, path, nil); err != nil {

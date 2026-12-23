@@ -29,6 +29,8 @@ type jobOutcomeAPI struct {
 	reads    int
 	// launchCode answers the launch with this HTTP code instead of a job.
 	launchCode int
+	// gateway leaves the error document out, as an answer from a gateway does.
+	gateway bool
 	// dropLaunch closes the connection instead of answering the launch.
 	dropLaunch bool
 	// onRead is called during each read with its number.
@@ -71,6 +73,10 @@ func (a *jobOutcomeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := a.next(r.Method)
 	if code, ok := answer.(int); ok {
 		w.WriteHeader(code)
+		if a.gateway {
+			_, _ = w.Write([]byte("<html>no route</html>"))
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"errors":[{"status":"%d","title":"%s"}]}`, code, http.StatusText(code))
 		return
 	}
@@ -214,6 +220,7 @@ func TestAnsibleJobLaunchError(t *testing.T) {
 		"no answer":    {&jobOutcomeAPI{dropLaunch: true}, true},
 		"refused":      {&jobOutcomeAPI{launchCode: 422}, false},
 		"no template":  {&jobOutcomeAPI{launchCode: 404}, false},
+		"gateway 404":  {&jobOutcomeAPI{launchCode: 404, gateway: true}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp, m := jobOutcomeCreate(t, t.Context(), jobOutcomeResource(t, tc.api), true)
