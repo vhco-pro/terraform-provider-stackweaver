@@ -54,7 +54,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `verbosity` | int | Optional | no | `0` | no | 0 to 4 |
 | `forks` | int | Optional+Computed | no | `5` | no | 0 is coerced to 5 on create |
 | `credential_id` | string (uuid) | Optional | no | - | no | `relationships.credential`; the legacy single machine credential (multi-cred is `stackweaver_ansible_job_template_credential`) |
-| `agent_pool_id` | string (uuid) | Optional | no | - | no | `relationships.agent-pool`; validated in-org |
+| `agent_pool_id` | string (uuid) | Optional | no | - | no | `relationships.agent-pool`; validated in-org; removing it sends the relationship with id `""`, which takes the template off the pool |
 | `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the template's own Ansible run image. Not Computed: null inherits from the project, organization or deployment, and a value set outside Terraform shows as drift. The API refuses another organization's image or a `tofu` image (422) An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the template's own identity binding. Not Computed: null inherits. The template's agent pool must offer it, else the API's 422 reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
 | `become_enabled` | bool | Optional | no | `false` | no | `become-enabled`; sudo escalation |

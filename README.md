@@ -1,7 +1,7 @@
 <!-- Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0 -->
 # Terraform Provider for Stackweaver
 
-The official Terraform provider for the [Stackweaver](https://stackweaver.io) platform - manage
+The official Terraform provider for the [Stackweaver](https://stackweaver.sh) platform - manage
 workspaces, projects, teams, variables, runs, agent pools, run tasks, the registry, the runner setup
 (identity bindings, pull Secrets, run images, launcher registration tokens), and the full Ansible/AWX
 surface (playbooks, inventories, credentials, job templates, schedules, notifications) as code.
@@ -25,7 +25,7 @@ terraform {
 }
 
 provider "stackweaver" {
-  hostname     = "app.stackweaver.io" # or your self-hosted host
+  hostname     = "app.stackweaver.sh" # or your self-hosted host
   token        = var.stackweaver_token
   organization = "my-org"
 }
@@ -97,14 +97,49 @@ The column-scoped Ansible updates work with Stackweaver 5.152.0 and later, whose
 older API the provider stops a create with `enabled = false` before anything is written), and
 `sync_schedulable` on `stackweaver_ansible_inventory` and its data source, which reads as null on an
 older API. The changed-only updates of `stackweaver_ansible_schedule`,
-`stackweaver_ansible_job_template` and `stackweaver_ansible_inventory` rely on that release writing
-only the attributes it receives.
+`stackweaver_ansible_job_template`, `stackweaver_ansible_inventory`,
+`stackweaver_ansible_inventory_source`, `stackweaver_ansible_playbook`,
+`stackweaver_ansible_job_template_variable` and `stackweaver_ansible_notification_template` rely on
+that release writing only the attributes it receives.
 
 The inventory project works with Stackweaver 5.152.7 and later, whose API image is 0.17.164:
 `project_id` on `stackweaver_ansible_inventory` and its data source is read from the inventory, so
 importing an inventory plans no change when the configuration names its project or leaves
 `project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
 it empty, and a configured project then plans a replacement.
+
+`stackweaver_git_credential` and its data source need the Stackweaver release that adds private Git
+module credentials, which serves the `/git-credentials` routes. Against an older API every
+operation on them fails with a 404.
+
+`stackweaver_ssh_key` (and `tfe_ssh_key`), its data source and a workspace's `ssh_key_id` need the same
+release, which serves TFE's `ssh-keys` routes. The key must be a private key without a passphrase;
+Stackweaver refuses any other value.
+
+The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
+`start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
+instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be
+imported. Against an older API a date change after create leaves the stored date, the next plan shows
+the difference again, and a workflow schedule cannot be imported. `stackweaver_ansible_inventory_source`
+no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
+sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
+
+### Temporary API errors
+
+This applies to the resources and data sources that only Stackweaver has. It also applies to the
+Stackweaver settings of `stackweaver_organization`, `stackweaver_project`, `stackweaver_workspace` and
+`stackweaver_agent_pool`, and of the same four under their `tfe_*` names.
+
+The provider sends a request again when Stackweaver answers 429 or reports that an inventory is busy, and
+a read when Stackweaver or a gateway in front of it answers 502, 503 or 504. It makes at most six
+attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After` header asks for it, up to
+a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
+sent again, because it may have been applied.
+
+The provider treats a 404 as "this object is gone" only when it carries an error document with a title or a
+detail, as Stackweaver sends. Any other 404, such as a gateway's error page, is reported as an error and the
+object stays in state. Resources that also have a `tfe_*` name differ:
+apart from the settings above, HashiCorp's client reads them, and any 404 counts as gone there.
 
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
@@ -193,6 +228,52 @@ holds `retries: 3`, and `retries = "3"` when it holds `retries: "3"`.
 
 A 0.7.x or earlier provider cannot read the upgraded state. To keep a way back, save your state before
 the first apply with the new provider, for example with `terraform state pull > before-upgrade.tfstate`.
+
+### Upgrading from 0.10.x and earlier: arguments left out of the configuration
+
+Removing an optional argument used to change nothing: the plan was empty and Stackweaver kept the old
+value. The argument now returns to its documented default on `stackweaver_ansible_playbook`,
+`stackweaver_ansible_inventory`, `stackweaver_ansible_inventory_source`,
+`stackweaver_ansible_job_template`, `stackweaver_ansible_job_template_variable` and
+`stackweaver_ansible_notification_template`. A removed `agent_pool_id` takes a job template off its pool,
+and a removed notification `secret` is deleted.
+
+Read the first plan after the upgrade. It shows every argument your configuration leaves out whose stored
+value differs from the default, because someone set it in the Stackweaver UI or because you removed it
+earlier. Add the ones you want to keep to the configuration before you apply. An earlier provider could
+also blank a playbook's `vcs_branch` and `playbook_path`, and a source's `hostname_var`, during an
+unrelated edit; the plan shows those returning to their defaults.
+
+Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
+`stackweaver_ansible_group`, which inventory syncs write too, `sensitive` and `description` on a job
+template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, and
+`description` on a schedule. Set them explicitly to change them.
+
+### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
+
+`stackweaver_ansible_job` used to report success whatever the job's outcome. With `wait_for_completion`,
+the default, a job that ends `failed`, `canceled` or `error` now fails the apply, and the next apply launches
+it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
+from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
+
+### Upgrading from 0.11.x and earlier: Ansible credential values set outside Terraform
+
+`stackweaver_ansible_credential` resets `description`, `username`, `azure_tenant_id`,
+`azure_client_id`, `ssh_port` and `ssh_become_user` when the configuration omits them: `ssh_port` to
+`22`, `ssh_become_user` to `root` and the others to an empty value. Earlier versions kept the stored
+value and showed no difference in the plan. The new `azure_subscription_id` argument behaves the same way.
+
+1. Upgrade the provider, then run a plan. Do not apply it yet. A plan with the earlier version does not
+   show these resets.
+2. Check every `stackweaver_ansible_credential` change in the plan for these arguments.
+3. Add each value you want to keep to the configuration, and plan again until it shows no reset you do
+   not want.
+
+Applying a reset of `username`, `ssh_port` or `ssh_become_user` can stop jobs from connecting to their
+hosts.
+
+`azure_subscription_id` needs a Stackweaver release whose credential API has the
+`azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
 
 ## Documentation
 

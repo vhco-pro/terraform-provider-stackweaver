@@ -124,9 +124,10 @@ type AnsibleJobTemplateCreateOptions struct {
 // relationship id strings leave the linkage untouched. Update adds
 // allow-callbacks and launch-on-webhook over the create set.
 type AnsibleJobTemplateUpdateOptions struct {
-	PlaybookID    string
-	InventoryID   string
-	AgentPoolID   string
+	PlaybookID  string
+	InventoryID string
+	// AgentPoolID: nil leaves the pool as it is, "" clears it, an id sets it.
+	AgentPoolID   *string
 	Name          *string
 	Description   *string
 	ExtraVars     *map[string]any
@@ -451,8 +452,8 @@ func (s *AnsibleJobTemplatesService) Update(ctx context.Context, id string, opti
 	if options.InventoryID != "" {
 		relationships["inventory"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "ansible-inventories", ID: options.InventoryID}}
 	}
-	if options.AgentPoolID != "" {
-		relationships["agent-pool"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "agent-pools", ID: options.AgentPoolID}}
+	if options.AgentPoolID != nil {
+		relationships["agent-pool"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "agent-pools", ID: *options.AgentPoolID}}
 	}
 	if len(relationships) > 0 {
 		data.Relationships = relationships

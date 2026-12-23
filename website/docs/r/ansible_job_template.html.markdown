@@ -75,7 +75,7 @@ The following arguments are supported:
 * `inventory_id` - (Required) ID of the inventory to run against.
 * `project_id` - (Optional) ID of the owning project. Defaults to the organization's first project when omitted. Changing this forces a new job template.
 * `credential_id` - (Optional) ID of the legacy single machine credential. Multi-credential attachment is managed by [`stackweaver_ansible_job_template_credential`](stackweaver_ansible_job_template_credential.html).
-* `agent_pool_id` - (Optional) ID of the agent pool to run on. Must belong to the same organization.
+* `agent_pool_id` - (Optional) ID of the agent pool to run on. Must belong to the same organization. Removing it takes the template off the pool.
 * `run_image_id` - (Optional) ID of an Ansible run image of the organization that this template's jobs
   run in. Leave it unset to inherit the run image of the project, organization or deployment; removing it
   returns the template to inheriting. Another organization's image or an OpenTofu image is refused by the

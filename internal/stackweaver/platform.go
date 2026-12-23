@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -51,6 +50,9 @@ var ErrPlatformAdminTokenRequired = errors.New("stackweaver: managing platform a
 // ErrPlatformAdminDeclared is returned when a revoke is refused because the deployment declares
 // the administrator.
 var ErrPlatformAdminDeclared = errors.New("stackweaver: the platform administrator is declared by the deployment and cannot be revoked through the API")
+
+// ErrPlatformAdminGranted is returned when a revoke is refused because the same client granted the role.
+var ErrPlatformAdminGranted = errors.New("stackweaver: the platform administrator role was granted by the same provider run and is not revoked")
 
 // platformPageSize is the page size of every paged platform listing, the largest the API allows.
 const platformPageSize = 100
@@ -128,32 +130,19 @@ func platformCollectPages[R any](c *Client, path string, query url.Values, maxPa
 }
 
 // platformAdminDo sends a request to an admin route. Unlike Client.do it keeps the detail of a
-// 404: one without detail is the refusal of a caller without the role and becomes
+// 404: an error document without detail is the refusal of a caller without the role and becomes
 // ErrPlatformAdminTokenRequired, one with detail is an administrator's answer and becomes an
 // *APIError carrying it.
 func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+apiPrefix+path, http.NoBody)
+	status, body, err := c.send(ctx, method, path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("stackweaver: build request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.api+json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("stackweaver: read response body: %w", err)
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if status >= 200 && status < 300 {
 		return body, nil
 	}
-	apiErr := newAPIError(resp.StatusCode, body)
-	if resp.StatusCode == http.StatusNotFound && apiErr.Detail == "" {
+	apiErr := newAPIError(status, body).during(method, path)
+	if status == http.StatusNotFound && apiErr.Detail == "" && apiErr.Title != "" {
 		return nil, ErrPlatformAdminTokenRequired
 	}
 	return nil, apiErr
@@ -198,19 +187,71 @@ func (s *PlatformService) ListAdmins(ctx context.Context) ([]*PlatformAdminUser,
 	return out, nil
 }
 
+// ReadAdmin returns the platform administrator with the user id, or nil when that user is not an
+// administrator. The API has no read by id, so it searches the administrators. They are paged by offset,
+// and a grant, a revoke or a changed address meanwhile can hide one, so a listing that fills a page
+// proves nothing about a user it lacks. Then only a lookup of email, the last known address, that answers
+// the same user without the role does; otherwise ReadAdmin returns an error.
+func (s *PlatformService) ReadAdmin(ctx context.Context, userID, email string) (*PlatformAdminUser, error) {
+	if userID == "" {
+		return nil, errors.New("stackweaver: ReadAdmin requires a user id")
+	}
+	admins, err := s.ListAdmins(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range admins {
+		if u.ID == userID {
+			return u, nil
+		}
+	}
+	if len(admins) < platformPageSize {
+		return nil, nil
+	}
+	u, err := s.LookupAdminUser(ctx, email)
+	switch {
+	case err != nil:
+		return nil, err
+	case u == nil || u.ID != userID:
+		return nil, fmt.Errorf("stackweaver: the listing of the platform administrators lacks user %s, but it is paged and may have changed while it was read, "+
+			"and no lookup shows that the user lost the role; try again, or remove the resource from state if the user is no longer an administrator", userID)
+	case u.IsAdmin:
+		return u, nil
+	}
+	return nil, nil
+}
+
 // GrantAdmin makes the user a platform administrator. A user who already is one counts as
 // success.
 func (s *PlatformService) GrantAdmin(ctx context.Context, userID string) error {
+	s.client.grantedMu.Lock()
+	defer s.client.grantedMu.Unlock()
 	err := s.adminAction(ctx, userID, "grant_admin")
 	if platformAPIDetail(err, http.StatusBadRequest) == "User is already an administrator." {
-		return nil
+		err = nil
+	}
+	if err == nil {
+		if s.client.granted == nil {
+			s.client.granted = map[string]bool{}
+		}
+		s.client.granted[userID] = true
 	}
 	return err
 }
 
 // RevokeAdmin removes the user's platform administrator role. A user who is not an administrator
 // counts as success; an administrator the deployment declares is ErrPlatformAdminDeclared.
+//
+// A user this client granted the role is ErrPlatformAdminGranted, without a request. Terraform
+// configures one client per provider configuration and apply, so the revoke then belongs to an older
+// object for the same user: the old half of a replacement with create_before_destroy, or a resource
+// that another one took over. The user is meant to keep the role.
 func (s *PlatformService) RevokeAdmin(ctx context.Context, userID string) error {
+	s.client.grantedMu.Lock()
+	defer s.client.grantedMu.Unlock()
+	if s.client.granted[userID] {
+		return ErrPlatformAdminGranted
+	}
 	err := s.adminAction(ctx, userID, "revoke_admin")
 	if platformAPIDetail(err, http.StatusBadRequest) == "User is not an administrator." {
 		return nil

@@ -9,7 +9,7 @@ description: |-
 
 Defines an AWS OIDC configuration resource.
 
-~> **NOTE:** This resource requires using the provider with Stackweaver on the Stackweaver Premium edition. Refer to [Stackweaver pricing](https://stackweaver.io/pricing) for details.
+~> **NOTE:** This resource requires using the provider with Stackweaver on the Stackweaver Premium edition. Refer to [Stackweaver pricing](https://stackweaver.sh) for details.
 
 ## Example Usage
 

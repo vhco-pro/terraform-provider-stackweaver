@@ -18,6 +18,19 @@ inputs are `ForceNew`, so changing them **launches a new job** (replacement) rat
 existing one, and a no-op re-plan does **not** re-launch. Destroying the resource removes it from state
 without undoing the run - a completed job is immutable history.
 
+While the apply waits, which is the default, a job that ends `failed`, `canceled` or `error` fails the
+apply, and the next apply launches a new job. The same happens when the wait ends before the job does,
+for example because you interrupt the apply. To keep the launched job in that case, run
+`terraform untaint` on the resource before the next apply. The wait has no time limit of its own: a job
+that stays pending because no launcher takes it holds the apply until you interrupt it.
+
+If the launch itself fails without an answer from Stackweaver, the job may have started all the same. The
+error says so; check the template's jobs before you apply again.
+
+The recorded launch stays in state after Stackweaver removes the job, through retention or with its
+template. A launch that Terraform already marked for replacement is still launched again. To launch again
+on purpose, use `terraform apply -replace` or change a launch input.
+
 ## Example Usage
 
 Launch a job from a template:
@@ -51,15 +64,18 @@ The following arguments are supported:
   performs a new launch (forces replacement). Note: on the template-launch endpoint only `extra_vars` is
   honored today; limit/tags/inventory overrides are not yet backed.
 * `wait_for_completion` - (Optional) Whether to poll until the job reaches a terminal status. Defaults to
-  `true`. When `false`, apply returns immediately with a pending/running status.
+  `true`, and a job that does not succeed then fails the apply. When `false`, apply returns immediately
+  with a pending/running status, and a job that fails later does not fail anything. A refresh records its
+  final `status`. For a job template with more than
+  one slice, only the first job is tracked, and the apply shows a warning.
 
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The launched job's ID.
-* `status` - Job status: `successful`, `failed`, `canceled`, or `error` after waiting; `pending`/`running`
-  when not waiting.
+* `status` - Job status: `successful`, `failed`, `canceled` or `error` after waiting. Without the wait it is
+  the status at launch, `pending` or `running`, until a refresh records a later one.
 * `started_at` - When the job started (RFC3339).
 * `finished_at` - When the job finished (RFC3339).
 * `exit_code` - The `ansible-playbook` exit code.

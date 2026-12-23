@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
@@ -57,7 +58,8 @@ type agentPoolAPI struct {
 	refuseRename     bool
 	queueDepthDetail string
 	queueDepthDrop   bool
-	// nativePatchStatus answers the native PATCH with this 5xx status without applying it.
+	// nativePatchStatus answers the native PATCH with this status without applying it: a 5xx with an error
+	// document, a 4xx without one, as a gateway does.
 	nativePatchStatus int
 	queueDepthStatus  int
 }
@@ -155,6 +157,10 @@ func (a *agentPoolAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(http.StatusOK, map[string]any{"data": a.poolDoc()})
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/agent-pools/apool-1" && !goTFE && a.nativePatchStatus != 0:
+		if a.nativePatchStatus < 500 {
+			write(a.nativePatchStatus, map[string]any{"message": "no route"})
+			return
+		}
 		write(a.nativePatchStatus, map[string]any{"errors": []any{map[string]any{
 			"status": fmt.Sprint(a.nativePatchStatus), "title": http.StatusText(a.nativePatchStatus), "detail": "the API timed out",
 		}}})
@@ -212,7 +218,8 @@ func startAgentPoolAPI(t *testing.T, api *agentPoolAPI) ConfiguredClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	sw, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client(),
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,6 +944,8 @@ func TestAgentPoolCreateNativeDiagnosticsAgreeWithState(t *testing.T) {
 			[]string{"refused", `cpu-limit "1m" is below the minimum of 10m`, "values Stackweaver holds"}, ""},
 		{"unknown, read back", &agentPoolAPI{nativePatchStatus: http.StatusServiceUnavailable},
 			[]string{"unknown", "the API timed out", "values Stackweaver holds"}, ""},
+		{"gateway's 404, read back", &agentPoolAPI{nativePatchStatus: http.StatusNotFound},
+			[]string{"unknown", "without a readable explanation", "values Stackweaver holds"}, ""},
 		{"refused, not read back", &agentPoolAPI{refuseNative: `cpu-limit "1m" is below the minimum of 10m`, failNativeRead: true},
 			[]string{"refused", "the API is restarting", "configured values", "not confirmed", "refresh"}, "1m"},
 		{"unknown, not read back", &agentPoolAPI{nativePatchStatus: http.StatusServiceUnavailable, failNativeRead: true},

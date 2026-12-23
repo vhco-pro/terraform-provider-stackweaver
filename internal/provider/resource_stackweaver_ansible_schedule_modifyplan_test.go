@@ -68,7 +68,8 @@ func (a *modifyPlanAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/organizations/acme":
 		_, _ = w.Write([]byte(`{"data":{"id":"acme","type":"organizations","attributes":{"external-id":"` + testAcmeOrgID + `"}}}`))
 	default:
-		http.NotFound(w, r)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found","detail":"resource not found"}]}`))
 	}
 }
 
@@ -128,10 +129,11 @@ func TestSchedulePlanRefusesMissingTarget(t *testing.T) {
 func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 	state := scheduleStoredState("")
 	plan := state
-	plan.StartDateTime = types.StringValue("2027-01-01T00:00:00Z")
-	jt := map[string]bool{"/ansible/job-templates/jt-1": true}
+	// A type change replaces the schedule; a date change no longer does (the Schedules redesign).
+	plan.Type, plan.JobTemplateID, plan.PlaybookID = types.StringValue("playbook_sync"), types.StringNull(), types.StringValue("pb-1")
+	jt := map[string]bool{"/ansible/playbooks/pb-1": true}
 	api := &modifyPlanAPI{config: `{"limit":"web","forks":5}`, targets: jt}
-	resp := scheduleModifyPlan(t, api, state, plan, "start_date_time")
+	resp := scheduleModifyPlan(t, api, state, plan, "type")
 	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
 		t.Fatalf("diagnostics = %v, want the replacement refused naming forks", resp.Diagnostics)
 	}
@@ -141,7 +143,7 @@ func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 		}
 	}
 	api = &modifyPlanAPI{config: `{"limit":"web"}`, targets: jt}
-	if resp := scheduleModifyPlan(t, api, state, plan, "start_date_time"); resp.Diagnostics.HasError() {
+	if resp := scheduleModifyPlan(t, api, state, plan, "type"); resp.Diagnostics.HasError() {
 		t.Fatalf("a clean config: %v, want the replacement allowed", resp.Diagnostics)
 	}
 	api = &modifyPlanAPI{config: `{"forks":5}`}
@@ -274,5 +276,56 @@ func TestSchedulePlanRefusesReplacementTargetGaps(t *testing.T) {
 	}
 	if resp := scheduleModifyPlan(t, &modifyPlanAPI{config: "{}", targets: jtTarget}, state, move, "job_template_id"); resp.Diagnostics.HasError() {
 		t.Errorf("a job template of acme: %v, want the replacement allowed", resp.Diagnostics)
+	}
+}
+
+// TestScheduleDateChangeIsNoReplacement pins AC-01 and AC-02: a changed or removed date updates the
+// schedule in place, so the plan reads nothing for it even while the stored config holds values
+// Terraform cannot manage, and an empty date against a null one is no change.
+func TestScheduleDateChangeIsNoReplacement(t *testing.T) {
+	state := scheduleStoredState("")
+	state.EndDateTime = types.StringValue("2027-06-01T00:00:00Z")
+	plan := state
+	plan.StartDateTime = types.StringValue("2027-01-01T00:00:00Z")
+	plan.EndDateTime = types.StringNull()
+	if scheduleReplacementPlanned(state, plan) {
+		t.Error("a date change plans a replacement, want an update in place")
+	}
+	api := &modifyPlanAPI{config: `{"forks":5}`}
+	if resp := scheduleModifyPlan(t, api, state, plan); resp.Diagnostics.HasError() || len(api.requests) != 0 {
+		t.Fatalf("diagnostics %v, requests %v; want neither for a date change", resp.Diagnostics, api.requests)
+	}
+	for _, c := range []struct{ plan, state types.String }{
+		{types.StringValue(""), types.StringNull()}, {types.StringNull(), types.StringValue("")},
+		{types.StringValue(""), types.StringValue("")}, {types.StringUnknown(), types.StringValue("2027-01-01T00:00:00Z")},
+	} {
+		if scheduleDateChanged(c.plan, c.state) {
+			t.Errorf("plan %v against state %v is a change, want none", c.plan, c.state)
+		}
+	}
+	if !scheduleDateChanged(types.StringNull(), types.StringValue("2027-01-01T00:00:00Z")) {
+		t.Error("a removed date is no change, want one that clears it")
+	}
+}
+
+// TestSchedulePlanChecksWorkflowOrganization pins AC-05: a replacement onto a workflow reads the
+// workflow's organization, and passes for one of the provider's organization and fails for another's.
+func TestSchedulePlanChecksWorkflowOrganization(t *testing.T) {
+	state := scheduleStoredState("")
+	state.Type, state.JobTemplateID, state.WorkflowID = types.StringValue("workflow"), types.StringNull(), types.StringValue("wf-old")
+	plan := state
+	plan.WorkflowID = types.StringValue("wf-new")
+	workflow := func(org string) map[string]string {
+		return map[string]string{"/ansible/workflows/wf-new": `{"data":{"id":"wf-new","type":"ansible-workflows","attributes":{},
+		  "relationships":{"organization":{"data":{"id":"` + org + `","type":"organizations"}}}}}`}
+	}
+	api := &modifyPlanAPI{config: "{}", bodies: workflow(testAcmeOrgID)}
+	if resp := scheduleModifyPlan(t, api, state, plan, "workflow_id"); resp.Diagnostics.HasError() {
+		t.Fatalf("a workflow of acme: %v, want the replacement allowed", resp.Diagnostics)
+	}
+	api = &modifyPlanAPI{config: "{}", bodies: workflow("0e9a6b9e-0000-4000-8000-0000000000ff")}
+	resp := scheduleModifyPlan(t, api, state, plan, "workflow_id")
+	if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != "Schedule target in another organization" {
+		t.Fatalf("diagnostics = %v, want the replacement refused for another organization's workflow", resp.Diagnostics)
 	}
 }

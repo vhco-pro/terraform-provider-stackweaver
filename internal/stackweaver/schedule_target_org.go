@@ -20,13 +20,17 @@ type TargetOrganization struct {
 }
 
 // ScheduleTargetOrganization reads the organization of the schedule target the argument names
-// (job_template_id, inventory_source_id, playbook_id or inventory_id): an inventory directly, an
-// inventory source through its inventory, and a job template or playbook through its project.
-// A 404 at any step returns ErrNotFound.
+// (job_template_id, inventory_source_id, playbook_id, workflow_id or inventory_id): an inventory or a
+// workflow directly, an inventory source through its inventory, and a job template or playbook
+// through its project.
+// A 404 with an error document at any step returns ErrNotFound.
 func (s *AnsibleSchedulesService) ScheduleTargetOrganization(ctx context.Context, argument, id string) (TargetOrganization, error) {
 	switch argument {
 	case "inventory_id":
 		orgID, err := s.relationshipID(ctx, "/ansible/inventories/"+url.PathEscape(id), "organization")
+		return TargetOrganization{ID: orgID}, err
+	case "workflow_id":
+		orgID, err := s.relationshipID(ctx, "/ansible/workflows/"+url.PathEscape(id), "organization")
 		return TargetOrganization{ID: orgID}, err
 	case "inventory_source_id":
 		inv, err := s.relationshipID(ctx, "/ansible/inventory-sources/"+url.PathEscape(id), "inventory")
