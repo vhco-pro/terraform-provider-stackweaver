@@ -38,8 +38,32 @@ resource "stackweaver_platform_admin" "ops" {
 The following arguments are supported:
 
 * `email` - (Required) Email address of the user, one full address. It is compared without regard to
-  letter case, so changing only the case plans no change. A different address replaces the resource,
-  which revokes the role from the old user and grants it to the new one.
+  letter case, so changing only the case plans no change. Another user's address replaces the resource,
+  which revokes the role from the old user and grants it to the new one. The managed user's own new
+  address updates in place. When you change `email` on an existing resource, its value must be known at
+  plan.
+
+Terraform identifies the user by `user_id`, so the role stays managed when the user's address changes in
+the identity provider. The next plan then shows the new address against the one in your configuration.
+Set `email` to the new address to keep managing the user. If you leave the old address and another user
+has it, the plan shows the role moving to that user; if nobody has it, the plan fails.
+
+Replacing the resource without changing the user, with `-replace` or `replace_triggered_by`, fails at plan,
+because it could revoke the role that it grants. Leave this resource out of such triggers.
+
+When an apply grants a user the role before it destroys another object for the same user, the user keeps the
+role and the destroy shows a warning. This covers a tainted resource with `create_before_destroy`. It works
+only when the same provider configuration handles both and the apply is not interrupted between them.
+Otherwise the user can lose the role. A new plan with a refresh then shows the grant, and applying it with a
+token that still has the role restores it.
+
+Terraform replaces a tainted resource without that check at plan. Without `create_before_destroy` it revokes
+the role first, so if the provider uses that user's own token, it cannot grant the role again. Run
+`terraform untaint` instead.
+
+On an installation with 100 or more platform administrators, a refresh fails when it can neither find the
+user nor show that the user lost the role. Try again, or use `terraform state rm` if you know that the user
+is no longer an administrator.
 
 ## Attributes Reference
 
