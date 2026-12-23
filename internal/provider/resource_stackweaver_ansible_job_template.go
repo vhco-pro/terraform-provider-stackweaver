@@ -300,16 +300,19 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Optional:    true,
 				Computed:    true,
 				Validators:  []validator.String{stringvalidator.OneOf("run", "check")},
+				Default:     stringdefault.StaticString("run"),
 			},
 			"ask_job_type_on_launch": schema.BoolAttribute{
 				Description: "Whether a launch may choose a job type other than `job_type`. Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"ask_diff_mode_on_launch": schema.BoolAttribute{
 				Description: "Whether a launch may choose a diff mode other than `diff_mode`. Defaults to false.",
 				Optional:    true,
 				Computed:    true,
+				Default:     booldefault.StaticBool(false),
 			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the template is enabled. Defaults to true. (API projection of the inverted model field Disabled.)",
@@ -460,8 +463,8 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 		BecomeEnabled:       plan.BecomeEnabled.ValueBool(),
 		DiffMode:            plan.DiffMode.ValueBool(),
 		JobType:             plannedJobType(plan.JobType),
-		AskJobTypeOnLaunch:  boolPtrFromPlan(plan.AskJobTypeOnLaunch),
-		AskDiffModeOnLaunch: boolPtrFromPlan(plan.AskDiffModeOnLaunch),
+		AskJobTypeOnLaunch:  trueOnly(plan.AskJobTypeOnLaunch),
+		AskDiffModeOnLaunch: trueOnly(plan.AskDiffModeOnLaunch),
 		ScheduleEnabled:     plan.ScheduleEnabled.ValueBool(),
 		ScheduleCron:        plan.ScheduleCron.ValueString(),
 		Enabled:             boolPtrFromPlan(plan.Enabled),
@@ -718,13 +721,23 @@ func (r *resourceStackweaverAnsibleJobTemplate) ImportState(ctx context.Context,
 	importAnsibleOrganization(ctx, req, resp, r.config.Organization)
 }
 
-// plannedJobType is the job type a create sends: the configured one, or "" to take Stackweaver's
-// default when it is left out.
+// plannedJobType is the job type a create sends: check when configured, or "" for run, which is
+// Stackweaver's default, so a create against a Stackweaver without template job types sends nothing.
 func plannedJobType(v types.String) string {
-	if v.IsNull() || v.IsUnknown() {
+	if v.IsNull() || v.IsUnknown() || v.ValueString() == "run" {
 		return ""
 	}
 	return v.ValueString()
+}
+
+// trueOnly is what a create sends for an ask-on-launch flag: true when set, and nothing for false,
+// Stackweaver's default.
+func trueOnly(v types.Bool) *bool {
+	if v.IsNull() || v.IsUnknown() || !v.ValueBool() {
+		return nil
+	}
+	b := true
+	return &b
 }
 
 // jobTypeOf is a template's job type as state holds it: run when Stackweaver reports none.
