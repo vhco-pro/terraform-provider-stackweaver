@@ -129,8 +129,8 @@ a minute, and then reports the error. A create, an update or a delete that met a
 sent again, because it may have been applied.
 
 A 404 means that an object is gone only when Stackweaver itself says so. When a gateway answers 404 instead,
-the provider reports an error and keeps the object in state. The `tfe_*` resources take the 404 handling of
-HashiCorp's client for everything but these settings: any 404 counts as gone there.
+the provider reports an error and keeps the object in state. Resources that also have a `tfe_*` name differ:
+apart from the settings above, HashiCorp's client reads them, and any 404 counts as gone there.
 
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
