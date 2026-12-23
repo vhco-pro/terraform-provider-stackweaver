@@ -243,7 +243,7 @@ the default, a job that ends `failed`, `canceled` or `error` now fails the apply
 it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
 from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
 
-### Upgrading from 0.10.x and earlier: Ansible credential values set outside Terraform
+### Upgrading from 0.11.x and earlier: Ansible credential values set outside Terraform
 
 `stackweaver_ansible_credential` resets `description`, `username`, `azure_tenant_id`,
 `azure_client_id`, `ssh_port` and `ssh_become_user` when the configuration omits them: `ssh_port` to
