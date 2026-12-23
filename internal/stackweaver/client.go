@@ -35,7 +35,7 @@ const apiPrefix = "/api/v2"
 // wired up yet. Native waves replace these with real implementations.
 var ErrNotImplemented = errors.New("stackweaver: not implemented")
 
-// ErrNotFound is the sentinel returned by do when the API answers 404. Resources
+// ErrNotFound is the sentinel returned by do when Stackweaver answers that an object does not exist. Resources
 // detect it (via errors.Is) to distinguish a deleted/absent resource from a real
 // error, so Read can drop the resource from state instead of failing the plan.
 var ErrNotFound = errors.New("stackweaver: resource not found")
@@ -189,8 +189,8 @@ func NewClient(cfg Config) (*Client, error) {
 // do executes an authenticated request against baseURL+apiPrefix+path. body is an
 // already-encoded request body (nil for GET/DELETE). On success it returns the
 // raw response body; callers decode it with the codec their endpoint uses. Error
-// mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
-// other non-2xx becomes an *APIError carrying the decoded error envelope.
+// mapping: Stackweaver's own 404 (APIError.notFound) becomes ErrNotFound (so resources can detect
+// deletion), any other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
 // send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -199,12 +199,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil, err
 	}
 
-	if status == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, respBody).during(method, path)
+		apiErr := newAPIError(status, respBody).during(method, path)
+		if apiErr.notFound() {
+			return nil, ErrNotFound
+		}
+		return nil, apiErr
 	}
 
 	return respBody, nil
@@ -264,6 +264,12 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 	}
 
 	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
+}
+
+// notFound reports whether e is Stackweaver's answer for an object that does not exist, which always is
+// an error document. A gateway's 404, or one for a route that this Stackweaver version lacks, is not.
+func (e *APIError) notFound() bool {
+	return e.StatusCode == http.StatusNotFound && (e.Title != "" || e.Detail != "")
 }
 
 // requestLabel names a request in an error, without its query, which can hold an email address.

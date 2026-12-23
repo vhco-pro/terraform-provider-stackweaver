@@ -469,3 +469,29 @@ func TestErrorsNameTheRequestOnly(t *testing.T) {
 		t.Errorf("cancelled request = %v, want context.Canceled kept", err)
 	}
 }
+
+// Only Stackweaver's own 404, an error document, says that an object is gone. A gateway's 404 says nothing
+// about it, and a resource that took it for a deletion would leave state and be created again.
+func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
+	for body, gone := range map[string]bool{
+		`{"errors":[{"status":"404","title":"Not Found","detail":"resource not found"}]}`: true,
+		`{"errors":[{"status":"404","title":"Not Found"}]}`:                               true,
+		"404 page not found":      false,
+		"<html>Not Found</html>":  false,
+		`{"message":"no route"}`:  false,
+		`{"errors":["no route"]}`: false,
+		`{"errors":[]}`:           false,
+		"":                        false,
+	} {
+		svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, body} })
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			_, err := svc.client.do(t.Context(), method, "/ansible/hosts/h-1", nil)
+			if err == nil || errors.Is(err, ErrNotFound) != gone {
+				t.Errorf("%s answered 404 %q: %v, want it to mean gone %t", method, body, err, gone)
+			}
+			if !gone && (err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "/ansible/hosts/h-1")) {
+				t.Errorf("%s answered 404 %q: %v, want the status and the request", method, body, err)
+			}
+		}
+	}
+}

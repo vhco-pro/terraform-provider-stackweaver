@@ -128,6 +128,10 @@ attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After`
 a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
 sent again, because it may have been applied.
 
+A 404 means that an object is gone only when Stackweaver itself says so. When a gateway answers 404 instead,
+the provider reports an error and keeps the object in state. The `tfe_*` resources take the 404 handling of
+HashiCorp's client for everything but these settings: any 404 counts as gone there.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
