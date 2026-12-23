@@ -51,6 +51,10 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
   `source_mode?`.
 - **Read:** `GET /ansible/playbooks/:id`.
 - **Update:** `PATCH /ansible/playbooks/:id` (name/description/vcs/path/source_mode in place).
+  An update sends only the attributes whose planned value is known and differs from state, so one the
+  plan left unknown is never sent as an empty value. An argument removed from the configuration plans
+  its default.
+  The API stores an empty branch or path as sent. An empty `vcs-connection` id detaches the connection.
 - **Delete:** `DELETE /ansible/playbooks/:id`.
 - **Action (not part of CRUD):** `POST /ansible/playbooks/:id/actions/sync` - pulls the repo. Exposed
   as an optional resource action / not a required lifecycle step; document, do not force on apply.

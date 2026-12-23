@@ -56,6 +56,8 @@ The following arguments are supported:
   keys. Changing this forces a new template.
 * `description` - (Optional) A human-readable description of the template.
 * `config` - (Optional) Channel-specific non-secret settings as a JSON object string (use `jsonencode`).
+  Write a number with more digits than a 64-bit float holds as a string: the plan refuses one that
+  would be rounded.
   The expected keys depend on `type`:
     * `webhook` - `url`, `method`, `headers` (map), `username`, `skip_tls_verify` (the password goes in
       `secret`).
@@ -65,6 +67,8 @@ The following arguments are supported:
 * `secret` - (Optional, Sensitive) The channel's single sensitive value (webhook basic-auth password /
   SMTP password). Terraform keeps it in state; Stackweaver stores it encrypted, and notification template
   reads never return it, so a refresh keeps the value from state and Terraform does not report drift on it.
+  Removing the argument deletes the stored value. If Stackweaver holds a secret that Terraform does not
+  know, for example after an import, the next plan replaces it with yours or deletes it.
 
 ## Attributes Reference
 

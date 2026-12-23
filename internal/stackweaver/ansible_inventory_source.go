@@ -60,7 +60,6 @@ type AnsibleInventorySource struct {
 	GroupByTag              string
 	HostnameVar             string
 	InstanceFilters         string
-	SyncSchedule            string
 	Status                  string
 	LastSyncAt              string
 	LastSyncError           string
@@ -86,7 +85,6 @@ type AnsibleInventorySourceCreateOptions struct {
 	Type                    string
 	CredentialID            string
 	Config                  string
-	SyncSchedule            string
 	GroupByTag              string
 	HostnameVar             string
 	InstanceFilters         string
@@ -111,15 +109,16 @@ type AnsibleInventorySourceCreateOptions struct {
 // (switch to OIDC); otherwise CredentialID is set when non-empty. source-type
 // is not applied by the update handler and is therefore ForceNew.
 type AnsibleInventorySourceUpdateOptions struct {
-	Name                    string
-	Description             string
-	Config                  string
-	CredentialID            string
-	ClearCredential         bool
-	SyncSchedule            string
-	GroupByTag              string
-	HostnameVar             string
-	InstanceFilters         string
+	// Every field is sent when non-nil and left as it is when nil.
+	Name        *string
+	Description *string
+	// Config is a JSON object.
+	Config *string
+	// CredentialID "" clears the credential.
+	CredentialID            *string
+	GroupByTag              *string
+	HostnameVar             *string
+	InstanceFilters         *string
 	UpdateOnLaunch          *bool
 	UpdateCacheTimeout      *int64
 	Overwrite               *bool
@@ -157,7 +156,6 @@ type inventorySourceResource struct {
 		GroupByTag              string          `json:"group-by-tag"`
 		HostnameVar             string          `json:"hostname-var"`
 		InstanceFilters         string          `json:"instance-filters"`
-		SyncSchedule            string          `json:"sync-schedule"`
 		Status                  string          `json:"status"`
 		LastSyncAt              *string         `json:"last-sync-at"`
 		LastSyncError           string          `json:"last-sync-error"`
@@ -195,7 +193,6 @@ func (r *inventorySourceResource) toModel() *AnsibleInventorySource {
 		GroupByTag:              r.Attributes.GroupByTag,
 		HostnameVar:             r.Attributes.HostnameVar,
 		InstanceFilters:         r.Attributes.InstanceFilters,
-		SyncSchedule:            r.Attributes.SyncSchedule,
 		Status:                  r.Attributes.Status,
 		LastSyncError:           r.Attributes.LastSyncError,
 		LastSyncLog:             r.Attributes.LastSyncLog,
@@ -247,7 +244,6 @@ func (s *AnsibleInventorySourcesService) Create(ctx context.Context, options Ans
 	}
 	setIfNotEmpty(attributes, "description", options.Description)
 	setIfNotEmpty(attributes, "credential-id", options.CredentialID)
-	setIfNotEmpty(attributes, "sync-schedule", options.SyncSchedule)
 	setIfNotEmpty(attributes, "group-by-tag", options.GroupByTag)
 	setIfNotEmpty(attributes, "hostname-var", options.HostnameVar)
 	setIfNotEmpty(attributes, "instance-filters", options.InstanceFilters)
@@ -310,22 +306,21 @@ func (s *AnsibleInventorySourcesService) Update(ctx context.Context, id string, 
 		return nil, fmt.Errorf("stackweaver: Update requires an id")
 	}
 
-	attributes := map[string]any{
+	attributes := map[string]any{}
+	for key, value := range map[string]*string{
 		"name":             options.Name,
 		"description":      options.Description,
 		"group-by-tag":     options.GroupByTag,
 		"hostname-var":     options.HostnameVar,
 		"instance-filters": options.InstanceFilters,
-		"sync-schedule":    options.SyncSchedule,
+		"credential-id":    options.CredentialID,
+	} {
+		if value != nil {
+			attributes[key] = *value
+		}
 	}
-	if options.Config != "" {
-		attributes["config"] = json.RawMessage(options.Config)
-	}
-	// credential-id: empty string clears the credential (switch to OIDC).
-	if options.ClearCredential {
-		attributes["credential-id"] = ""
-	} else if options.CredentialID != "" {
-		attributes["credential-id"] = options.CredentialID
+	if options.Config != nil && *options.Config != "" {
+		attributes["config"] = json.RawMessage(*options.Config)
 	}
 	setBoolPtr(attributes, "update-on-launch", options.UpdateOnLaunch)
 	setInt64Ptr(attributes, "update-cache-timeout", options.UpdateCacheTimeout)

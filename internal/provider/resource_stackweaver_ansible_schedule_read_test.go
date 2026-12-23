@@ -313,3 +313,72 @@ func nullStrings(p *modelStackweaverAnsibleSchedule) {
 	p.ExtraVars = types.DynamicNull()
 	p.RunCount = types.Int64Null()
 }
+
+// TestScheduleRefreshDates pins AC-02 and AC-03: a refresh keeps the stored spelling of the instant
+// the API returns, compared after truncating both to the whole second as the API formats them, takes
+// a different instant, and keeps a stored empty date while the API has none.
+func TestScheduleRefreshDates(t *testing.T) {
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"sync","schedule-type":"inventory_sync","cron-expression":"0 4 * * *","timezone":"UTC",
+	  "status":"enabled","config":{},"inventory-id":"inv-1","start-date-time":"2027-01-01T06:00:00Z"},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	for _, c := range []struct{ prior, start, end string }{
+		{"2027-01-01T08:00:00+02:00", "2027-01-01T08:00:00+02:00", ""},
+		{"2027-01-01T06:00:00.600Z", "2027-01-01T06:00:00.600Z", ""},
+		{"2027-01-01T09:00:00Z", "2027-01-01T06:00:00Z", ""},
+	} {
+		got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+			p.StartDateTime, p.EndDateTime = types.StringValue(c.prior), types.StringValue("")
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if got.StartDateTime.ValueString() != c.start || got.EndDateTime.IsNull() || got.EndDateTime.ValueString() != c.end {
+			t.Errorf("prior %s: start %v, end %v; want %s and an empty end", c.prior, got.StartDateTime, got.EndDateTime, c.start)
+		}
+	}
+}
+
+// TestScheduleRefreshReadsWorkflow pins AC-04, AC-05 and AC-06: a read that carries recent-run-counts
+// gives the workflow, clears a deleted one and imports it; one without keeps workflow_id from state.
+func TestScheduleRefreshReadsWorkflow(t *testing.T) {
+	read := func(counts, workflow string) string {
+		rel := `"organization":{"data":{"id":"org-1","type":"organizations"}}`
+		if workflow != "" {
+			rel += `,"workflow":{"data":{"id":"` + workflow + `","type":"ansible-workflows"}}`
+		}
+		attrs := `"name":"flow","schedule-type":"workflow","cron-expression":"0 4 * * *","timezone":"UTC","status":"enabled","config":{}`
+		if counts != "" {
+			attrs += `,"recent-run-counts":` + counts
+		}
+		return `{"data":{"id":"sch-1","type":"schedules","attributes":{` + attrs + `},"relationships":{` + rel + `}}}`
+	}
+	const counts = `{"pending":0,"running":0,"successful":0,"failed":0,"canceled":0}`
+	managed := func(p *modelStackweaverAnsibleSchedule) {
+		p.Type, p.InventoryID, p.WorkflowID, p.LastWorkItemID = types.StringValue("workflow"), types.StringNull(), types.StringValue("wf-1"), types.StringNull()
+	}
+	for _, c := range []struct {
+		name, doc string
+		want      types.String
+	}{
+		{"current read", read(counts, "wf-1"), types.StringValue("wf-1")},
+		{"deleted workflow", read(counts, ""), types.StringNull()},
+		{"older API", read("", ""), types.StringValue("wf-1")},
+	} {
+		got, diags := refreshScheduleDiags(t, c.doc, managed)
+		if diags.HasError() {
+			t.Fatalf("%s: %v", c.name, diags)
+		}
+		if !got.WorkflowID.Equal(c.want) {
+			t.Errorf("%s: workflow_id %v, want %v", c.name, got.WorkflowID, c.want)
+		}
+	}
+	got, diags := refreshScheduleDiags(t, read(counts, "wf-1"), func(p *modelStackweaverAnsibleSchedule) {
+		id := p.ID
+		*p = modelStackweaverAnsibleSchedule{ID: id}
+		nullStrings(p)
+	})
+	if diags.HasError() || got.WorkflowID.ValueString() != "wf-1" || got.Type.ValueString() != "workflow" {
+		t.Fatalf("import: %v, workflow_id %v, type %v; want wf-1 and workflow", diags, got.WorkflowID, got.Type)
+	}
+}

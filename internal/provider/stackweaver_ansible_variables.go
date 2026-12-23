@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/dynamicdefault"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -362,6 +363,15 @@ func ansibleVarsAttribute(description string) schema.DynamicAttribute {
 		Optional: true,
 		Computed: true,
 	}
+}
+
+// ansibleVarsAttributeWithDefault is ansibleVarsAttribute for an argument only its own resource writes:
+// left out it is an empty object, so removing it from the configuration removes the variables. A host's
+// and a group's variables have no default, because inventory syncs write them too.
+func ansibleVarsAttributeWithDefault(description string) schema.DynamicAttribute {
+	a := ansibleVarsAttribute(description)
+	a.Default = dynamicdefault.StaticValue(types.DynamicValue(types.ObjectValueMust(map[string]attr.Type{}, map[string]attr.Value{})))
+	return a
 }
 
 // ansibleVarsPriorSchema is the schema version 0 state of a resource whose current schema is current: the

@@ -8,7 +8,7 @@ description: |-
 # Stackweaver Provider
 
 The Stackweaver provider is used to manage resources on the
-[Stackweaver](https://stackweaver.io) platform: organizations, workspaces, projects, teams,
+[Stackweaver](https://stackweaver.sh) platform: organizations, workspaces, projects, teams,
 variables, run triggers, agent pools, run tasks, the private module/provider registry, and the
 Ansible/AWX surface (playbooks, inventories, credentials, job templates, schedules, notifications).
 
@@ -29,7 +29,7 @@ terraform {
 }
 
 provider "stackweaver" {
-  hostname     = "app.stackweaver.io" # or your self-hosted host
+  hostname     = "app.stackweaver.sh" # or your self-hosted host
   token        = var.stackweaver_token
   organization = "my-org"
 }
@@ -76,7 +76,7 @@ runner and VCS data sources, and so on) are exposed under `stackweaver_*` only.
 
 The provider configuration block accepts:
 
-* `hostname` - (Optional) The Stackweaver hostname. Defaults to `app.stackweaver.io`, or the
+* `hostname` - (Optional) The Stackweaver hostname. Defaults to `app.stackweaver.sh`, or the
   `TFE_HOSTNAME` environment variable.
 * `token` - (Optional) A Stackweaver API token. May also be set with the `TFE_TOKEN` environment
   variable or a Terraform CLI credentials block.

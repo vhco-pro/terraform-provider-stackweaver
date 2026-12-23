@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,9 +48,8 @@ type APIError struct {
 	Code   string
 	Title  string
 	Detail string
-	// Body is the raw response body, retained for diagnostics when the payload
-	// is not a recognizable JSON:API error envelope.
-	Body string
+	// Request is the method and path of the refused request, without the query.
+	Request string
 }
 
 // Error implements the error interface.
@@ -58,21 +59,26 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Detail)
 	case e.Title != "":
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Title)
-	case e.Body != "":
-		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Body)
 	default:
-		return fmt.Sprintf("stackweaver: API error %d", e.StatusCode)
+		// The body can repeat the request, sensitive values included, so it is not shown.
+		status := strconv.Itoa(e.StatusCode)
+		if text := http.StatusText(e.StatusCode); text != "" {
+			status += ": " + text
+		}
+		return fmt.Sprintf("stackweaver: %s: API error %s, without a readable explanation", e.Request, status)
 	}
 }
 
 // Config configures a native Stackweaver Client.
 type Config struct {
-	// BaseURL is the Stackweaver API base, e.g. "https://app.stackweaver.io".
+	// BaseURL is the Stackweaver API base, e.g. "https://app.stackweaver.sh".
 	BaseURL string
 	// Token is the bearer/API token used to authenticate requests.
 	Token string
 	// HTTPClient is optional; a default client is used when nil.
 	HTTPClient *http.Client
+	// Sleep waits between the attempts of a retried request; it waits for real when nil. Tests replace it.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // Client is the native Stackweaver API client.
@@ -98,9 +104,42 @@ type Client struct {
 // again.
 const inventoryBusyCode = "inventory-busy"
 
-// busyRetryWaits are the waits between the attempts of a request the API answered with the
-// inventory busy 409: six attempts in all.
-var busyRetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+// retryWaits are the waits between the attempts of a request that is sent again (retryable): six attempts
+// in all, whatever mix of answers it meets.
+var retryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+
+// maxRetryAfter bounds a wait the API names in Retry-After.
+const maxRetryAfter = time.Minute
+
+// retryable reports whether an answer is worth another attempt. The API answers a 429 and the inventory
+// busy 409 without having changed anything, so any method is sent again. A gateway's 502, 503 or 504 does
+// not say whether the request was applied, so only a read is: a repeated delete could remove an object
+// that another writer created at the same address meanwhile.
+func retryable(method string, status int, body []byte) bool {
+	switch status {
+	case http.StatusTooManyRequests:
+		return true
+	case http.StatusConflict:
+		return newAPIError(status, body).Code == inventoryBusyCode
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return method == http.MethodGet
+	}
+	return false
+}
+
+// retryWait is the wait before the attempt after attempt: as long as a Retry-After header asks, in
+// seconds or as a date and at most maxRetryAfter, and never less than the attempt's own wait.
+func retryWait(attempt int, retryAfter string) time.Duration {
+	var asked time.Duration
+	if retryAfter != "" && strings.Trim(retryAfter, "0123456789") == "" {
+		// Out of range, ParseInt returns the largest value it can hold.
+		seconds, _ := strconv.ParseInt(retryAfter, 10, 64)
+		asked = time.Duration(min(seconds, int64(maxRetryAfter/time.Second))) * time.Second
+	} else if at, err := http.ParseTime(retryAfter); err == nil {
+		asked = time.Until(at)
+	}
+	return max(retryWaits[attempt], min(asked, maxRetryAfter))
+}
 
 // sleepContext waits d, or returns ctx's error when ctx ends first.
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -128,13 +167,18 @@ func NewClient(cfg Config) (*Client, error) {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 
+	sleep := cfg.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+
 	c := &Client{
 		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
 		token:      cfg.Token,
 		httpClient: httpClient,
 		jsonapi:    &jsonAPICodec{},
 		plain:      &plainJSONCodec{},
-		sleep:      sleepContext,
+		sleep:      sleep,
 	}
 
 	c.AnsiblePlaybooks = &AnsiblePlaybooksService{client: c}
@@ -148,26 +192,8 @@ func NewClient(cfg Config) (*Client, error) {
 // mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
 // other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
-// A 409 with the JSON:API error code inventory-busy, the API's client contract for a hand write that
-// could not take the inventory's locks (CodeInventoryBusy in Stackweaver's hosts.go, #1165), is sent
-// again, with the same body, after each wait in busyRetryWaits; any other 409 is returned at once.
-// The final error keeps the API's detail.
+// send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	for attempt := 0; ; attempt++ {
-		out, err := c.doOnce(ctx, method, path, body)
-		var apiErr *APIError
-		if attempt >= len(busyRetryWaits) || !errors.As(err, &apiErr) ||
-			apiErr.StatusCode != http.StatusConflict || apiErr.Code != inventoryBusyCode {
-			return out, err
-		}
-		if serr := c.sleep(ctx, busyRetryWaits[attempt]); serr != nil {
-			return nil, serr
-		}
-	}
-}
-
-// doOnce sends one request; do adds the busy retry around it.
-func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	status, respBody, err := c.send(ctx, method, path, body)
 	if err != nil {
 		return nil, err
@@ -178,15 +204,31 @@ func (c *Client) doOnce(ctx context.Context, method, path string, body []byte) (
 	}
 
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, respBody)
+		return nil, newAPIError(status, respBody).during(method, path)
 	}
 
 	return respBody, nil
 }
 
 // send executes an authenticated request against baseURL+apiPrefix+path and returns the status
-// and body of the response, whatever the status.
+// and body of the response, whatever the status. A request worth another attempt (retryable) is sent
+// again with the same body, among them a hand write that could not take the inventory's locks, the 409
+// with the code inventory-busy (CodeInventoryBusy in Stackweaver's hosts.go, #1165). The last answer is
+// returned when the attempts run out.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	for attempt := 0; ; attempt++ {
+		status, respBody, retryAfter, err := c.sendOnce(ctx, method, path, body)
+		if err != nil || attempt >= len(retryWaits) || !retryable(method, status, respBody) {
+			return status, respBody, err
+		}
+		if err := c.sleep(ctx, retryWait(attempt, retryAfter)); err != nil {
+			return 0, nil, err
+		}
+	}
+}
+
+// sendOnce sends one request; send adds the retries around it. retryAfter is the Retry-After header.
+func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte) (status int, respBody []byte, retryAfter string, err error) {
 	url := c.baseURL + apiPrefix + path
 
 	var reqBody io.Reader
@@ -196,7 +238,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (in
 
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return 0, nil, fmt.Errorf("stackweaver: build request: %w", err)
+		return 0, nil, "", fmt.Errorf("stackweaver: build request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+c.token)
@@ -207,22 +249,39 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (in
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
+		// url.Error repeats the whole address; its cause says what went wrong.
+		var urlErr *neturl.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return 0, nil, "", fmt.Errorf("stackweaver: execute %s: %w", requestLabel(method, path), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("stackweaver: read response body: %w", err)
+		return 0, nil, "", fmt.Errorf("stackweaver: read response body: %w", err)
 	}
 
-	return resp.StatusCode, respBody, nil
+	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
+}
+
+// requestLabel names a request in an error, without its query, which can hold an email address.
+func requestLabel(method, path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	return method + " " + path
+}
+
+// during records the request that e refused.
+func (e *APIError) during(method, path string) *APIError {
+	e.Request = requestLabel(method, path)
+	return e
 }
 
 // newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body
-// when possible, falling back to the raw body.
+// when possible; any other body leaves only the status.
 func newAPIError(status int, body []byte) *APIError {
-	apiErr := &APIError{StatusCode: status, Body: strings.TrimSpace(string(body))}
+	apiErr := &APIError{StatusCode: status}
 
 	var env struct {
 		Errors []struct {
