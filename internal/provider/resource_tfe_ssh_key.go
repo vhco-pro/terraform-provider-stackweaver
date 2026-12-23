@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -25,6 +26,10 @@ import (
 var (
 	_ resource.Resource              = &resourceTFESSHKey{}
 	_ resource.ResourceWithConfigure = &resourceTFESSHKey{}
+	// Stackweaver delta: upstream cannot import an SSH key, and it plans a replacement whenever a key
+	// that takes the provider's organization changes at all.
+	_ resource.ResourceWithImportState = &resourceTFESSHKey{}
+	_ resource.ResourceWithModifyPlan  = &resourceTFESSHKey{}
 )
 
 func NewSSHKey() resource.Resource {
@@ -299,4 +304,31 @@ func (r *resourceTFESSHKey) Delete(ctx context.Context, req resource.DeleteReque
 		resp.Diagnostics.AddError("Error deleting SSH key", err.Error())
 		return
 	}
+}
+
+// ModifyPlan is a Stackweaver delta. Without it, a change to a key that takes the provider's
+// organization plans organization as unknown, and its RequiresReplace turns a rename into a
+// replacement. The sibling framework resources resolve the default organization the same way.
+func (r *resourceTFESSHKey) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	modifyPlanForDefaultOrganizationChange(ctx, r.config.Organization, req.State, req.Config, req.Plan, resp)
+}
+
+// ImportState is a Stackweaver delta: upstream offers no import. The import ID is the key's id, or
+// <ORGANIZATION>/<KEY ID> when the key is not in the provider's organization. The private key is
+// never readable, so an imported key keeps no key in state until the next apply writes the
+// configured one, and that apply sends only the name.
+func (r *resourceTFESSHKey) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id := req.ID
+	if org, keyID, ok := strings.Cut(req.ID, "/"); ok {
+		if org == "" || keyID == "" {
+			resp.Diagnostics.AddError(
+				"Error importing SSH key",
+				fmt.Sprintf("Invalid SSH key import format: %s (expected <KEY ID> or <ORGANIZATION>/<KEY ID>)", req.ID),
+			)
+			return
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("organization"), org)...)
+		id = keyID
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 }
