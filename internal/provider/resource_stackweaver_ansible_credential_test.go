@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
@@ -101,6 +102,198 @@ resource "stackweaver_ansible_credential" "reg" {
 			},
 		},
 	})
+}
+
+// TestAccStackweaverAnsibleCredential_azureSubscription applies an Azure credential with a
+// subscription ID, changes it, imports it, and clears it each way a configuration can: without the
+// attribute, with null and with an empty string. The framework fails a step whose next plan is not
+// empty.
+func TestAccStackweaverAnsibleCredential_azureSubscription(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	addr := "stackweaver_ansible_credential.az"
+	name := testAccName("azure")
+	step := func(argument, want string) resource.TestStep {
+		return resource.TestStep{
+			Config: fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "az" {
+  organization        = %q
+  name                = %q
+  credential_type     = "azure"
+  azure_tenant_id     = "22222222-2222-2222-2222-222222222222"
+  azure_client_id     = "11111111-1111-1111-1111-111111111111"
+  azure_client_secret = "tf-acc-not-a-secret"
+  %s
+}
+`, testAccOrganization(), name, argument),
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("azure_subscription_id"), knownvalue.StringExact(want)),
+			},
+		}
+	}
+	set := func(id string) resource.TestStep {
+		return step(fmt.Sprintf("azure_subscription_id = %q", id), id)
+	}
+	const first, second = "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			set(first),
+			set(second),
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateIdFunc:       testAccImportOrgID(addr),
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"azure_client_secret", "project_id"},
+			},
+			step("", ""),
+			set(first),
+			step("azure_subscription_id = null", ""),
+			set(second),
+			step(`azure_subscription_id = ""`, ""),
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleCredential_removedArguments sets every readable optional argument, then
+// removes them all from the configuration: each returns to its documented default.
+func TestAccStackweaverAnsibleCredential_removedArguments(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	addr := "stackweaver_ansible_credential.az"
+	name := testAccName("removed")
+	step := func(arguments string, want map[string]knownvalue.Check) resource.TestStep {
+		var checks []statecheck.StateCheck
+		for attribute, value := range want {
+			checks = append(checks, statecheck.ExpectKnownValue(addr, tfjsonpath.New(attribute), value))
+		}
+		return resource.TestStep{
+			Config: fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "az" {
+  organization        = %q
+  name                = %q
+  credential_type     = "azure"
+  azure_client_secret = "tf-acc-not-a-secret"
+  %s
+}
+`, testAccOrganization(), name, arguments),
+			ConfigStateChecks: checks,
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			step(`
+  description     = "set"
+  username        = "deploy"
+  azure_tenant_id = "22222222-2222-2222-2222-222222222222"
+  azure_client_id = "11111111-1111-1111-1111-111111111111"
+  ssh_port        = 2222
+  ssh_become_user = "admin"
+`, map[string]knownvalue.Check{
+				"description":     knownvalue.StringExact("set"),
+				"username":        knownvalue.StringExact("deploy"),
+				"azure_tenant_id": knownvalue.StringExact("22222222-2222-2222-2222-222222222222"),
+				"azure_client_id": knownvalue.StringExact("11111111-1111-1111-1111-111111111111"),
+				"ssh_port":        knownvalue.Int64Exact(2222),
+				"ssh_become_user": knownvalue.StringExact("admin"),
+			}),
+			step("", map[string]knownvalue.Check{
+				"description":     knownvalue.StringExact(""),
+				"username":        knownvalue.StringExact(""),
+				"azure_tenant_id": knownvalue.StringExact(""),
+				"azure_client_id": knownvalue.StringExact(""),
+				"ssh_port":        knownvalue.Int64Exact(22),
+				"ssh_become_user": knownvalue.StringExact("root"),
+			}),
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleCredential_adoptExisting imports a credential whose optional values were
+// set outside Terraform. The plan after the import resets each value the configuration leaves out,
+// and changes nothing when the configuration names them all.
+func TestAccStackweaverAnsibleCredential_adoptExisting(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	const addr = "stackweaver_ansible_credential.adopted"
+	reset := []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}
+	for attribute, value := range map[string]knownvalue.Check{
+		"description":           knownvalue.StringExact(""),
+		"username":              knownvalue.StringExact(""),
+		"azure_tenant_id":       knownvalue.StringExact(""),
+		"azure_client_id":       knownvalue.StringExact(""),
+		"azure_subscription_id": knownvalue.StringExact(""),
+		"ssh_port":              knownvalue.Int64Exact(22),
+		"ssh_become_user":       knownvalue.StringExact("root"),
+	} {
+		reset = append(reset, plancheck.ExpectKnownValue(addr, tfjsonpath.New(attribute), value))
+	}
+	for name, tc := range map[string]struct {
+		arguments string
+		checks    []plancheck.PlanCheck
+	}{
+		"omitted": {checks: reset},
+		"configured": {
+			arguments: `
+  description           = "set outside Terraform"
+  username              = "deploy"
+  azure_tenant_id       = "22222222-2222-2222-2222-222222222222"
+  azure_client_id       = "11111111-1111-1111-1111-111111111111"
+  azure_subscription_id = "33333333-3333-3333-3333-333333333333"
+  ssh_port              = 2222
+  ssh_become_user       = "admin"
+`,
+			checks: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionNoop)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			org, credential := testAccOrganization(), testAccName("adopt-"+name)
+			id := testAccCreate(t, "/organizations/"+org+"/ansible/credentials", "ansible-credentials", map[string]any{
+				"name":                  credential,
+				"credential-type":       "azure",
+				"azure-client-secret":   "tf-acc-not-a-secret",
+				"description":           "set outside Terraform",
+				"username":              "deploy",
+				"azure-tenant-id":       "22222222-2222-2222-2222-222222222222",
+				"azure-client-id":       "11111111-1111-1111-1111-111111111111",
+				"azure-subscription-id": "33333333-3333-3333-3333-333333333333",
+				"ssh-port":              2222,
+				"ssh-become-user":       "admin",
+			}, nil, "/ansible/credentials/%s")
+			config := fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "adopted" {
+  organization    = %q
+  name            = %q
+  credential_type = "azure"
+  %s
+}
+`, org, credential, tc.arguments)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Steps: []resource.TestStep{
+					{
+						Config:             config,
+						ResourceName:       addr,
+						ImportState:        true,
+						ImportStateId:      org + "/" + id,
+						ImportStatePersist: true,
+					},
+					{
+						Config:           config,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: tc.checks},
+					},
+				},
+			})
+		})
+	}
 }
 
 // TestCredentialIndexRowDescribesState pins R-18 F-05: the native resource index in spec/README.md

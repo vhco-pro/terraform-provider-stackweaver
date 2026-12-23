@@ -36,7 +36,7 @@ The API accepts eight credential types. Which secret attributes apply depends on
   `username`, `ssh_port`, and `ssh_become_user`.
 * `vault` - `vault_password`.
 * `aws` - `aws_access_key_id` and `aws_secret_access_key`.
-* `azure` - `azure_tenant_id`, `azure_client_id`, and `azure_client_secret`.
+* `azure` - `azure_tenant_id`, `azure_client_id`, `azure_client_secret`, and optionally `azure_subscription_id`.
 * `gcp` - `gcp_service_account`.
 * `vmware` - `username` and `password`.
 * `registry` - `username` and `password` for a container registry, where `password` holds the registry
@@ -117,6 +117,9 @@ The following arguments are supported:
 * `username` - (Optional) Username for host, VMware or container registry access.
 * `azure_tenant_id` - (Optional) Azure tenant ID (not a secret).
 * `azure_client_id` - (Optional) Azure client ID (not a secret).
+* `azure_subscription_id` - (Optional) Azure subscription ID (not a secret). Jobs receive it as
+  `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID`, so tasks can omit `subscription_id`. It must
+  be a UUID, and Stackweaver accepts it only on a credential of type `azure`.
 * `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
 * `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
@@ -134,6 +137,13 @@ The following arguments are supported:
   attribute.
 * `gcp_service_account` - (Optional, Sensitive) GCP service account JSON. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
   presence attribute.
+
+~> **Omitted arguments are reset.** When `description`, `username`, `azure_tenant_id`,
+`azure_client_id`, `azure_subscription_id`, `ssh_port` or `ssh_become_user` is omitted or null, the
+provider sets it to its default: `22` for `ssh_port`, `root` for `ssh_become_user` and an empty value
+for the others. This also applies to an imported credential and to values set in the Stackweaver UI or
+API. To keep such a value, add it to the configuration before you apply. Resetting `username`,
+`ssh_port` or `ssh_become_user` can stop jobs from connecting to their hosts.
 
 ## Attributes Reference
 
@@ -162,7 +172,8 @@ provider "stackweaver" {
 
 
 Ansible credentials can be imported using their ID. Secret attributes cannot be imported (the API
-never returns them); set them in configuration after import. For example:
+never returns them); set them in configuration after import. Also add the readable values you want to
+keep: the first plan after an import resets each one the configuration omits. For example:
 
 ```shell
 terraform import stackweaver_ansible_credential.web_ssh 3f8c1e2a-9b4d-4f7a-8c1e-2a9b4d4f7a8c
