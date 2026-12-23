@@ -128,6 +128,11 @@ attempts, 1, 2, 4, 8 and 16 seconds apart, or further apart when a `Retry-After`
 a minute, and then reports the error. A create, an update or a delete that met a 502, 503 or 504 is not
 sent again, because it may have been applied.
 
+The provider treats a 404 as "this object is gone" only when it carries an error document with a title or a
+detail, as Stackweaver sends. Any other 404, such as a gateway's error page, is reported as an error and the
+object stays in state. Resources that also have a `tfe_*` name differ:
+apart from the settings above, HashiCorp's client reads them, and any 404 counts as gone there.
+
 ### Upgrading from 0.6.x and earlier: settings set outside Terraform
 
 `stackweaver_ansible_job_template` and `stackweaver_ansible_inventory_source` gain `run_image_id` and
@@ -243,7 +248,26 @@ the default, a job that ends `failed`, `canceled` or `error` now fails the apply
 it again. Set `wait_for_completion = false` where the outcome must not matter. A job that retention removed
 from Stackweaver no longer plans a new launch, unless Terraform had already marked it for replacement.
 
-### Upgrading from 0.11.x and earlier: hidden callback key and channel config
+### Upgrading from 0.11.x and earlier: Ansible credential values set outside Terraform
+
+`stackweaver_ansible_credential` resets `description`, `username`, `azure_tenant_id`,
+`azure_client_id`, `ssh_port` and `ssh_become_user` when the configuration omits them: `ssh_port` to
+`22`, `ssh_become_user` to `root` and the others to an empty value. Earlier versions kept the stored
+value and showed no difference in the plan. The new `azure_subscription_id` argument behaves the same way.
+
+1. Upgrade the provider, then run a plan. Do not apply it yet. A plan with the earlier version does not
+   show these resets.
+2. Check every `stackweaver_ansible_credential` change in the plan for these arguments.
+3. Add each value you want to keep to the configuration, and plan again until it shows no reset you do
+   not want.
+
+Applying a reset of `username`, `ssh_port` or `ssh_become_user` can stop jobs from connecting to their
+hosts.
+
+`azure_subscription_id` needs a Stackweaver release whose credential API has the
+`azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
+
+### Upgrading from 0.12.x and earlier: hidden callback key and channel config
 
 `host_config_key` on `stackweaver_ansible_job_template` and `config` on
 `stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that

@@ -131,8 +131,8 @@ func TestPlatformAdminActions(t *testing.T) {
 			return platformTestReply{200, `{"data":` + platformAdminUserDoc("u-new", "new@example.com", true, false) + `}`}
 		case "/api/v2/admin/users/u-admin/actions/grant_admin":
 			return platformTestReply{400, `{"errors":[{"status":"400","title":"Bad Request","detail":"User is already an administrator."}]}`}
-		case "/api/v2/admin/users/u-admin/actions/revoke_admin":
-			return platformTestReply{200, `{"data":` + platformAdminUserDoc("u-admin", "admin@example.com", false, false) + `}`}
+		case "/api/v2/admin/users/u-old/actions/revoke_admin":
+			return platformTestReply{200, `{"data":` + platformAdminUserDoc("u-old", "old@example.com", false, false) + `}`}
 		case "/api/v2/admin/users/u-plain/actions/revoke_admin":
 			return platformTestReply{400, `{"errors":[{"status":"400","title":"Bad Request","detail":"User is not an administrator."}]}`}
 		case "/api/v2/admin/users/u-declared/actions/revoke_admin":
@@ -149,8 +149,11 @@ func TestPlatformAdminActions(t *testing.T) {
 	if err := svc.GrantAdmin(ctx, "u-admin"); err != nil {
 		t.Errorf("grant on an existing administrator: %v, want success", err)
 	}
-	if err := svc.RevokeAdmin(ctx, "u-admin"); err != nil {
+	if err := svc.RevokeAdmin(ctx, "u-old"); err != nil {
 		t.Errorf("revoke: %v", err)
+	}
+	if err := svc.RevokeAdmin(ctx, "u-admin"); !errors.Is(err, ErrPlatformAdminGranted) {
+		t.Errorf("revoke of a user this client granted the role = %v, want ErrPlatformAdminGranted and no request", err)
 	}
 	if err := svc.RevokeAdmin(ctx, "u-plain"); err != nil {
 		t.Errorf("revoke on a non-administrator: %v, want success", err)
@@ -171,7 +174,7 @@ func TestPlatformAdminActions(t *testing.T) {
 	want := []string{
 		"POST /api/v2/admin/users/u-new/actions/grant_admin",
 		"POST /api/v2/admin/users/u-admin/actions/grant_admin",
-		"POST /api/v2/admin/users/u-admin/actions/revoke_admin",
+		"POST /api/v2/admin/users/u-old/actions/revoke_admin",
 		"POST /api/v2/admin/users/u-plain/actions/revoke_admin",
 		"POST /api/v2/admin/users/u-declared/actions/revoke_admin",
 		"POST /api/v2/admin/users/u-gone/actions/grant_admin",

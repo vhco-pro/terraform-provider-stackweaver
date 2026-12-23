@@ -10,7 +10,6 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -404,15 +403,14 @@ func agentPoolNativeCreate(ctx context.Context, d *schema.ResourceData, config C
 
 // agentPoolCreateDiagnostics is the one warning of a create whose native PATCH (patchErr) or
 // read-back (readErr) failed, or none. A PATCH the API refused (4xx) is reported apart from one
-// whose outcome is unknown (a 5xx or a transport error). With the read-back, the state holds the
+// whose outcome is unknown (a 5xx, a transport error or an answer without an error document). With the read-back, the state holds the
 // values Stackweaver has; without it, the state holds the configured values, which the warning
 // names as not confirmed, and it asks for a refresh.
 func agentPoolCreateDiagnostics(id string, keys []string, patchErr, readErr error) diag.Diagnostics {
 	settings := strings.Join(keys, ", ")
 	var outcome string
 	if patchErr != nil {
-		var apiErr *stackweaver.APIError
-		if errors.As(patchErr, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		if stackweaver.Refused(patchErr) {
 			outcome = fmt.Sprintf("Stackweaver refused its native settings %s: %s", settings, patchErr)
 		} else {
 			outcome = fmt.Sprintf("applying its native settings %s had an unknown outcome: %s", settings, patchErr)

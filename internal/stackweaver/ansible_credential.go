@@ -44,36 +44,38 @@ func NewAnsibleCredentialsService(c *Client) *AnsibleCredentialsService {
 // the four `has-*` presence booleans are ever returned by the API; secret
 // material is write-only and never echoed.
 type AnsibleCredential struct {
-	ID                string
-	OrganizationID    string
-	Name              string
-	Description       string
-	Type              string
-	Username          string
-	AzureTenantID     string
-	AzureClientID     string
-	SSHPort           int64
-	SSHBecomeUser     string
-	HasSSHPrivateKey  bool
-	HasPassword       bool
-	HasVaultPassword  bool
-	HasBecomePassword bool
+	ID                  string
+	OrganizationID      string
+	Name                string
+	Description         string
+	Type                string
+	Username            string
+	AzureTenantID       string
+	AzureClientID       string
+	AzureSubscriptionID string
+	SSHPort             int64
+	SSHBecomeUser       string
+	HasSSHPrivateKey    bool
+	HasPassword         bool
+	HasVaultPassword    bool
+	HasBecomePassword   bool
 }
 
 // AnsibleCredentialCreateOptions are the fields accepted when creating a
 // credential. Organization scopes the create endpoint; ProjectID is sent as a
 // JSON:API relationship; the secrets are write-only attributes.
 type AnsibleCredentialCreateOptions struct {
-	Organization  string
-	ProjectID     string
-	Name          string
-	Description   string
-	Type          string
-	Username      string
-	AzureTenantID string
-	AzureClientID string
-	SSHPort       int64
-	SSHBecomeUser string
+	Organization        string
+	ProjectID           string
+	Name                string
+	Description         string
+	Type                string
+	Username            string
+	AzureTenantID       string
+	AzureClientID       string
+	AzureSubscriptionID string
+	SSHPort             int64
+	SSHBecomeUser       string
 	// Write-only secrets (accepted on write, never returned on read).
 	SSHPrivateKey      string
 	SSHPassphrase      string
@@ -92,23 +94,24 @@ type AnsibleCredentialCreateOptions struct {
 // unchanged - the API cannot echo it, so it is config-driven). credential-type
 // is not accepted by the update handler and is therefore ForceNew.
 type AnsibleCredentialUpdateOptions struct {
-	Name               string
-	Description        string
-	Username           string
-	AzureTenantID      string
-	AzureClientID      string
-	SSHPort            int64
-	SSHBecomeUser      string
-	ProjectID          string
-	SSHPrivateKey      string
-	SSHPassphrase      string
-	Password           string
-	VaultPassword      string
-	BecomePassword     string
-	AWSAccessKeyID     string
-	AWSSecretAccessKey string
-	AzureClientSecret  string
-	GCPServiceAccount  string
+	Name                string
+	Description         string
+	Username            string
+	AzureTenantID       string
+	AzureClientID       string
+	AzureSubscriptionID string
+	SSHPort             int64
+	SSHBecomeUser       string
+	ProjectID           string
+	SSHPrivateKey       string
+	SSHPassphrase       string
+	Password            string
+	VaultPassword       string
+	BecomePassword      string
+	AWSAccessKeyID      string
+	AWSSecretAccessKey  string
+	AzureClientSecret   string
+	GCPServiceAccount   string
 }
 
 // credentialResource mirrors the JSON:API resource object the backend returns.
@@ -116,18 +119,19 @@ type credentialResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name              string `json:"name"`
-		Description       string `json:"description"`
-		CredentialType    string `json:"credential-type"`
-		Username          string `json:"username"`
-		AzureTenantID     string `json:"azure-tenant-id"`
-		AzureClientID     string `json:"azure-client-id"`
-		SSHPort           int64  `json:"ssh-port"`
-		SSHBecomeUser     string `json:"ssh-become-user"`
-		HasSSHPrivateKey  bool   `json:"has-ssh-private-key"`
-		HasPassword       bool   `json:"has-password"`
-		HasVaultPassword  bool   `json:"has-vault-password"`
-		HasBecomePassword bool   `json:"has-become-password"`
+		Name                string `json:"name"`
+		Description         string `json:"description"`
+		CredentialType      string `json:"credential-type"`
+		Username            string `json:"username"`
+		AzureTenantID       string `json:"azure-tenant-id"`
+		AzureClientID       string `json:"azure-client-id"`
+		AzureSubscriptionID string `json:"azure-subscription-id"`
+		SSHPort             int64  `json:"ssh-port"`
+		SSHBecomeUser       string `json:"ssh-become-user"`
+		HasSSHPrivateKey    bool   `json:"has-ssh-private-key"`
+		HasPassword         bool   `json:"has-password"`
+		HasVaultPassword    bool   `json:"has-vault-password"`
+		HasBecomePassword   bool   `json:"has-become-password"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization jsonAPIRelationship `json:"organization"`
@@ -137,19 +141,20 @@ type credentialResource struct {
 // toModel flattens the wire resource into the public AnsibleCredential.
 func (r *credentialResource) toModel() *AnsibleCredential {
 	cred := &AnsibleCredential{
-		ID:                r.ID,
-		Name:              r.Attributes.Name,
-		Description:       r.Attributes.Description,
-		Type:              r.Attributes.CredentialType,
-		Username:          r.Attributes.Username,
-		AzureTenantID:     r.Attributes.AzureTenantID,
-		AzureClientID:     r.Attributes.AzureClientID,
-		SSHPort:           r.Attributes.SSHPort,
-		SSHBecomeUser:     r.Attributes.SSHBecomeUser,
-		HasSSHPrivateKey:  r.Attributes.HasSSHPrivateKey,
-		HasPassword:       r.Attributes.HasPassword,
-		HasVaultPassword:  r.Attributes.HasVaultPassword,
-		HasBecomePassword: r.Attributes.HasBecomePassword,
+		ID:                  r.ID,
+		Name:                r.Attributes.Name,
+		Description:         r.Attributes.Description,
+		Type:                r.Attributes.CredentialType,
+		Username:            r.Attributes.Username,
+		AzureTenantID:       r.Attributes.AzureTenantID,
+		AzureClientID:       r.Attributes.AzureClientID,
+		AzureSubscriptionID: r.Attributes.AzureSubscriptionID,
+		SSHPort:             r.Attributes.SSHPort,
+		SSHBecomeUser:       r.Attributes.SSHBecomeUser,
+		HasSSHPrivateKey:    r.Attributes.HasSSHPrivateKey,
+		HasPassword:         r.Attributes.HasPassword,
+		HasVaultPassword:    r.Attributes.HasVaultPassword,
+		HasBecomePassword:   r.Attributes.HasBecomePassword,
 	}
 	if r.Relationships.Organization.Data != nil {
 		cred.OrganizationID = r.Relationships.Organization.Data.ID
@@ -171,6 +176,7 @@ func (s *AnsibleCredentialsService) Create(ctx context.Context, options AnsibleC
 	setIfNotEmpty(attributes, "username", options.Username)
 	setIfNotEmpty(attributes, "azure-tenant-id", options.AzureTenantID)
 	setIfNotEmpty(attributes, "azure-client-id", options.AzureClientID)
+	setIfNotEmpty(attributes, "azure-subscription-id", options.AzureSubscriptionID)
 	setIfNotEmpty(attributes, "ssh-private-key", options.SSHPrivateKey)
 	setIfNotEmpty(attributes, "ssh-passphrase", options.SSHPassphrase)
 	setIfNotEmpty(attributes, "password", options.Password)
@@ -232,12 +238,13 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 	}
 
 	attributes := map[string]any{
-		"name":            options.Name,
-		"description":     options.Description,
-		"username":        options.Username,
-		"azure-tenant-id": options.AzureTenantID,
-		"azure-client-id": options.AzureClientID,
-		"ssh-become-user": options.SSHBecomeUser,
+		"name":                  options.Name,
+		"description":           options.Description,
+		"username":              options.Username,
+		"azure-tenant-id":       options.AzureTenantID,
+		"azure-client-id":       options.AzureClientID,
+		"azure-subscription-id": options.AzureSubscriptionID,
+		"ssh-become-user":       options.SSHBecomeUser,
 	}
 	if options.SSHPort > 0 {
 		attributes["ssh-port"] = options.SSHPort

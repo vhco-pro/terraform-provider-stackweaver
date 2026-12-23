@@ -433,3 +433,65 @@ func TestDoRetryStopsWithContext(t *testing.T) {
 		t.Fatalf("err = %v after %d requests, want the cancellation after one", err, len(log.all()))
 	}
 }
+
+// An answer that is no JSON:API error document can come from a gateway and repeat the request, so its text
+// stays out of the error, and so does the request's query, which can hold an email address.
+func TestErrorsNameTheRequestOnly(t *testing.T) {
+	const path = "/admin/users?q=ops%40example.com"
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{400, "<html>secret-value</html>", "stackweaver: GET /admin/users: API error 400: Bad Request, without a readable explanation"},
+		{520, `{"message":"secret-value"}`, "stackweaver: GET /admin/users: API error 520, without a readable explanation"},
+		{403, `{"errors":[{"secret":"secret-value"}]}`, "stackweaver: GET /admin/users: API error 403: Forbidden, without a readable explanation"},
+		{404, "<html>no route</html>", "stackweaver: GET /admin/users: API error 404: Not Found, without a readable explanation"},
+		{422, `{"errors":[{"title":"Invalid","detail":"name is taken"}]}`, "stackweaver: API error 422: name is taken"},
+	} {
+		svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{tc.status, tc.body} })
+		if _, err := svc.client.platformAdminDo(t.Context(), http.MethodGet, path); err == nil || err.Error() != tc.want {
+			t.Errorf("%d %s: error = %v, want %q", tc.status, tc.body, err, tc.want)
+		}
+	}
+
+	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.do(t.Context(), http.MethodGet, path, nil)
+	if err == nil || strings.Contains(err.Error(), "example.com") || !strings.Contains(err.Error(), "execute GET /admin/users: ") {
+		t.Errorf("transport error = %v, want the request without its query", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.do(ctx, http.MethodGet, path, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled request = %v, want context.Canceled kept", err)
+	}
+}
+
+// Only a 404 with an error document, as Stackweaver sends it, counts as an object that is gone. A gateway's
+// page says nothing about it, and a resource that took it for a deletion would leave state and be created again.
+func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
+	for body, gone := range map[string]bool{
+		`{"errors":[{"status":"404","title":"Not Found","detail":"resource not found"}]}`: true,
+		`{"errors":[{"status":"404","title":"Not Found"}]}`:                               true,
+		"404 page not found":      false,
+		"<html>Not Found</html>":  false,
+		`{"message":"no route"}`:  false,
+		`{"errors":["no route"]}`: false,
+		`{"errors":[]}`:           false,
+		"":                        false,
+	} {
+		svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, body} })
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			_, err := svc.client.do(t.Context(), method, "/ansible/hosts/h-1", nil)
+			if err == nil || errors.Is(err, ErrNotFound) != gone {
+				t.Errorf("%s answered 404 %q: %v, want it to mean gone %t", method, body, err, gone)
+			}
+			if !gone && (err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "/ansible/hosts/h-1")) {
+				t.Errorf("%s answered 404 %q: %v, want the status and the request", method, body, err)
+			}
+		}
+	}
+}

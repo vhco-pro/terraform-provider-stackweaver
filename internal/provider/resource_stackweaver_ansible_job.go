@@ -202,8 +202,7 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 	if err != nil {
 		// The API creates the job before it answers, so only its refusal shows that nothing was launched.
 		detail := err.Error()
-		var apiErr *stackweaver.APIError
-		if !errors.Is(err, stackweaver.ErrNotFound) && (!errors.As(err, &apiErr) || apiErr.StatusCode >= 500) {
+		if !stackweaver.Refused(err) {
 			detail += ". The job, or some slices of it, may have been launched all the same. Check the template's jobs in Stackweaver before you apply again, because that launches a new one."
 		}
 		resp.Diagnostics.AddError("Error launching ansible job", detail)

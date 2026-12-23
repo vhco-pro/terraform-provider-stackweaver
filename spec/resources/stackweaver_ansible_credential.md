@@ -63,11 +63,12 @@ Provider consequences:
 | `organization` | string | Required | yes | - | no | org name in the create path; `(organization, name)` unique |
 | `project_id` | string (uuid) | Optional | no | server default | no | null → org-scoped; omitted on create resolves to the org's `default` project; updatable in place |
 | `name` | string | Required | no | - | no | unique within the org |
-| `description` | string | Optional | no | `""` | no | |
+| `description` | string | Optional+Computed | no | `""` | no | |
 | `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
-| `username` | string | Optional | no | `""` | no | readable |
-| `azure_tenant_id` | string | Optional | no | `""` | no | readable (not a secret) |
-| `azure_client_id` | string | Optional | no | `""` | no | readable (not a secret) |
+| `username` | string | Optional+Computed | no | `""` | no | readable |
+| `azure_tenant_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
+| `azure_client_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
+| `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set; the API refuses a value that is not a UUID or a credential of another type |
 | `ssh_port` | int | Optional+Computed | no | `22` | no | |
 | `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
@@ -84,18 +85,23 @@ Provider consequences:
 | `has_vault_password` | bool | Computed | - | - | no | presence readback |
 | `has_become_password` | bool | Computed | - | - | no | presence readback |
 
+Each default is set in the schema, so an argument that is omitted or null plans as its default. Removing
+an argument from the configuration therefore resets it.
+
 ## Wire contract
 
 - **Create:** `POST /organizations/:name/ansible/credentials` - attributes: `name`, `description?`,
   `credential-type` (one of the eight types in the schema), `username?`, the nine secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
-  `azure-client-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
+  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
   `201`, `type: ansible-credentials`.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
-- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets/ssh-options and
-  `project` relationship in place. `credential-type` is **not** accepted by the update handler → ForceNew.
+- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets/ssh-options,
+  `azure-tenant-id`, `azure-client-id`, `azure-subscription-id` and the `project` relationship in
+  place. Create leaves `azure-subscription-id` out when it is empty; every update sends it, and an
+  empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew.
 - **Delete:** `DELETE /ansible/credentials/:id` → `204`; returns **`409`** if the credential is still
   referenced by a job template, job, or inventory source.
 - **JSON:API type:** `ansible-credentials`. Response `relationships` always includes `organization`;

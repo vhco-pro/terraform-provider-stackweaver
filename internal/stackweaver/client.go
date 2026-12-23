@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,22 +36,21 @@ const apiPrefix = "/api/v2"
 // wired up yet. Native waves replace these with real implementations.
 var ErrNotImplemented = errors.New("stackweaver: not implemented")
 
-// ErrNotFound is the sentinel returned by do when the API answers 404. Resources
+// ErrNotFound is the sentinel returned by do for a 404 with an error document (APIError.documented). Resources
 // detect it (via errors.Is) to distinguish a deleted/absent resource from a real
 // error, so Read can drop the resource from state instead of failing the plan.
 var ErrNotFound = errors.New("stackweaver: resource not found")
 
-// APIError is the typed error returned for a non-2xx (and non-404) response. It
-// carries the HTTP status plus the decoded JSON:API error envelope when present.
+// APIError is the typed error returned for every other non-2xx response, a 404 without an error
+// document included. It carries the HTTP status plus the decoded JSON:API error envelope when present.
 type APIError struct {
 	StatusCode int
 	// Code is the JSON:API error code, such as inventory-busy, when the API sends one.
 	Code   string
 	Title  string
 	Detail string
-	// Body is the raw response body, retained for diagnostics when the payload
-	// is not a recognizable JSON:API error envelope.
-	Body string
+	// Request is the method and path of the refused request, without the query.
+	Request string
 }
 
 // Error implements the error interface.
@@ -59,10 +60,13 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Detail)
 	case e.Title != "":
 		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Title)
-	case e.Body != "":
-		return fmt.Sprintf("stackweaver: API error %d: %s", e.StatusCode, e.Body)
 	default:
-		return fmt.Sprintf("stackweaver: API error %d", e.StatusCode)
+		// The body can repeat the request, sensitive values included, so it is not shown.
+		status := strconv.Itoa(e.StatusCode)
+		if text := http.StatusText(e.StatusCode); text != "" {
+			status += ": " + text
+		}
+		return fmt.Sprintf("stackweaver: %s: API error %s, without a readable explanation", e.Request, status)
 	}
 }
 
@@ -91,6 +95,11 @@ type Client struct {
 	// sleep waits d before a retry and returns the context's error if it ends first. Tests
 	// replace it to record the waits.
 	sleep func(ctx context.Context, d time.Duration) error
+
+	// granted holds the ids of the users this client made or kept platform administrators, and
+	// grantedMu orders those grants with the revokes (PlatformService).
+	grantedMu sync.Mutex
+	granted   map[string]bool
 
 	// Services. One field per resource family (added over the native waves).
 	AnsiblePlaybooks *AnsiblePlaybooksService
@@ -186,8 +195,8 @@ func NewClient(cfg Config) (*Client, error) {
 // do executes an authenticated request against baseURL+apiPrefix+path. body is an
 // already-encoded request body (nil for GET/DELETE). On success it returns the
 // raw response body; callers decode it with the codec their endpoint uses. Error
-// mapping: a 404 becomes ErrNotFound (so resources can detect deletion), any
-// other non-2xx becomes an *APIError carrying the decoded error envelope.
+// mapping: a 404 with an error document (APIError.documented) becomes ErrNotFound (so resources can
+// detect deletion), any other non-2xx becomes an *APIError carrying the decoded error envelope.
 //
 // send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -196,12 +205,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil, err
 	}
 
-	if status == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, respBody)
+		apiErr := newAPIError(status, respBody).during(method, path)
+		if status == http.StatusNotFound && apiErr.documented() {
+			return nil, ErrNotFound
+		}
+		return nil, apiErr
 	}
 
 	return respBody, nil
@@ -246,7 +255,12 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, "", fmt.Errorf("stackweaver: execute %s %s: %w", method, path, err)
+		// url.Error repeats the whole address; its cause says what went wrong.
+		var urlErr *neturl.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return 0, nil, "", fmt.Errorf("stackweaver: execute %s: %w", requestLabel(method, path), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -258,10 +272,36 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
 }
 
+// documented reports whether the first error of the answer has a title or a detail. Every error of
+// Stackweaver's own handlers has; a gateway's page and the router's answer for an unknown route have not.
+func (e *APIError) documented() bool {
+	return e.Title != "" || e.Detail != ""
+}
+
+// Refused reports whether err shows that a request had no effect: a 4xx with an error document, the
+// 404 that becomes ErrNotFound included. After any other error the outcome is unknown.
+func Refused(err error) bool {
+	var apiErr *APIError
+	return errors.Is(err, ErrNotFound) ||
+		errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.documented()
+}
+
+// requestLabel names a request in an error, without its query, which can hold an email address.
+func requestLabel(method, path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	return method + " " + path
+}
+
+// during records the request that e refused.
+func (e *APIError) during(method, path string) *APIError {
+	e.Request = requestLabel(method, path)
+	return e
+}
+
 // newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body
-// when possible, falling back to the raw body.
+// when possible; any other body leaves only the status.
 func newAPIError(status int, body []byte) *APIError {
-	apiErr := &APIError{StatusCode: status, Body: strings.TrimSpace(string(body))}
+	apiErr := &APIError{StatusCode: status}
 
 	var env struct {
 		Errors []struct {
