@@ -281,6 +281,21 @@ hosts.
 `stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that
 uses one of them needs `sensitive = true`. Terraform still keeps both values in its state.
 
+### Upgrading from 0.15.x and earlier: credentials for the whole organization
+
+An Ansible credential serves one project or, with `organization_wide = true` on `stackweaver_ansible_credential`,
+every project of the organization. This needs a Stackweaver version that has organization-wide credentials. The
+provider now reads the project back, so a credential that was moved outside Terraform shows in the plan.
+
+The Stackweaver upgrade makes some existing credentials organization-wide: those of the `default` project, and
+those that a job template or inventory source of another project uses. If your configuration sets `project_id`
+on one of them, the next plan moves it back to that project, and the other projects can then no longer use it.
+To keep it organization-wide, replace `project_id` with `organization_wide = true`. A configuration that sets
+neither plans no change.
+
+Newer Stackweaver versions refuse to delete a project that still has Ansible credentials. Let `project_id`
+refer to the project resource instead of writing the ID out, so that a destroy removes the credential first.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

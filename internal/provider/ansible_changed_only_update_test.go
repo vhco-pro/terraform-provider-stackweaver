@@ -444,6 +444,7 @@ func TestAnsibleValidatorsRefuseIgnoredValues(t *testing.T) {
 		{NewAnsibleJobTemplateVariableResource(), "key", "", true},
 		{NewAnsibleJobTemplateVariableResource(), "category", "", true},
 		{NewAnsibleInventorySourceResource(), "config", "", true},
+		{NewAnsibleCredentialResource(), "project_id", "", true},
 		{NewAnsibleInventorySourceResource(), "config", `{"account":9007199254740993}`, true},
 		{NewAnsibleInventorySourceResource(), "config", `{"a":[{"b":1e999}]}`, true},
 		{NewAnsibleInventorySourceResource(), "config", `{"account":"9007199254740993","ratio":0.10,"n":1.0e-301,"m":100000000000000000000000}`, false},

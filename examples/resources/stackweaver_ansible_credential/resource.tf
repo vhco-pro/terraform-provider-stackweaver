@@ -11,6 +11,16 @@ resource "stackweaver_ansible_credential" "web_ssh" {
   ssh_private_key = var.ssh_private_key
 }
 
+# A credential that every project of the organization can use:
+#
+# resource "stackweaver_ansible_credential" "shared_vault" {
+#   organization      = "my-org-name"
+#   organization_wide = true
+#   name              = "shared-vault"
+#   credential_type   = "vault"
+#   vault_password    = var.vault_password
+# }
+
 # An AWS variant for dynamic-inventory discovery:
 #
 # variable "aws_access_key_id" {

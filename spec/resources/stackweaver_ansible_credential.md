@@ -61,7 +61,8 @@ Provider consequences:
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
 | `organization` | string | Required | yes | - | no | org name in the create path; `(organization, name)` unique |
-| `project_id` | string (uuid) | Optional | no | server default | no | null → org-scoped; omitted on create resolves to the org's `default` project; updatable in place |
+| `project_id` | string (uuid) | Optional+Computed | no | server: the `default` project | no | the one project the credential serves; null when `organization_wide`; updatable in place; left out, it stays |
+| `organization_wide` | bool | Optional+Computed | no | `false` | no | `true` sends `relationships.project.data: null`; conflicts with `project_id`; left out, it stays |
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional+Computed | no | `""` | no | |
 | `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
@@ -86,7 +87,8 @@ Provider consequences:
 | `has_become_password` | bool | Computed | - | - | no | presence readback |
 
 Each default is set in the schema, so an argument that is omitted or null plans as its default. Removing
-an argument from the configuration therefore resets it.
+an argument from the configuration therefore resets it. `project_id` and `organization_wide` have no
+default and stay as they are.
 
 ## Wire contract
 
@@ -105,7 +107,9 @@ an argument from the configuration therefore resets it.
 - **Delete:** `DELETE /ansible/credentials/:id` → `204`; returns **`409`** if the credential is still
   referenced by a job template, job, or inventory source.
 - **JSON:API type:** `ansible-credentials`. Response `relationships` always includes `organization`;
-  `project` is set on the request, not echoed in the response relationships. Secret attributes are
+  `project` is always there too, with `data: null` for an organization-wide credential. An earlier
+  Stackweaver version leaves it out: `organization_wide = true` then fails after the write, and the state
+  records the credential as serving one project. Secret attributes are
   accepted on write and never returned in credential CRUD responses; the launcher pull-credential
   route returns a `registry` credential's password to an authorized launcher. `vault_id` exists on the model but is **not** wired into the
   create/update request structs (see divergences).
@@ -122,8 +126,13 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
    never appears in the Read response, and `has_ssh_private_key` reads `true` after it was set.
 4. Rotating `ssh_private_key` (new value) applies in place; changing `credential_type` or
    `organization` forces recreate.
-5. `project_id` can be set/changed in place without recreate.
-6. `destroy` removes it; a subsequent `GET /ansible/credentials/:id` returns 404; attempting to
+5. `project_id` can be set/changed in place without recreate, and so can `organization_wide`. A write sends the
+   project relationship only when the scope changes.
+6. Removing either argument plans no change. A replacement in the same organization that names no project is
+   refused at plan when the old credential served another project than `default`, or the whole organization
+   (unless `organization_wide = false`). Terraform plans the new object once more at apply without the prior
+   scope, so the provider cannot carry the scope over itself.
+7. `destroy` removes it; a subsequent `GET /ansible/credentials/:id` returns 404; attempting to
    `destroy` a credential still attached to a job template / inventory source surfaces the `409`.
 
 ## Runtime criterion
