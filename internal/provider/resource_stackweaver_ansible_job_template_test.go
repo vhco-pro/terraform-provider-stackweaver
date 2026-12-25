@@ -441,3 +441,91 @@ func TestJobTemplateExtraVarsRead(t *testing.T) {
 		t.Errorf("extra_vars = %s, want %s", m.ExtraVars, want)
 	}
 }
+
+// A template's job type and its two ask-on-launch flags read into state; a Stackweaver that has no
+// template job type reports none, which is a run template.
+func TestJobTemplateJobTypeRead(t *testing.T) {
+	m, err := modelFromJobTemplate(&stackweaver.AnsibleJobTemplate{ID: "jt1", JobType: "check", AskJobTypeOnLaunch: true}, "org", types.DynamicNull())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.JobType.ValueString() != "check" || !m.AskJobTypeOnLaunch.ValueBool() || m.AskDiffModeOnLaunch.ValueBool() {
+		t.Errorf("state = %s, %s, %s; want check, true, false", m.JobType, m.AskJobTypeOnLaunch, m.AskDiffModeOnLaunch)
+	}
+	m, err = modelFromJobTemplate(&stackweaver.AnsibleJobTemplate{ID: "jt1"}, "org", types.DynamicNull())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.JobType.ValueString() != "run" {
+		t.Errorf("a template with no job type reads as %s, want run", m.JobType)
+	}
+}
+
+// TestAccStackweaverAnsibleJobTemplate_jobType sets a check template with both prompts on, reads it
+// back, imports it and plans nothing, then turns it back into a run template with the job type prompt
+// off and leaves the diff mode prompt as configured (#1376).
+func TestAccStackweaverAnsibleJobTemplate_jobType(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	_, pool, _ := testAccRunSettingsFixtures(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_job_template.jt"
+	withJobType := func(jobType string, askType, askDiff bool) string {
+		return strings.Replace(testAccJobTemplateRunSettingsConfig(org, vcs[0], vcs[1], pool, "", ""),
+			`resource "stackweaver_ansible_job_template" "jt" {`,
+			fmt.Sprintf("resource \"stackweaver_ansible_job_template\" \"jt\" {\n  job_type = %q\n  ask_job_type_on_launch = %t\n  ask_diff_mode_on_launch = %t", jobType, askType, askDiff), 1)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: withJobType("check", true, true),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("job_type"), knownvalue.StringExact("check")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("ask_job_type_on_launch"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("ask_diff_mode_on_launch"), knownvalue.Bool(true)),
+				},
+			},
+			{
+				Config:   withJobType("check", true, true),
+				PlanOnly: true,
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateIdFunc:       testAccJobTemplateImportID(addr),
+				ImportStateVerifyIgnore: []string{"extra_vars"},
+			},
+			{
+				Config: withJobType("run", false, true),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("job_type"), knownvalue.StringExact("run")),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("ask_job_type_on_launch"), knownvalue.Bool(false)),
+				},
+			},
+			{
+				Config:   withJobType("run", false, true),
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// testAccJobTemplateImportID imports the template at addr as <organization>/<id>.
+func testAccJobTemplateImportID(addr string) resource.ImportStateIdFunc {
+	return func(s *terraform.State) (string, error) {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return "", fmt.Errorf("%s not in state", addr)
+		}
+		return rs.Primary.Attributes["organization"] + "/" + rs.Primary.ID, nil
+	}
+}

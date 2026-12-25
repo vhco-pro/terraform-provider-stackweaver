@@ -94,6 +94,9 @@ The following arguments are supported:
 * `forks` - (Optional) Number of parallel forks. Defaults to `5`; `0` is coerced to `5`.
 * `become_enabled` - (Optional) Enable privilege escalation (become / sudo). Defaults to `false`.
 * `diff_mode` - (Optional) Run in diff mode (`--diff`). Defaults to `false`.
+* `job_type` - (Optional) How the template's jobs run: `run`, or `check` for a dry run (`--check`) that changes no host. Defaults to `run`.
+* `ask_job_type_on_launch` - (Optional) Whether a launch may choose a job type other than `job_type`. Without it, a launch that asks for another job type is refused. Defaults to `false`.
+* `ask_diff_mode_on_launch` - (Optional) Whether a launch may choose a diff mode other than `diff_mode`. Without it, a launch that asks for another diff mode is refused. Defaults to `false`.
 * `enabled` - (Optional) Whether the template is enabled. Defaults to `true`.
 * `timeout_seconds` - (Optional) Run timeout in seconds. `0` means no timeout. Defaults to `0`.
 * `allow_simultaneous` - (Optional) Allow simultaneous runs of this template (AWX concurrent-run semantics). Defaults to `false`.

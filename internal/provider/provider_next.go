@@ -185,6 +185,8 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewWorkItemDataSource,
 		NewWorkItemsDataSource,
 		NewRunPlacementDataSource,
+		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
+		NewGitCredentialDataSource,
 	}
 }
 
@@ -205,6 +207,7 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewProjectResource,
 		NewRegistryGPGKeyResource,
 		NewRegistryProviderResource,
+		NewSSHKey,
 		NewResourceVariable,
 		NewResourceWorkspaceSettings,
 		NewTeamNotificationConfigurationResource,
@@ -243,6 +246,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewRunImageResource,
 		// Platform administration (stackweaver_* only, no tfe_ alias).
 		NewPlatformAdminResource,
+		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
+		NewGitCredentialResource,
 	}
 }
 

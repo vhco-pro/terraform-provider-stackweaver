@@ -60,6 +60,7 @@ func aliasResourceFactories() []func() resource.Resource {
 		aliasResourceFactory(NewProjectResource, "tfe_project"),
 		aliasResourceFactory(NewRegistryGPGKeyResource, "tfe_registry_gpg_key"),
 		aliasResourceFactory(NewRegistryProviderResource, "tfe_registry_provider"),
+		aliasResourceFactory(NewSSHKey, "tfe_ssh_key"),
 		aliasResourceFactory(NewResourceVariable, "tfe_variable"),
 		aliasResourceFactory(NewResourceWorkspaceSettings, "tfe_workspace_settings"),
 		aliasResourceFactory(NewTeamNotificationConfigurationResource, "tfe_team_notification_configuration"),
