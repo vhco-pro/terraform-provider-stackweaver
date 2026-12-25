@@ -108,6 +108,14 @@ importing an inventory plans no change when the configuration names its project 
 `project_id` out. Against an older API the resource keeps the `project_id` it has, an import leaves
 it empty, and a configured project then plans a replacement.
 
+`stackweaver_git_credential` and its data source need the Stackweaver release that adds private Git
+module credentials, which serves the `/git-credentials` routes. Against an older API every
+operation on them fails with a 404.
+
+`stackweaver_ssh_key` (and `tfe_ssh_key`), its data source and a workspace's `ssh_key_id` need the same
+release, which serves TFE's `ssh-keys` routes. The key must be a private key without a passphrase;
+Stackweaver refuses any other value.
+
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
 instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be

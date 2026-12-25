@@ -38,7 +38,7 @@ divergence is captured as a documented usage/migration note in its per-resource 
 |---|---|---|
 | `go-tfe (clean)` | 39 (5 with a documented value-level divergence note) | 22 (3 with a note) |
 | `go-tfe + wrapper` | **0** | **0** |
-| `native client` | 21 (the Stackweaver-native Ansible/AWX, runner and platform surface), plus 1 ephemeral resource | 20 |
+| `native client` | 22 (the Stackweaver-native Ansible/AWX, runner, platform and Git credential surface), plus 1 ephemeral resource | 21 |
 
 This verdict is provisional on each per-resource spec confirming its wire contract; the signal (0
 struct-shape divergences across 39 resources) is overwhelming, but each `spec/<name>.md` re-checks it.
@@ -131,11 +131,18 @@ settings were hardcoded. The Stackweaver API closed both on 2026-08-26 (monorepo
 surface end to end with the stock provider, so these are now spec'd from the same forked code. Each
 passed its acceptance fixture (`test/fixtures/organization/run.sh`) against the dev stack.
 
+`tfe_ssh_key` was stripped in v0.1 because Stackweaver had no `ssh-keys` API. Stackweaver now serves it
+over the `ssh-key` kind of organization Git credentials, with workspace assignment through
+`tfe_workspace.ssh_key_id`, so the forked resource and data source are registered again. Both passed
+their acceptance fixture (`test/fixtures/tfe_ssh_key/run.sh`) against a worktree slot.
+
 | Name | Kind | Wire divergence (→ spec) | Status |
 |---|---|---|---|
 | `tfe_organization` | resource | none on the wire; declined attributes echoed null/empty/false, user token required to create ([spec](./resources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organization` | data source | none; `two_factor_conformant` always false ([spec](./data-sources/tfe_organization.md)) | implemented (v0.3.0) |
 | `tfe_organizations` | data source | none; `admin = true` needs a platform administrator token ([spec](./data-sources/tfe_organizations.md)) | implemented (v0.3.0) |
+| `tfe_ssh_key` | resource | none on the wire; a value that is not an unencrypted private key is refused with 422; import by id or `<organization>/<id>` and an in-place rename with the provider's organization are Stackweaver deltas ([spec](./resources/tfe_ssh_key.md)) | implemented |
+| `tfe_ssh_key` | data source | none ([spec](./data-sources/tfe_ssh_key.md)) | implemented |
 
 ## Native endpoints on JSON:API documents (v0.4.0)
 
@@ -177,7 +184,7 @@ Surfaced while writing the per-resource specs; worth an eyeball before `implemen
 ## Native surface (`origin: native`, `client: native-client`)
 
 Stackweaver-only resources with **no** TFE equivalent - mostly a full AWX-style Ansible subsystem plus
-runner/VCS observability and platform administration. **Spec'd (21 resources + 20 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 18 native resources in build scope.** Unlike the forked resources
+runner/VCS observability and platform administration. **Spec'd (22 resources + 21 data sources + 1 ephemeral resource); 3 workflow resources DEFERRED (engine unused/unverified) → 19 native resources in build scope.** Unlike the forked resources
 these are real codegen against a new `internal/stackweaver` client. Built after the forked v0.1 waves
 (they depend on the native client existing). See `plan/tasks.md` for the native waves.
 
@@ -197,7 +204,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (21)
+### Native resources (22)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -206,7 +213,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_host` | ansible | static-inventory member; `source_id` computed |
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
-| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; home of the parked `tfe_ssh_key`; `vault_id` not settable (API gap) |
+| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included) in state, and credential responses omit them, so only 4 `has_*` echoes read back; `vault_id` not settable (API gap) |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |
@@ -222,8 +229,9 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
+| `stackweaver_git_credential` | vcs | private Git module credential (`github-app`, `https-token`, `ssh-key`); `kind` ForceNew; write-only `token` and `private_key`; grants as `global`, `workspace_ids`, `project_ids`; import by id ([spec](./resources/stackweaver_git_credential.md)) |
 
-### Native data sources (20)
+### Native data sources (21)
 
 | Data source | Notes |
 |---|---|
@@ -244,6 +252,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_identity_binding` | binding lookup by name across the organization, narrowed by `agent_pool_id` or `hosted` ([spec](./data-sources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | pull Secret by id, or by name within a pool ([spec](./data-sources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | run image by id or name within an organization ([spec](./data-sources/stackweaver_run_image.md)) |
+| `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
 
@@ -264,5 +273,5 @@ the resource still ships without the unwired field.
 
 VCS Connection → the `tfe_github_app_installation` family (its listing endpoints became the native VCS
 data sources above). Runner → `tfe_agent_pool` + `tfe_agent_token` (its listing became
-`stackweaver_runners`). `tfe_ssh_key` → a later thin face over `stackweaver_ansible_credential`'s
-`ssh` type.
+`stackweaver_runners`). `tfe_ssh_key` → served over the `ssh-key` kind of
+`stackweaver_git_credential`, not the Ansible SSH credential (see Added after v0.1).

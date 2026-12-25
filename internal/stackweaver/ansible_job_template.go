@@ -44,33 +44,38 @@ func NewAnsibleJobTemplatesService(c *Client) *AnsibleJobTemplatesService {
 // shape the Terraform resource consumes. Enabled is the API projection of the
 // inverted model field Disabled.
 type AnsibleJobTemplate struct {
-	ID                string
-	ProjectID         string
-	PlaybookID        string
-	InventoryID       string
-	AgentPoolID       string
-	Name              string
-	Description       string
-	ExtraVars         map[string]any
-	Limit             string
-	Tags              string
-	SkipTags          string
-	Verbosity         int
-	Forks             int
-	BecomeEnabled     bool
-	DiffMode          bool
-	Enabled           bool
-	TimeoutSeconds    int
-	AllowSimultaneous bool
-	RetentionDays     *int
-	JobSliceCount     int
-	ScheduleEnabled   bool
-	ScheduleCron      string
-	AllowCallbacks    bool
-	LaunchOnWebhook   bool
-	HostConfigKey     string
-	CreatedAt         string
-	UpdatedAt         string
+	ID            string
+	ProjectID     string
+	PlaybookID    string
+	InventoryID   string
+	AgentPoolID   string
+	Name          string
+	Description   string
+	ExtraVars     map[string]any
+	Limit         string
+	Tags          string
+	SkipTags      string
+	Verbosity     int
+	Forks         int
+	BecomeEnabled bool
+	DiffMode      bool
+	// JobType is how the template's jobs run, run or check; the two flags let a launch choose
+	// another job type or diff mode.
+	JobType             string
+	AskJobTypeOnLaunch  bool
+	AskDiffModeOnLaunch bool
+	Enabled             bool
+	TimeoutSeconds      int
+	AllowSimultaneous   bool
+	RetentionDays       *int
+	JobSliceCount       int
+	ScheduleEnabled     bool
+	ScheduleCron        string
+	AllowCallbacks      bool
+	LaunchOnWebhook     bool
+	HostConfigKey       string
+	CreatedAt           string
+	UpdatedAt           string
 	// RunImageID and IdentityBindingID are the template's own run image and identity binding;
 	// empty means the template inherits them from its project, organization or deployment.
 	RunImageID        string
@@ -82,28 +87,33 @@ type AnsibleJobTemplate struct {
 // defaults (e.g. forks 0 -> 5, enabled -> true, job-slice-count -> 1). Create
 // does not accept allow-callbacks/launch-on-webhook/host-config-key.
 type AnsibleJobTemplateCreateOptions struct {
-	Organization      string
-	ProjectID         string
-	PlaybookID        string
-	InventoryID       string
-	AgentPoolID       string
-	Name              string
-	Description       string
-	ExtraVars         map[string]any
-	Limit             string
-	Tags              string
-	SkipTags          string
-	Verbosity         int
-	Forks             *int
-	BecomeEnabled     bool
-	DiffMode          bool
-	ScheduleEnabled   bool
-	ScheduleCron      string
-	Enabled           *bool
-	TimeoutSeconds    int
-	AllowSimultaneous bool
-	RetentionDays     *int
-	JobSliceCount     *int
+	Organization  string
+	ProjectID     string
+	PlaybookID    string
+	InventoryID   string
+	AgentPoolID   string
+	Name          string
+	Description   string
+	ExtraVars     map[string]any
+	Limit         string
+	Tags          string
+	SkipTags      string
+	Verbosity     int
+	Forks         *int
+	BecomeEnabled bool
+	DiffMode      bool
+	// JobType is sent when non-empty, and each flag when non-nil; Stackweaver defaults them to run
+	// and false.
+	JobType             string
+	AskJobTypeOnLaunch  *bool
+	AskDiffModeOnLaunch *bool
+	ScheduleEnabled     bool
+	ScheduleCron        string
+	Enabled             *bool
+	TimeoutSeconds      int
+	AllowSimultaneous   bool
+	RetentionDays       *int
+	JobSliceCount       *int
 	// RunImageID and IdentityBindingID are sent only when non-empty.
 	RunImageID        string
 	IdentityBindingID string
@@ -117,26 +127,30 @@ type AnsibleJobTemplateUpdateOptions struct {
 	PlaybookID  string
 	InventoryID string
 	// AgentPoolID: nil leaves the pool as it is, "" clears it, an id sets it.
-	AgentPoolID       *string
-	Name              *string
-	Description       *string
-	ExtraVars         *map[string]any
-	Limit             *string
-	Tags              *string
-	SkipTags          *string
-	Verbosity         *int
-	Forks             *int
-	BecomeEnabled     *bool
-	DiffMode          *bool
-	ScheduleEnabled   *bool
-	ScheduleCron      *string
-	Enabled           *bool
-	TimeoutSeconds    *int
-	AllowSimultaneous *bool
-	RetentionDays     *int
-	JobSliceCount     *int
-	AllowCallbacks    *bool
-	LaunchOnWebhook   *bool
+	AgentPoolID   *string
+	Name          *string
+	Description   *string
+	ExtraVars     *map[string]any
+	Limit         *string
+	Tags          *string
+	SkipTags      *string
+	Verbosity     *int
+	Forks         *int
+	BecomeEnabled *bool
+	DiffMode      *bool
+	// JobType and the two ask-on-launch flags; nil leaves them as they are.
+	JobType             *string
+	AskJobTypeOnLaunch  *bool
+	AskDiffModeOnLaunch *bool
+	ScheduleEnabled     *bool
+	ScheduleCron        *string
+	Enabled             *bool
+	TimeoutSeconds      *int
+	AllowSimultaneous   *bool
+	RetentionDays       *int
+	JobSliceCount       *int
+	AllowCallbacks      *bool
+	LaunchOnWebhook     *bool
 	// RunImageID and IdentityBindingID: nil leaves the level as it is, "" clears it so it
 	// inherits, an id sets it.
 	RunImageID        *string
@@ -148,30 +162,34 @@ type jobTemplateResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name              string        `json:"name"`
-		Description       string        `json:"description"`
-		ExtraVars         jsonVariables `json:"extra-vars"`
-		Limit             string        `json:"limit"`
-		Tags              string        `json:"tags"`
-		SkipTags          string        `json:"skip-tags"`
-		Verbosity         int           `json:"verbosity"`
-		Forks             int           `json:"forks"`
-		BecomeEnabled     bool          `json:"become-enabled"`
-		DiffMode          bool          `json:"diff-mode"`
-		ScheduleEnabled   bool          `json:"schedule-enabled"`
-		ScheduleCron      string        `json:"schedule-cron"`
-		Enabled           bool          `json:"enabled"`
-		TimeoutSeconds    int           `json:"timeout-seconds"`
-		AllowSimultaneous bool          `json:"allow-simultaneous"`
-		RetentionDays     *int          `json:"retention-days"`
-		JobSliceCount     int           `json:"job-slice-count"`
-		AllowCallbacks    bool          `json:"allow-callbacks"`
-		LaunchOnWebhook   bool          `json:"launch-on-webhook"`
-		HostConfigKey     string        `json:"host-config-key"`
-		RunImageID        *string       `json:"run-image-id"`
-		IdentityBindingID *string       `json:"identity-binding-id"`
-		CreatedAt         string        `json:"created-at"`
-		UpdatedAt         string        `json:"updated-at"`
+		Name          string        `json:"name"`
+		Description   string        `json:"description"`
+		ExtraVars     jsonVariables `json:"extra-vars"`
+		Limit         string        `json:"limit"`
+		Tags          string        `json:"tags"`
+		SkipTags      string        `json:"skip-tags"`
+		Verbosity     int           `json:"verbosity"`
+		Forks         int           `json:"forks"`
+		BecomeEnabled bool          `json:"become-enabled"`
+		DiffMode      bool          `json:"diff-mode"`
+		// JobType is empty from a Stackweaver that has no template job type; it reads as run.
+		JobType             string  `json:"job-type"`
+		AskJobTypeOnLaunch  bool    `json:"ask-job-type-on-launch"`
+		AskDiffModeOnLaunch bool    `json:"ask-diff-mode-on-launch"`
+		ScheduleEnabled     bool    `json:"schedule-enabled"`
+		ScheduleCron        string  `json:"schedule-cron"`
+		Enabled             bool    `json:"enabled"`
+		TimeoutSeconds      int     `json:"timeout-seconds"`
+		AllowSimultaneous   bool    `json:"allow-simultaneous"`
+		RetentionDays       *int    `json:"retention-days"`
+		JobSliceCount       int     `json:"job-slice-count"`
+		AllowCallbacks      bool    `json:"allow-callbacks"`
+		LaunchOnWebhook     bool    `json:"launch-on-webhook"`
+		HostConfigKey       string  `json:"host-config-key"`
+		RunImageID          *string `json:"run-image-id"`
+		IdentityBindingID   *string `json:"identity-binding-id"`
+		CreatedAt           string  `json:"created-at"`
+		UpdatedAt           string  `json:"updated-at"`
 	} `json:"attributes"`
 	Relationships struct {
 		Project   jsonAPIRelationship `json:"project"`
@@ -184,31 +202,34 @@ type jobTemplateResource struct {
 // toModel flattens the wire resource into the public AnsibleJobTemplate.
 func (r *jobTemplateResource) toModel() *AnsibleJobTemplate {
 	t := &AnsibleJobTemplate{
-		ID:                r.ID,
-		Name:              r.Attributes.Name,
-		Description:       r.Attributes.Description,
-		ExtraVars:         r.Attributes.ExtraVars,
-		Limit:             r.Attributes.Limit,
-		Tags:              r.Attributes.Tags,
-		SkipTags:          r.Attributes.SkipTags,
-		Verbosity:         r.Attributes.Verbosity,
-		Forks:             r.Attributes.Forks,
-		BecomeEnabled:     r.Attributes.BecomeEnabled,
-		DiffMode:          r.Attributes.DiffMode,
-		Enabled:           r.Attributes.Enabled,
-		TimeoutSeconds:    r.Attributes.TimeoutSeconds,
-		AllowSimultaneous: r.Attributes.AllowSimultaneous,
-		RetentionDays:     r.Attributes.RetentionDays,
-		JobSliceCount:     r.Attributes.JobSliceCount,
-		ScheduleEnabled:   r.Attributes.ScheduleEnabled,
-		ScheduleCron:      r.Attributes.ScheduleCron,
-		AllowCallbacks:    r.Attributes.AllowCallbacks,
-		LaunchOnWebhook:   r.Attributes.LaunchOnWebhook,
-		HostConfigKey:     r.Attributes.HostConfigKey,
-		CreatedAt:         r.Attributes.CreatedAt,
-		UpdatedAt:         r.Attributes.UpdatedAt,
-		RunImageID:        derefString(r.Attributes.RunImageID),
-		IdentityBindingID: derefString(r.Attributes.IdentityBindingID),
+		ID:                  r.ID,
+		Name:                r.Attributes.Name,
+		Description:         r.Attributes.Description,
+		ExtraVars:           r.Attributes.ExtraVars,
+		Limit:               r.Attributes.Limit,
+		Tags:                r.Attributes.Tags,
+		SkipTags:            r.Attributes.SkipTags,
+		Verbosity:           r.Attributes.Verbosity,
+		Forks:               r.Attributes.Forks,
+		BecomeEnabled:       r.Attributes.BecomeEnabled,
+		DiffMode:            r.Attributes.DiffMode,
+		JobType:             r.Attributes.JobType,
+		AskJobTypeOnLaunch:  r.Attributes.AskJobTypeOnLaunch,
+		AskDiffModeOnLaunch: r.Attributes.AskDiffModeOnLaunch,
+		Enabled:             r.Attributes.Enabled,
+		TimeoutSeconds:      r.Attributes.TimeoutSeconds,
+		AllowSimultaneous:   r.Attributes.AllowSimultaneous,
+		RetentionDays:       r.Attributes.RetentionDays,
+		JobSliceCount:       r.Attributes.JobSliceCount,
+		ScheduleEnabled:     r.Attributes.ScheduleEnabled,
+		ScheduleCron:        r.Attributes.ScheduleCron,
+		AllowCallbacks:      r.Attributes.AllowCallbacks,
+		LaunchOnWebhook:     r.Attributes.LaunchOnWebhook,
+		HostConfigKey:       r.Attributes.HostConfigKey,
+		CreatedAt:           r.Attributes.CreatedAt,
+		UpdatedAt:           r.Attributes.UpdatedAt,
+		RunImageID:          derefString(r.Attributes.RunImageID),
+		IdentityBindingID:   derefString(r.Attributes.IdentityBindingID),
 	}
 	if r.Relationships.Project.Data != nil {
 		t.ProjectID = r.Relationships.Project.Data.ID
@@ -276,6 +297,15 @@ func (s *AnsibleJobTemplatesService) Create(ctx context.Context, options Ansible
 	}
 	if options.RetentionDays != nil {
 		attributes["retention-days"] = *options.RetentionDays
+	}
+	if options.JobType != "" {
+		attributes["job-type"] = options.JobType
+	}
+	if options.AskJobTypeOnLaunch != nil {
+		attributes["ask-job-type-on-launch"] = *options.AskJobTypeOnLaunch
+	}
+	if options.AskDiffModeOnLaunch != nil {
+		attributes["ask-diff-mode-on-launch"] = *options.AskDiffModeOnLaunch
 	}
 	if options.RunImageID != "" {
 		attributes["run-image-id"] = options.RunImageID
@@ -367,6 +397,15 @@ func (s *AnsibleJobTemplatesService) Update(ctx context.Context, id string, opti
 	}
 	if options.DiffMode != nil {
 		attributes["diff-mode"] = *options.DiffMode
+	}
+	if options.JobType != nil {
+		attributes["job-type"] = *options.JobType
+	}
+	if options.AskJobTypeOnLaunch != nil {
+		attributes["ask-job-type-on-launch"] = *options.AskJobTypeOnLaunch
+	}
+	if options.AskDiffModeOnLaunch != nil {
+		attributes["ask-diff-mode-on-launch"] = *options.AskDiffModeOnLaunch
 	}
 	if options.ScheduleEnabled != nil {
 		attributes["schedule-enabled"] = *options.ScheduleEnabled

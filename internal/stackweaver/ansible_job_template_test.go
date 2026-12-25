@@ -150,3 +150,50 @@ func TestJobTemplateExtraVarsDecodesTypes(t *testing.T) {
 		t.Errorf("extra vars = %#v, want %#v", got.ExtraVars, want)
 	}
 }
+
+const jobTemplateCheck = `{"data":{"id":"jt1","type":"ansible-job-templates","attributes":{
+  "name":"jt","job-type":"check","ask-job-type-on-launch":true,"ask-diff-mode-on-launch":false}}}`
+
+func boolPtr(b bool) *bool { return &b }
+
+// A template's job type and its two ask-on-launch flags travel as job-type, ask-job-type-on-launch
+// and ask-diff-mode-on-launch, are sent only when set, and decode from every read.
+func TestJobTemplateJobTypeAndPrompts(t *testing.T) {
+	c, cs := newCaptureClient(t, jobTemplateCheck)
+	svc := NewAnsibleJobTemplatesService(c)
+	got, err := svc.Create(context.Background(), AnsibleJobTemplateCreateOptions{
+		Organization: "org", PlaybookID: "pb", InventoryID: "inv", Name: "jt",
+		JobType: "check", AskJobTypeOnLaunch: boolPtr(true), AskDiffModeOnLaunch: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := cs.last(t)
+	if attrs["job-type"] != "check" || attrs["ask-job-type-on-launch"] != true || attrs["ask-diff-mode-on-launch"] != false {
+		t.Errorf("create attributes = %v, want job-type check and both flags", attrs)
+	}
+	if got.JobType != "check" || !got.AskJobTypeOnLaunch || got.AskDiffModeOnLaunch {
+		t.Errorf("decoded %q, %v, %v; want check, true, false", got.JobType, got.AskJobTypeOnLaunch, got.AskDiffModeOnLaunch)
+	}
+
+	if _, err := svc.Create(context.Background(), AnsibleJobTemplateCreateOptions{Organization: "org", PlaybookID: "pb", InventoryID: "inv", Name: "jt"}); err != nil {
+		t.Fatal(err)
+	}
+	attrs = cs.last(t)
+	for _, k := range []string{"job-type", "ask-job-type-on-launch", "ask-diff-mode-on-launch"} {
+		if _, ok := attrs[k]; ok {
+			t.Errorf("create sent %s although it is unset", k)
+		}
+	}
+
+	if _, err := svc.Update(context.Background(), "jt1", AnsibleJobTemplateUpdateOptions{JobType: strPtr("run"), AskDiffModeOnLaunch: boolPtr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	attrs = cs.last(t)
+	if attrs["job-type"] != "run" || attrs["ask-diff-mode-on-launch"] != true {
+		t.Errorf("update attributes = %v, want job-type run and ask-diff-mode-on-launch true", attrs)
+	}
+	if _, ok := attrs["ask-job-type-on-launch"]; ok {
+		t.Error("update sent ask-job-type-on-launch although it is nil")
+	}
+}

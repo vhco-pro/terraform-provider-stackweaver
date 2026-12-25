@@ -101,6 +101,7 @@ func TestFrameworkDualPrefixRegistration(t *testing.T) {
 	dataSources := frameworkDataSourceTypeNames(t)
 
 	presentResources := []string{
+		"stackweaver_ssh_key", "tfe_ssh_key",
 		"stackweaver_project", "tfe_project",
 		"stackweaver_variable", "tfe_variable", // exercises the identity-variant alias
 		"stackweaver_terraform_version", "tfe_terraform_version", // was hardcoded upstream
@@ -124,7 +125,6 @@ func TestFrameworkDualPrefixRegistration(t *testing.T) {
 
 	// Stripped framework types must be gone under BOTH prefixes.
 	absentResources := []string{
-		"stackweaver_ssh_key", "tfe_ssh_key",
 		"stackweaver_stack", "tfe_stack",
 		"stackweaver_saml_settings", "tfe_saml_settings",
 		"stackweaver_opa_version", "tfe_opa_version",
@@ -191,11 +191,11 @@ func TestKeptSurfaceCounts(t *testing.T) {
 	totalResources := sdkResourceTFE + fwResTFE
 	totalDataSources := sdkDSTFE + fwDSTFE
 
-	if totalResources != 40 {
-		t.Errorf("expected 40 kept resources (tfe_ names), got %d (sdk=%d, framework=%d)", totalResources, sdkResourceTFE, fwResTFE)
+	if totalResources != 41 {
+		t.Errorf("expected 41 kept resources (tfe_ names), got %d (sdk=%d, framework=%d)", totalResources, sdkResourceTFE, fwResTFE)
 	}
-	if totalDataSources != 24 {
-		t.Errorf("expected 24 kept data sources (tfe_ names), got %d (sdk=%d, framework=%d)", totalDataSources, sdkDSTFE, fwDSTFE)
+	if totalDataSources != 25 {
+		t.Errorf("expected 25 kept data sources (tfe_ names), got %d (sdk=%d, framework=%d)", totalDataSources, sdkDSTFE, fwDSTFE)
 	}
 
 	// Every tfe_ name must have a stackweaver_ twin in the SDKv2 maps.

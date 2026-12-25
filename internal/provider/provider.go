@@ -130,6 +130,7 @@ func Provider() *schema.Provider {
 			"tfe_workspace":               dataSourceTFEWorkspace(),
 			"tfe_workspace_ids":           dataSourceTFEWorkspaceIDs(),
 			"tfe_variable_set":            dataSourceTFEVariableSet(),
+			"tfe_ssh_key":                 dataSourceTFESSHKey(),
 			"tfe_organization_members":    dataSourceTFEOrganizationMembers(),
 			// IMPORTANT:
 			// New data sources should be defined in provider_next.go using
