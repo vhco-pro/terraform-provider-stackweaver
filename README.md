@@ -275,7 +275,7 @@ hosts.
 `azure_subscription_id` needs a Stackweaver release whose credential API has the
 `azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
 
-### Upgrading from 0.12.x and earlier: credentials for the whole organization
+### Upgrading from 0.14.x and earlier: credentials for the whole organization
 
 An Ansible credential serves one project or, with `organization_wide = true` on `stackweaver_ansible_credential`,
 every project of the organization. This needs a Stackweaver version that has organization-wide credentials. The
