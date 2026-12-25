@@ -275,6 +275,12 @@ hosts.
 `azure_subscription_id` needs a Stackweaver release whose credential API has the
 `azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
 
+### Upgrading from 0.14.x and earlier: hidden callback key and channel config
+
+`host_config_key` on `stackweaver_ansible_job_template` and `config` on
+`stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that
+uses one of them needs `sensitive = true`. Terraform still keeps both values in its state.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and

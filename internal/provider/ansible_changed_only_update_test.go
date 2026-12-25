@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -172,6 +173,24 @@ func TestAnsibleUpdateSendsOnlyChanges(t *testing.T) {
 			state:          map[string]any{"name": "a", "type": "webhook", "description": "d", "config": `{"url":"u"}`, "secret": "s"},
 			plan:           map[string]any{"name": "b", "description": updateUnknown{}},
 			wantAttributes: map[string]any{"name": "b"},
+		},
+		"notification template, changed config": {
+			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
+			state:          map[string]any{"name": "a", "type": "webhook", "config": `{"url":"u"}`, "secret": "s"},
+			plan:           map[string]any{"config": `{"url":"w"}`},
+			wantAttributes: map[string]any{"config": map[string]any{"url": "w"}},
+		},
+		"notification template, changed config without a secret": {
+			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
+			state:          map[string]any{"name": "a", "type": "teams", "config": `{"url":"u"}`},
+			plan:           map[string]any{"config": `{"url":"w"}`},
+			wantAttributes: map[string]any{"config": map[string]any{"url": "w"}},
+		},
+		"notification template, respelled config": {
+			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
+			state:          map[string]any{"name": "a", "type": "webhook", "config": `{"url":"u"}`, "secret": "s"},
+			plan:           map[string]any{"config": `{ "url": "u" }`},
+			wantAttributes: map[string]any{},
 		},
 		"notification template, removed secret and config": {
 			resource: NewAnsibleNotificationTemplateResource(), typ: "ansible-notification-templates",
@@ -475,6 +494,107 @@ func TestJSONSemanticEqualNumbers(t *testing.T) {
 	} {
 		if got := jsonSemanticEqual(tc.a, tc.b); got != tc.want {
 			t.Errorf("jsonSemanticEqual(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+// A changed config goes without the unchanged secret, so a value set in Stackweaver meanwhile stays. When
+// Stackweaver refuses the config without the secret, the configured one is added. The marker of a secret
+// that state does not know is never sent.
+func TestNotificationSecretFollowsConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		secret  any
+		refuses bool
+		want    []any // the secret of each request, nil when absent
+		fails   bool
+	}{
+		"accepted":                     {"s", false, []any{nil}, false},
+		"refused":                      {"s", true, []any{nil, "s"}, false},
+		"accepted, secret not known":   {notificationSecretUnknown, false, []any{nil}, false},
+		"refused, secret not known":    {notificationSecretUnknown, true, []any{nil}, true},
+		"refused, no secret in config": {nil, true, []any{nil}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []any
+			c, _ := newPlatformDataTestClient(t, func(r *http.Request) (int, string) {
+				var doc struct {
+					Data struct{ Attributes map[string]any }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+					return 400, err.Error()
+				}
+				secret, has := doc.Data.Attributes["secret"]
+				mu.Lock()
+				sent = append(sent, secret)
+				mu.Unlock()
+				if tc.refuses && !has {
+					return 422, `{"errors":[{"status":"422","detail":"Send the secret again."}]}`
+				}
+				return 200, `{"data":{"type":"ansible-notification-templates","id":"n-1","attributes":{"name":"a","notification-type":"webhook","config":{"url":"w"},"has-secret":true}}}`
+			})
+			r := &resourceStackweaverAnsibleNotificationTemplate{config: ConfiguredClient{Stackweaver: c}}
+			var sr resource.SchemaResponse
+			r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+			value := func(url string) tftypes.Value {
+				return updateValue(t, sr.Schema, map[string]any{"id": "n-1", "name": "a", "type": "webhook", "config": `{"url":"` + url + `"}`, "secret": tc.secret})
+			}
+			state := tfsdk.State{Schema: sr.Schema, Raw: value("u")}
+			resp := &resource.UpdateResponse{State: state}
+			r.Update(t.Context(), resource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: sr.Schema, Raw: value("w")}}, resp)
+			mu.Lock()
+			defer mu.Unlock()
+			if resp.Diagnostics.HasError() != tc.fails || !reflect.DeepEqual(sent, tc.want) {
+				t.Fatalf("update = %v with secrets %v, want an error %t and secrets %v", resp.Diagnostics, sent, tc.fails, tc.want)
+			}
+		})
+	}
+}
+
+// Turning callbacks off discards the key and turning them on creates one. The key is unknown in those
+// plans, and stays known in every other.
+func TestAnsibleHostConfigKeyPlan(t *testing.T) {
+	r := &resourceStackweaverAnsibleJobTemplate{}
+	var sr resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+	for name, tc := range map[string]struct {
+		was, now any
+		key      string
+		unknown  bool
+	}{
+		"turned on":                {false, true, "", true},
+		"turned off":               {true, false, "key-1", true},
+		"stays on":                 {true, true, "key-1", false},
+		"stays off":                {false, false, "", false},
+		"on or off known at apply": {true, updateUnknown{}, "key-1", true},
+		"on without a key":         {true, true, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := func(allow any, limit string) tftypes.Value {
+				return updateValue(t, sr.Schema, map[string]any{"id": "t-1", "name": "t", "limit": limit, "allow_callbacks": allow, "host_config_key": tc.key})
+			}
+			plan := tfsdk.Plan{Schema: sr.Schema, Raw: values(tc.now, "web")}
+			resp := &resource.ModifyPlanResponse{Plan: plan}
+			r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{State: tfsdk.State{Schema: sr.Schema, Raw: values(tc.was, "")}, Plan: plan}, resp)
+			var key types.String
+			resp.Diagnostics.Append(resp.Plan.GetAttribute(t.Context(), path.Root("host_config_key"), &key)...)
+			if resp.Diagnostics.HasError() || key.IsUnknown() != tc.unknown || (!tc.unknown && key.ValueString() != tc.key) {
+				t.Fatalf("host_config_key = %s, %v; want it unknown %t", key, resp.Diagnostics, tc.unknown)
+			}
+		})
+	}
+}
+
+// The key launches the template and a channel's config can hold a credential, so plans hide both.
+func TestAnsibleSensitiveAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		resource  resource.Resource
+		attribute string
+	}{{NewAnsibleJobTemplateResource(), "host_config_key"}, {NewAnsibleNotificationTemplateResource(), "config"}, {NewAnsibleNotificationTemplateResource(), "secret"}} {
+		var sr resource.SchemaResponse
+		tc.resource.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+		if !sr.Schema.Attributes[tc.attribute].IsSensitive() {
+			t.Errorf("%T: %s is not sensitive", tc.resource, tc.attribute)
 		}
 	}
 }
