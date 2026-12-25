@@ -229,7 +229,7 @@ func configure(tfeHost, token string, insecure bool) (*ClientConfiguration, erro
 		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 
-	transport.TLSClientConfig.InsecureSkipVerify = insecure
+	transport.TLSClientConfig.InsecureSkipVerify = insecure //nolint:gosec // G402: operator explicitly opted in via ssl_skip_verify or TFE_SSL_SKIP_VERIFY
 
 	// Get the Terraform CLI configuration.
 	config := cliConfig()
