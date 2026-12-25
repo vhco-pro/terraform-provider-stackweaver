@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -99,9 +100,10 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Schema(_ context.Contex
 				Default:     stringdefault.StaticString(""),
 			},
 			"config": schema.StringAttribute{
-				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url).",
+				Description: "Channel-specific non-secret settings as a JSON object string (e.g. webhook url/method/headers, SMTP host/port, Teams url). Sensitive: a Teams url or a webhook header can carry a credential.",
 				Optional:    true,
 				Computed:    true,
+				Sensitive:   true,
 				Default:     stringdefault.StaticString("{}"),
 				Validators:  []validator.String{jsonNumbersValidator{}},
 			},
@@ -232,7 +234,7 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 		Name:        changedStringPtr(plan.Name, state.Name),
 		Description: changedStringPtr(plan.Description, state.Description),
 	}
-	if changedStringPtr(plan.Config, state.Config) != nil {
+	if changedStringPtr(plan.Config, state.Config) != nil && !jsonSemanticEqual(plan.Config.ValueString(), state.Config.ValueString()) {
 		config, err := jsonStringToMap(plan.Config.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Invalid config", fmt.Sprintf("config must be a JSON object: %s", err))
@@ -253,6 +255,15 @@ func (r *resourceStackweaverAnsibleNotificationTemplate) Update(ctx context.Cont
 	tflog.Debug(ctx, fmt.Sprintf("Update ansible notification template %s", id))
 	svc := stackweaver.NewAnsibleNotificationTemplatesService(client)
 	template, err := svc.Update(ctx, id, options)
+	// Stackweaver ties the stored secret to the channel's address, username and TLS settings, and refuses
+	// (422, nothing written) to change those without it. Only then does the unchanged secret go along, so
+	// any other edit keeps a secret that someone set in Stackweaver since the plan.
+	var apiErr *stackweaver.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && options.Config != nil && options.Secret == nil &&
+		plan.Secret.ValueString() != "" && plan.Secret.ValueString() != notificationSecretUnknown {
+		options.Secret = plan.Secret.ValueStringPointer()
+		template, err = svc.Update(ctx, id, options)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating ansible notification template", err.Error())
 		return
