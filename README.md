@@ -275,7 +275,7 @@ hosts.
 `azure_subscription_id` needs a Stackweaver release whose credential API has the
 `azure-subscription-id` attribute. An older API ignores it, so leave it unset there.
 
-### Upgrading from 0.12.x and earlier: hidden callback key and channel config
+### Upgrading from 0.14.x and earlier: hidden callback key and channel config
 
 `host_config_key` on `stackweaver_ansible_job_template` and `config` on
 `stackweaver_ansible_notification_template` are sensitive, so plans no longer print them. An output that
