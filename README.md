@@ -124,6 +124,10 @@ These work with Stackweaver 5.187.0 and later, whose API image is 0.17.268:
   read as null on an older API.
 - `check_mode` on `stackweaver_ansible_job`, which reads as `false` on an older API, also for a check job.
 
+These work with Stackweaver 5.188.0 and later, whose API image is 0.17.269: `credential_id` on
+`stackweaver_ansible_inventory`, a `stackweaver_ansible_host` without a `port`, and the read-only
+`last_skipped_at` and `last_skip_reason` on `stackweaver_ansible_schedule`.
+
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
 instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be
@@ -262,7 +266,7 @@ also blank a playbook's `vcs_branch` and `playbook_path`, and a source's `hostna
 unrelated edit; the plan shows those returning to their defaults.
 
 Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
-`stackweaver_ansible_group`, which inventory syncs write too, `sensitive` and `description` on a job
+`stackweaver_ansible_group`, which inventory syncs write too (except a host's `port` from 0.22.0), `sensitive` and `description` on a job
 template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
 on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory source from 0.21.0, and
 `description` on a schedule. Set them explicitly to change them.
@@ -328,6 +332,19 @@ An omitted `hostname_var` on `stackweaver_ansible_inventory_source` is now chose
 stores `auto` for a new AWS, Azure or GCP source. Earlier providers from 0.11.0 sent `public_ip`, and planned
 to change a source that had another address. Existing sources keep the address they have and plan no change.
 Set `hostname_var = "public_ip"` on a new source whose hosts you reach at their public address.
+
+### Upgrading from 0.21.x and earlier: the port of a host and the credential of a VCS inventory
+
+`port` on `stackweaver_ansible_host` has no default. Left out, the host names no port, and jobs use the port
+of the machine credential, of `ansible.cfg` or Ansible's default. Set `port = 22` on a host that must use 22
+beside a credential with another port. Upgrade Stackweaver to 5.188.0 first: an earlier one gives every host a
+port, and an apply that leaves `port` out fails there.
+
+Providers 0.6.x and earlier send port 0 with every update of a host that leaves `port` out, which Stackweaver
+5.188.0 refuses with a 422. Upgrade the provider, or set `port` on those hosts.
+
+If you gave a VCS inventory a credential in Stackweaver, add `credential_id` to its configuration before your
+first apply. Left out, the credential is removed.
 
 ### Upgrading from 0.17.x and earlier: update on launch of a VCS inventory
 

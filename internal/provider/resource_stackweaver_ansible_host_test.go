@@ -17,12 +17,14 @@ import (
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func testHostModel(description, hostname string) modelStackweaverAnsibleHost {
@@ -235,6 +237,121 @@ func TestAccStackweaverAnsibleHost_changedOnly(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestHostPortOptional pins the optional port: leaving it out is no port, 22 is a value like any other,
+// an update sends the difference, and a port outside 1 to 65535 is refused at plan.
+func TestHostPortOptional(t *testing.T) {
+	none, ssh := types.Int64Null(), types.Int64Value(22)
+	for _, tc := range []struct {
+		name        string
+		state, plan types.Int64
+		want        *int64
+		clears      bool
+	}{
+		{"kept", ssh, ssh, nil, false},
+		{"kept without one", none, none, nil, false},
+		{"set", none, ssh, ssh.ValueInt64Pointer(), false},
+		{"removed", ssh, none, nil, true},
+	} {
+		state, plan := testHostModel("d", "h"), testHostModel("d", "h")
+		state.Port, plan.Port = tc.state, tc.plan
+		opts, diags := hostUpdateOptions(plan, state)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if !reflect.DeepEqual(opts.Port, tc.want) || opts.ClearPort != tc.clears {
+			t.Errorf("%s: sends port %v, clears %t; want %v, %t", tc.name, opts.Port, opts.ClearPort, tc.want, tc.clears)
+		}
+	}
+
+	var sr fwresource.SchemaResponse
+	NewAnsibleHostResource().Schema(t.Context(), fwresource.SchemaRequest{}, &sr)
+	port, ok := sr.Schema.Attributes["port"].(fwschema.Int64Attribute)
+	if !ok || port.Computed || port.Default != nil {
+		t.Fatalf("port is %#v, want an optional number without a default", sr.Schema.Attributes["port"])
+	}
+	for value, valid := range map[int64]bool{0: false, 1: true, 65535: true, 65536: false} {
+		var resp validator.Int64Response
+		for _, v := range port.Validators {
+			v.ValidateInt64(t.Context(), validator.Int64Request{Path: path.Root("port"), ConfigValue: types.Int64Value(value)}, &resp)
+		}
+		if resp.Diagnostics.HasError() == valid {
+			t.Errorf("port %d: %v, want valid %t", value, resp.Diagnostics, valid)
+		}
+	}
+}
+
+// TestHostPortStillSet pins that a Stackweaver which gives a host without a port one fails the apply.
+func TestHostPortStillSet(t *testing.T) {
+	port := int64(22)
+	if !hostPortStillSet(&stackweaver.AnsibleHost{Port: &port}).HasError() || hostPortStillSet(&stackweaver.AnsibleHost{}).HasError() {
+		t.Error("want an error for a host that has a port, and none for one without")
+	}
+}
+
+func testAccHostPortConfig(org, port string) string {
+	return testAccRunNames(fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "port" {
+  organization = %[1]q
+  name         = "tf-acc-host-port"
+}
+
+resource "stackweaver_ansible_host" "port" {
+  inventory_id = stackweaver_ansible_inventory.port.id
+  name         = "web1"
+  %[2]s
+}
+`, org, port))
+}
+
+// TestAccStackweaverAnsibleHost_port proves the optional port against a live API: a host an earlier
+// provider created without a port plans no change, 22 is stored and read back, another port replaces it,
+// removing the argument leaves the host without one, and each value is confirmed by a read of the API.
+func TestAccStackweaverAnsibleHost_port(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org, providers := testAccOrganization(), testAccStackweaverProviders()
+	const addr = "stackweaver_ansible_host.port"
+	stored := func(want any) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/hosts/"+s.RootModule().Resources[addr].Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil || status != http.StatusOK {
+				return fmt.Errorf("reading the host: status %d, error %w", status, err)
+			}
+			if got := testAccAttribute(out, "port"); got != want {
+				return fmt.Errorf("the API holds port %v, want %v", got, want)
+			}
+			return nil
+		}
+	}
+	with := func(port string, checks ...resource.TestCheckFunc) resource.TestStep {
+		return resource.TestStep{ProtoV6ProviderFactories: providers, Config: testAccHostPortConfig(org, port), Check: resource.ComposeAggregateTestCheckFunc(checks...)}
+	}
+	unchanged := func(port string) resource.TestStep {
+		step := with(port)
+		step.ConfigPlanChecks = resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+		return step
+	}
+	imported := resource.TestStep{
+		ProtoV6ProviderFactories: providers, Config: testAccHostPortConfig(org, "port = 2222"),
+		ResourceName: addr, ImportState: true, ImportStateVerify: true, ImportStateVerifyIgnore: []string{"updated_at"},
+	}
+
+	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		{ExternalProviders: testAccOldProvider("0.21.0"), Config: testAccHostPortConfig(org, "")},
+		unchanged(""),
+		with("port = 22", resource.TestCheckResourceAttr(addr, "port", "22"), stored(float64(22))),
+		unchanged("port = 22"),
+		with("port = 2222", resource.TestCheckResourceAttr(addr, "port", "2222"), stored(float64(2222))),
+		imported,
+		with("", resource.TestCheckNoResourceAttr(addr, "port"), stored(nil)),
+		unchanged(""),
+		{ProtoV6ProviderFactories: providers, Config: testAccHostPortConfig(org, "port = 0"), PlanOnly: true, ExpectError: regexpWS("must be between 1 and 65535")},
+		with(""),
+	}})
 }
 
 // TestHostInventoryIDReplacement pins #69: only another inventory replaces a host. Another spelling of
