@@ -102,7 +102,7 @@ func (r *resourceStackweaverAnsibleConfig) ConfigValidators(_ context.Context) [
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleConfig) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages the ansible.cfg content for a scope (organization or project). There is exactly one config per scope entity; runs resolve the most-specific config (Workspace > Project > Organization).",
+		Description: "Manages the ansible.cfg content for a scope (organization or project). There is exactly one config per scope entity, and a project's config replaces its organization's. A repository with its own ansible.cfg uses that file for its plays; this config applies to plays of repositories without one, and its Galaxy servers to every job's dependency install.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "Service-generated identifier for the config.",
