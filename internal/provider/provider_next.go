@@ -182,6 +182,7 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewPlatformAdminsDataSource,
 		NewPlatformSettingsDataSource,
 		NewVCSConnectionDataSource,
+		NewVCSConnectionHealthDataSource,
 		NewWorkItemDataSource,
 		NewWorkItemsDataSource,
 		NewRunPlacementDataSource,

@@ -246,6 +246,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_platform_admins` | every platform administrator with `declared`; needs a platform administrator token ([spec](./data-sources/stackweaver_platform_admins.md)) |
 | `stackweaver_platform_settings` | organization creation policy and the read-only deployment block; `mirror` null without a mirror, secrets only as `has_*` ([spec](./data-sources/stackweaver_platform_settings.md)) |
 | `stackweaver_vcs_connection` | one VCS connection by `vcs_provider` and `account_name` or by `installation_id` ([spec](./data-sources/stackweaver_vcs_connection.md)) |
+| `stackweaver_vcs_connection_health` | the health of one VCS connection ([spec](./data-sources/stackweaver_vcs_connection_health.md)) |
 | `stackweaver_work_item` | one work item with output and placement ([spec](./data-sources/stackweaver_work_item.md)) |
 | `stackweaver_work_items` | newest `limit` work items, filtered by `kind` within that window ([spec](./data-sources/stackweaver_work_items.md)) |
 | `stackweaver_run_placement` | where a run's latest attempt was placed ([spec](./data-sources/stackweaver_run_placement.md)) |

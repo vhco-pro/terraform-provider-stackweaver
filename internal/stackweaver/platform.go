@@ -375,6 +375,8 @@ type PlatformVCSConnection struct {
 	AccountName    string
 	AccountType    string
 	InstallationID string
+	// HealthStatus is nil when the API does not report it.
+	HealthStatus *string
 }
 
 // ListVCSConnections returns every VCS connection of organization; the API sends them on one page.
@@ -389,10 +391,11 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 	var resources []struct {
 		ID         string `json:"id"`
 		Attributes struct {
-			Provider       string `json:"provider"`
-			AccountName    string `json:"account_name"`
-			AccountType    string `json:"account_type"`
-			InstallationID string `json:"installation_id"`
+			Provider       string  `json:"provider"`
+			AccountName    string  `json:"account_name"`
+			AccountType    string  `json:"account_type"`
+			InstallationID string  `json:"installation_id"`
+			HealthStatus   *string `json:"health-status"`
 		} `json:"attributes"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &resources); err != nil {
@@ -407,9 +410,46 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 			AccountName:    r.Attributes.AccountName,
 			AccountType:    r.Attributes.AccountType,
 			InstallationID: r.Attributes.InstallationID,
+			HealthStatus:   r.Attributes.HealthStatus,
 		})
 	}
 	return out, nil
+}
+
+// VCSConnectionHealth is how calls to the VCS provider go for one connection. The pointer members
+// are null on the wire until they are known.
+type VCSConnectionHealth struct {
+	Status          string  `json:"status"`
+	RateLimit       *int64  `json:"rate-limit"`
+	RateRemaining   *int64  `json:"rate-remaining"`
+	RateResetAt     *string `json:"rate-reset-at"`
+	RateObservedAt  *string `json:"rate-observed-at"`
+	LastSuccessAt   *string `json:"last-success-at"`
+	LastErrorClass  *string `json:"last-error-class"`
+	LastErrorStatus *int64  `json:"last-error-status"`
+	LastErrorAt     *string `json:"last-error-at"`
+	LastWebhookAt   *string `json:"last-webhook-at"`
+	LastPollAt      *string `json:"last-poll-at"`
+	PollingEnabled  bool    `json:"polling-enabled"`
+	PollTargetCount int64   `json:"poll-target-count"`
+}
+
+// ReadVCSConnectionHealth returns the health of the VCS connection.
+func (s *PlatformService) ReadVCSConnectionHealth(ctx context.Context, connectionID string) (*VCSConnectionHealth, error) {
+	if connectionID == "" {
+		return nil, errors.New("stackweaver: ReadVCSConnectionHealth requires a connection id")
+	}
+	body, err := s.client.do(ctx, http.MethodGet, fmt.Sprintf("/vcs-connections/%s/health", url.PathEscape(connectionID)), nil)
+	if err != nil {
+		return nil, err
+	}
+	var resource struct {
+		Attributes VCSConnectionHealth `json:"attributes"`
+	}
+	if err := s.client.jsonapi.Unmarshal(body, &resource); err != nil {
+		return nil, err
+	}
+	return &resource.Attributes, nil
 }
 
 // PlacementRecord is where a run, an Ansible job or a work item ran. The pointer members are null
