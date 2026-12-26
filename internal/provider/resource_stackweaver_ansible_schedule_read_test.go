@@ -43,6 +43,22 @@ func TestScheduleRefreshMapsLastRunError(t *testing.T) {
 	}
 }
 
+// TestScheduleRefreshMapsSkip pins the skip attributes of a workflow schedule: read when the API reports
+// them, null when it leaves them out.
+func TestScheduleRefreshMapsSkip(t *testing.T) {
+	doc := func(skip string) string {
+		return `{"data":{"id":"sch-1","type":"schedules","attributes":{"name":"flow","schedule-type":"workflow","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{}` + skip + `},"relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}}}}}`
+	}
+	got := refreshScheduleFromDoc(t, doc(`,"last-skipped-at":"2026-12-26T10:00:00Z","last-skip-reason":"queue_full"`))
+	if got.LastSkippedAt.ValueString() != "2026-12-26T10:00:00Z" || got.LastSkipReason.ValueString() != "queue_full" {
+		t.Errorf("last_skipped_at %v, last_skip_reason %v; want the API's", got.LastSkippedAt, got.LastSkipReason)
+	}
+	if got = refreshScheduleFromDoc(t, doc("")); !got.LastSkippedAt.IsNull() || !got.LastSkipReason.IsNull() {
+		t.Errorf("last_skipped_at %v, last_skip_reason %v; want null", got.LastSkippedAt, got.LastSkipReason)
+	}
+}
+
 // refreshScheduleFromDoc refreshes a schedule whose prior state targets inventory inv-1 against a
 // fake API answering GET /ansible/schedules/sch-1 with doc, and returns the refreshed state.
 func refreshScheduleFromDoc(t *testing.T, doc string) modelStackweaverAnsibleSchedule {

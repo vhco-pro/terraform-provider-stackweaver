@@ -227,6 +227,11 @@ In addition to all arguments above, the following attributes are exported:
 * `last_run_error` - Why the last occurrence of an `inventory_sync` schedule requested no work, such as
   an inventory that is no longer eligible. Empty when it requested work, and for other schedule types.
   Needs Stackweaver 5.143.0 or later.
+* `last_skipped_at` - When the timer last skipped an occurrence of a `workflow` schedule. A skipped occurrence
+  starts no run and leaves the last run as it was. Null when none was skipped, for other schedule types, when
+  the token may not read the workflow's runs, and before Stackweaver 5.188.0.
+* `last_skip_reason` - Why that occurrence was skipped: `previous_occurrence_queued` when the run of the
+  previous one was still queued, or `queue_full` when the workflow's queue was full.
 * `run_count` - Total number of executions.
 
 ## Upgrading from 0.6.x and earlier

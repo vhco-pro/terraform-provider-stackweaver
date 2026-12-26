@@ -79,6 +79,11 @@ type AnsibleSchedule struct {
 	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
 	LastWorkItemID string
 	LastRunError   string
+	// LastSkippedAt is when the timer last skipped an occurrence of a workflow schedule, and
+	// LastSkipReason why: previous_occurrence_queued or queue_full. Both are empty when it skipped none
+	// and when the caller may not read the workflow's runs.
+	LastSkippedAt  string
+	LastSkipReason string
 	// RelatesWorkflow is whether the read carried last-run-followed, which every schedule read from
 	// Stackweaver 5.157.0 on does. Only such a read returns the workflow relationship, so only it can
 	// tell a deleted workflow from an API that never names one. The run attributes cannot tell: they are
@@ -221,6 +226,8 @@ type scheduleJSONAPIResource struct {
 		LastRunStatus  string         `json:"last-run-status"`
 		RunCount       int            `json:"run-count"`
 		LastRunError   string         `json:"last-run-error"`
+		LastSkippedAt  string         `json:"last-skipped-at"`
+		LastSkipReason string         `json:"last-skip-reason"`
 		InventoryID    string         `json:"inventory-id"`
 		// LastRunFollowed is read for its presence alone (AnsibleSchedule.RelatesWorkflow).
 		LastRunFollowed *bool `json:"last-run-followed"`
@@ -269,6 +276,8 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		LastRunStatus:   r.Attributes.LastRunStatus,
 		RunCount:        r.Attributes.RunCount,
 		LastRunError:    r.Attributes.LastRunError,
+		LastSkippedAt:   r.Attributes.LastSkippedAt,
+		LastSkipReason:  r.Attributes.LastSkipReason,
 		InventoryID:     r.Attributes.InventoryID,
 		RelatesWorkflow: r.Attributes.LastRunFollowed != nil,
 	}

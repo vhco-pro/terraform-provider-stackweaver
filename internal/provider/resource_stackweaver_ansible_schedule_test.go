@@ -2224,6 +2224,82 @@ func TestAccStackweaverAnsibleSchedule_importWorkflow(t *testing.T) {
 	})
 }
 
+// TestAccStackweaverAnsibleSchedule_skippedOccurrence proves last_skipped_at and last_skip_reason
+// against the scheduler: a run that waits for an approval keeps the schedule's first occurrence queued, so
+// the timer skips the next one, and a refresh reads both. It takes two to three minutes, because a
+// schedule fires at most once a minute.
+func TestAccStackweaverAnsibleSchedule_skippedOccurrence(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org, token, name := testAccOrganization(), os.Getenv("TFE_TOKEN"), testAccName("sched-skip")
+	const addr = "stackweaver_ansible_schedule.s"
+
+	wf := testAccAPI(t, http.MethodPost, "/organizations/"+org+"/ansible/workflows", map[string]any{
+		"data": map[string]any{"type": "ansible-workflows", "attributes": map[string]any{"name": name}},
+	})
+	wfID, _ := wf["data"].(map[string]any)["id"].(string)
+	t.Cleanup(func() {
+		runs, _, _ := testAccAPIRaw(http.MethodGet, "/ansible/workflows/"+wfID+"/jobs", nil, token)
+		list, _ := runs["data"].([]any)
+		for _, run := range list {
+			_, _, _ = testAccAPIRaw(http.MethodPost, "/ansible/workflow-jobs/"+run.(map[string]any)["id"].(string)+"/actions/cancel", nil, token)
+		}
+		if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/workflows/"+wfID, nil, token); err != nil || status >= 300 {
+			t.Errorf("deleting the workflow: status %d, %v", status, err)
+		}
+	})
+	testAccAPI(t, http.MethodPost, "/ansible/workflows/"+wfID+"/nodes", map[string]any{
+		"data": map[string]any{"type": "ansible-workflow-nodes", "attributes": map[string]any{"node-type": "approval", "identifier": "wait"}},
+	})
+	testAccAPI(t, http.MethodPost, "/ansible/workflows/"+wfID+"/launch", nil)
+
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "workflow"
+  workflow_id     = %q
+  cron_expression = "* * * * *"
+}
+`, org, name, wfID)
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(addr, "last_skipped_at"),
+					resource.TestCheckNoResourceAttr(addr, "last_skip_reason"),
+					func(s *terraform.State) error {
+						id = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					}),
+			},
+			{
+				PreConfig: func() {
+					deadline := time.Now().Add(5 * time.Minute)
+					for testAccAttribute(testAccAPI(t, http.MethodGet, "/ansible/schedules/"+id, nil), "last-skipped-at") == nil {
+						if time.Now().After(deadline) {
+							t.Fatal("the scheduler skipped no occurrence in five minutes")
+						}
+						time.Sleep(5 * time.Second)
+					}
+				},
+				RefreshState: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(addr, "last_skipped_at"),
+					resource.TestCheckResourceAttr(addr, "last_skip_reason", "previous_occurrence_queued")),
+			},
+		},
+	})
+}
+
 // TestAccStackweaverAnsibleSchedule_deletedWorkflow proves AC-05: after the schedule's workflow is
 // deleted through the API, the plan for a configuration still naming it fails with the missing-target
 // refusal, and the schedule is kept.

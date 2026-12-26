@@ -199,6 +199,24 @@ func TestAnsibleScheduleDecodesTrackingAttributes(t *testing.T) {
 	}
 }
 
+// TestAnsibleScheduleDecodesSkips pins that the skip attributes of a workflow schedule are read, and are
+// empty when the response leaves them out.
+func TestAnsibleScheduleDecodesSkips(t *testing.T) {
+	for attributes, want := range map[string][2]string{
+		`,"last-skipped-at":"2026-12-26T10:00:00Z","last-skip-reason":"queue_full"`: {"2026-12-26T10:00:00Z", "queue_full"},
+		``: {"", ""},
+	} {
+		c, _ := newRecordingClient(t, http.StatusOK, `{"data":{"id":"`+testScheduleID+`","type":"schedules","attributes":{"name":"flow","schedule-type":"workflow"`+attributes+`}}}`)
+		s, err := NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]string{s.LastSkippedAt, s.LastSkipReason}; got != want {
+			t.Errorf("skip %v, want %v", got, want)
+		}
+	}
+}
+
 // TestAnsibleScheduleInventorySync pins D7: an inventory_sync create carries inventory-id and no
 // other target key; an update carries neither the type nor a target; a read decodes inventory-id.
 func TestAnsibleScheduleInventorySync(t *testing.T) {
