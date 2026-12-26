@@ -143,16 +143,15 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
   group_by_availability_zone = true
   group_by_tag               = "Environment"
   hostname_var               = "private_ip"
-  instance_filters           = "[]"
   enabled                    = false`,
 			set: map[string]knownvalue.Check{"description": str("set"), "config": str(`{"regions":["eu-west-1"]}`),
 				"update_on_launch": no, "update_cache_timeout": num(60), "overwrite": yes, "overwrite_vars": yes,
 				"verbosity": num(2), "group_by_instance_id": yes, "group_by_region": no, "group_by_availability_zone": yes,
-				"group_by_tag": str("Environment"), "hostname_var": str("private_ip"), "instance_filters": str("[]"), "enabled": no},
+				"group_by_tag": str("Environment"), "hostname_var": str("private_ip"), "instance_filters": str(""), "enabled": no},
 			removed: map[string]knownvalue.Check{"description": str(""), "config": str("{}"),
 				"update_on_launch": yes, "update_cache_timeout": num(0), "overwrite": no, "overwrite_vars": no,
 				"verbosity": num(0), "group_by_instance_id": no, "group_by_region": yes, "group_by_availability_zone": no,
-				"group_by_tag": str(""), "hostname_var": str("public_ip"), "instance_filters": str(""), "enabled": yes},
+				"group_by_tag": str(""), "hostname_var": str("private_ip"), "instance_filters": str(""), "enabled": yes},
 		},
 		"job_template": {
 			address: "stackweaver_ansible_job_template.t",
@@ -251,7 +250,7 @@ func TestAccStackweaverAnsible_unrelatedEditKeepsDefaults(t *testing.T) {
 			ConfigStateChecks: []statecheck.StateCheck{
 				statecheck.ExpectKnownValue("stackweaver_ansible_playbook.t", tfjsonpath.New("playbook_path"), knownvalue.StringExact("site.yml")),
 				statecheck.ExpectKnownValue("stackweaver_ansible_playbook.t", tfjsonpath.New("vcs_branch"), knownvalue.StringExact("main")),
-				statecheck.ExpectKnownValue("stackweaver_ansible_inventory_source.t", tfjsonpath.New("hostname_var"), knownvalue.StringExact("public_ip")),
+				statecheck.ExpectKnownValue("stackweaver_ansible_inventory_source.t", tfjsonpath.New("hostname_var"), knownvalue.StringExact("auto")),
 			},
 		}
 	}

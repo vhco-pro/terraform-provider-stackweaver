@@ -31,7 +31,7 @@ var keptWhenRemoved = map[string]map[string]string{
 		"vcs_branch":        branchKept,
 	},
 	"stackweaver_ansible_playbook":         {"vcs_branch": branchKept},
-	"stackweaver_ansible_inventory_source": {},
+	"stackweaver_ansible_inventory_source": {"hostname_var": "Stackweaver chooses the address by source type, and a default would move existing hosts to another address (#104)"},
 	"stackweaver_ansible_job":              {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
 	"stackweaver_ansible_job_template": {
 		"project_id":              "assigned by Stackweaver and immutable",

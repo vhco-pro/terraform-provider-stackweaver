@@ -50,8 +50,8 @@ envelope (confirm exact keys against the handler at implement time).
 | `group_by_region` | bool | Optional+Computed | no | `true` | no | |
 | `group_by_availability_zone` | bool | Optional+Computed | no | `false` | no | |
 | `group_by_tag` | string | Optional | no | `""` | no | tag key to group by (e.g. `Environment`) |
-| `hostname_var` | string | Optional+Computed | no | `public_ip` | no | which var becomes the ansible hostname |
-| `instance_filters` | string | Optional | no | `""` | no | JSON array of filters |
+| `hostname_var` | string | Optional+Computed | no | chosen by the platform: `auto` for `aws`, `azure` and `gcp`, else `public_ip` | no | the address jobs connect to; left out, it keeps its stored value |
+| `instance_filters` | string | Optional | no | `""` | no | JSON array of filters; the API answers 400 for a value on an `aws`, `azure` or `gcp` source, whose filters are in `config` |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled sources reject sync |
 | `sync_timeout` | int | Optional+Computed | no | `0` | no | `sync-timeout`; seconds, 0 to 86400 (the API's range); a value outside it is refused with the API's sentence "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)", at plan when known, otherwise at apply in create and update before any request; 0 inherits from the project, organization or deployment; removing it from configuration sends 0 |
 | `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the source's own Ansible run image. Not Computed: null inherits, a value set outside Terraform shows as drift; the API's 422 (another organization's image, a `tofu` image) reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
@@ -81,7 +81,7 @@ loads, because the framework ignores attributes the schema lacks.
   hostname/filters/schedule/sync-behavior in place. `credential-id: ""` clears the credential.
   An update sends only the attributes whose planned value is known and differs from state, so one the
   plan left unknown is never sent as an empty value. An argument removed from the configuration plans
-  its default.
+  its default, except `hostname_var`, which keeps its value.
   `run-image-id` and `identity-binding-id` carry `""` when the plan is null and the state holds a value
   (clears the level so it inherits).
   `source-type` is **not** applied by the update handler → treat as ForceNew. `inventory_id` cannot
@@ -106,7 +106,7 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 2. Re-`plan` after apply shows **no drift** - computed `status`/`last_sync_*`/`hosts_count` and the
    settled defaults must not cause a perpetual diff.
 3. Omitted defaults settle server-side: `update_on_launch=true`, `group_by_region=true`,
-   `hostname_var="public_ip"`, `verbosity=0`, `overwrite=false`, `overwrite_vars=false`,
+   `hostname_var="auto"` on an `aws`, `azure` or `gcp` source, `verbosity=0`, `overwrite=false`, `overwrite_vars=false`,
    `update_cache_timeout=0`, `enabled=true`.
 4. Updating `description`/`config`/`enabled`/grouping flags applies in place; changing `inventory_id`
    or `source_type` forces recreate.

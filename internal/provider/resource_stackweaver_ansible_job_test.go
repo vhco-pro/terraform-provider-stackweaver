@@ -415,6 +415,8 @@ resource "stackweaver_ansible_job_template" "jt" {
   inventory_id    = stackweaver_ansible_inventory.inv.id
   name            = %[4]q
   timeout_seconds = 60
+
+  ask_variables_on_launch = true
 }
 
 resource "stackweaver_ansible_job" "test" {
