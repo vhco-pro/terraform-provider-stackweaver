@@ -124,6 +124,11 @@ the difference again, and a workflow schedule cannot be imported. `stackweaver_a
 no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
 sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
 
+The subscription of an Azure identity binding, the image collections of a project and the vault ID of an
+Ansible credential need Stackweaver 5.184.0 or later, whose API image is 0.17.266: `azure_subscription_id`
+on `stackweaver_identity_binding` and its data source, `ansible_image_collections` on `stackweaver_project`,
+and `vault_id` on `stackweaver_ansible_credential`.
+
 ### Temporary API errors
 
 This applies to the resources and data sources that only Stackweaver has. It also applies to the

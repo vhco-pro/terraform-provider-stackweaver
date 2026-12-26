@@ -33,6 +33,8 @@ resource "stackweaver_identity_binding" "deployer" {
   annotations = {
     "azure.workload.identity/client-id" = "00000000-0000-0000-0000-000000000000"
   }
+
+  azure_subscription_id = "11111111-1111-1111-1111-111111111111"
 }
 ```
 
@@ -58,6 +60,7 @@ The following arguments are supported:
 * `service_account` - (Required) Name of the Kubernetes ServiceAccount the job pod runs as.
 * `annotations` - (Optional) Map of annotations on the ServiceAccount, such as the Azure client id or the AWS role ARN. When set it needs at least one entry. Stackweaver requires `azure.workload.identity/client-id` for `azure-workload-identity` and `eks.amazonaws.com/role-arn` for `aws-irsa` when it creates the ServiceAccount (`reference = false`, or `per_job_sa = true`). Remove the argument to clear the annotations.
 * `per_job_sa` - (Optional) Whether each job gets its own clone of the ServiceAccount. Defaults to `false`.
+* `azure_subscription_id` - (Optional) The Azure subscription (a UUID) that runs, jobs and syncs with this binding get, unless they bring an Azure identity or a subscription of their own. Only for the mechanism `azure-workload-identity`; on another one the plan fails. It is not a secret. Stackweaver's [identity bindings guide](https://stackweaver.sh/docs/user-guides/launchers/identity-bindings-and-pull-secrets) lists what gets it. It needs Stackweaver 5.184.0 or later.
 * `reference` - (Optional) Whether the ServiceAccount is declared outside Stackweaver, which then only refers to it. Defaults to `false`.
 
 Removing an optional argument from the configuration clears it on the server.
@@ -71,7 +74,7 @@ In addition to all arguments above, the following attributes are exported:
 * `external_manager` - The tool that declares the binding when it is declared outside Stackweaver. Null otherwise.
 * `object_present` - Whether the pool's launcher reports the ServiceAccount present. Null until the launcher reports.
 
-A binding declared outside Stackweaver refuses any change to `mechanism`, `service_account`, `annotations`, `per_job_sa` or `reference`; change it where it is declared. It can still be renamed.
+A binding declared outside Stackweaver refuses any change to `mechanism`, `service_account`, `annotations`, `per_job_sa` or `reference`; change it where it is declared. It can still be renamed, and its `azure_subscription_id` can be changed.
 
 `name` and `service_account` must not be empty or start or end with whitespace, because Stackweaver trims them.
 
