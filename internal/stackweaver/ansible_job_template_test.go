@@ -24,18 +24,22 @@ type captureServer struct {
 	mu       sync.Mutex
 	attrs    []map[string]any
 	response string
+	// relationships are those of the last request.
+	relationships map[string]any
 }
 
 func (s *captureServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	var doc struct {
 		Data struct {
-			Attributes map[string]any `json:"attributes"`
+			Attributes    map[string]any `json:"attributes"`
+			Relationships map[string]any `json:"relationships"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(b, &doc)
 	s.mu.Lock()
 	s.attrs = append(s.attrs, doc.Data.Attributes)
+	s.relationships = doc.Data.Relationships
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/vnd.api+json")
 	_, _ = io.WriteString(w, s.response)

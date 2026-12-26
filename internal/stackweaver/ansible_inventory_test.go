@@ -261,3 +261,68 @@ func TestInventoryRequireRefresh(t *testing.T) {
 		t.Errorf("an API without the attribute reads as %v, want not reported", *inv.RequireRefresh)
 	}
 }
+
+// TestInventoryCredential pins the credential relationship on the wire: a create names it only when set,
+// an update names another, removes it with null data or leaves the member out, and a response reports a
+// credential, none, or nothing on an API without the relationship.
+func TestInventoryCredential(t *testing.T) {
+	response := func(credential string) string {
+		return `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"vcs","inventory-type":"vcs"},"relationships":{"credential":{"data":` + credential + `}}}}`
+	}
+	credential := func(t *testing.T, cs *captureServer) (any, bool) {
+		t.Helper()
+		cs.last(t)
+		sent, ok := cs.relationships["credential"].(map[string]any)
+		return sent["data"], ok
+	}
+	named := map[string]any{"type": "ansible-credentials", "id": "cred1"}
+	c, cs := newCaptureClient(t, response(`{"type":"ansible-credentials","id":"cred1"}`))
+	svc := NewAnsibleInventoriesService(c)
+
+	got, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{Organization: "org", Name: "vcs", Type: "vcs", CredentialID: "cred1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent, ok := credential(t, cs); !ok || !reflect.DeepEqual(sent, any(named)) {
+		t.Errorf("a create with a credential sent %v", sent)
+	}
+	if !got.CredentialReported || got.CredentialID != "cred1" {
+		t.Errorf("decoded the credential %q, reported %t", got.CredentialID, got.CredentialReported)
+	}
+	if _, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{Organization: "org", Name: "vcs", Type: "vcs"}); err != nil {
+		t.Fatal(err)
+	}
+	if sent, ok := credential(t, cs); ok {
+		t.Errorf("a create without a credential sent %v", sent)
+	}
+
+	name, id, none := "renamed", "cred1", ""
+	for _, tc := range []struct {
+		what    string
+		options AnsibleInventoryUpdateOptions
+		want    any
+		sent    bool
+	}{
+		{"another credential", AnsibleInventoryUpdateOptions{CredentialID: &id}, named, true},
+		{"no credential", AnsibleInventoryUpdateOptions{CredentialID: &none}, nil, true},
+		{"another name", AnsibleInventoryUpdateOptions{Name: &name}, nil, false},
+	} {
+		if _, err := svc.Update(t.Context(), "inv1", tc.options); err != nil {
+			t.Fatal(err)
+		}
+		if sent, ok := credential(t, cs); ok != tc.sent || !reflect.DeepEqual(sent, tc.want) {
+			t.Errorf("an update to %s sent %v (present %t), want %v (present %t)", tc.what, sent, ok, tc.want, tc.sent)
+		}
+	}
+
+	for body, reported := range map[string]bool{response("null"): true, vcsInventoryWithoutBinding: false} {
+		c, _ := newCaptureClient(t, body)
+		inv, err := NewAnsibleInventoriesService(c).Read(t.Context(), "inv1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inv.CredentialReported != reported || inv.CredentialID != "" {
+			t.Errorf("%s reads as %q, reported %t", body, inv.CredentialID, inv.CredentialReported)
+		}
+	}
+}
