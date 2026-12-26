@@ -57,6 +57,21 @@ var confirmationDoneStatuses = map[tfe.RunStatus]bool{
 	tfe.RunPreApplyCompleted: true,
 }
 
+// Stackweaver: the statuses a run moves through once the server applies it without a confirm, as it
+// does for an allow-empty-apply run whose plan has no changes. Unlike applyPendingStatuses, it leaves
+// out the statuses a run also has before or during its plan.
+var selfAppliedStatuses = map[tfe.RunStatus]bool{
+	tfe.RunConfirmed:          true,
+	tfe.RunApplyQueued:        true,
+	tfe.RunApplying:           true,
+	tfe.RunQueuingApply:       true,
+	tfe.RunPreApplyRunning:    true,
+	tfe.RunPreApplyCompleted:  true,
+	tfe.RunPostApplyRunning:   true,
+	tfe.RunPostApplyCompleted: true,
+	tfe.RunApplied:            true,
+}
+
 var policyOverriddenStatuses = map[tfe.RunStatus]bool{
 	tfe.RunPolicyChecked:    true,
 	tfe.RunConfirmed:        true,
@@ -85,7 +100,7 @@ func resourceTFEWorkspaceRun() *schema.Resource {
 			},
 			"apply": {
 				Type:         schema.TypeList,
-				Elem:         resourceTFEWorkspaceRunSchema(),
+				Elem:         resourceTFEWorkspaceRunApplySchema(),
 				Optional:     true,
 				AtLeastOneOf: []string{"apply", "destroy"},
 				MaxItems:     1,
@@ -149,6 +164,18 @@ func resourceTFEWorkspaceRunRead(d *schema.ResourceData, meta interface{}) error
 	}
 
 	return nil
+}
+
+// Stackweaver: the apply block takes allow_empty_apply on top of the settings both blocks share. A
+// destroy run has no use for it: an empty destroy plan already ends the run successfully.
+func resourceTFEWorkspaceRunApplySchema() *schema.Resource {
+	r := resourceTFEWorkspaceRunSchema()
+	r.Schema["allow_empty_apply"] = &schema.Schema{
+		Type:     schema.TypeBool,
+		Optional: true,
+		Default:  false,
+	}
+	return r
 }
 
 func resourceTFEWorkspaceRunSchema() *schema.Resource {

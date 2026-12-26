@@ -6,6 +6,7 @@ package provider
 import (
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"math/rand"
 	"time"
@@ -50,7 +51,9 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	manualConfirm := runArgs["manual_confirm"].(bool)
 	msg, _ := runArgs["message"].(string)
 
-	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, ws, msg)
+	allowEmptyApply, _ := runArgs["allow_empty_apply"].(bool) // only the apply block has it
+
+	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, allowEmptyApply, ws, msg)
 
 	if err != nil {
 		return err
@@ -69,7 +72,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	}
 
 	planPendingStatuses, planTerminalStatuses := planStatuses(run, hasPostPlanTaskStage)
-	run, err = awaitRun(config.Client, run.ID, ws.Organization.Name, isPlanOp, planPendingStatuses, isPlanComplete(planTerminalStatuses))
+	run, err = awaitRun(config.Client, run.ID, ws.Organization.Name, isPlanOp, planPendingStatuses, orSelfApplied(isPlanComplete(planTerminalStatuses)))
 	if err != nil {
 		return err
 	}
@@ -86,7 +89,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 
 	if run.Status == tfe.RunPolicyOverride {
 		log.Printf("[INFO] Policy check soft-failed, awaiting manual override for run %q", run.ID)
-		run, err = awaitRun(config.Client, run.ID, ws.Organization.Name, isPlanOp, policyOverridePendingStatuses, isManuallyOverriden)
+		run, err = awaitRun(config.Client, run.ID, ws.Organization.Name, isPlanOp, policyOverridePendingStatuses, orSelfApplied(isManuallyOverriden))
 		if err != nil {
 			return err
 		}
@@ -103,6 +106,21 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		log.Printf("[INFO] Plan finished, no changes to apply")
 		d.SetId(run.ID)
 		return nil
+	}
+
+	// Stackweaver: the server applies an allow-empty-apply run itself when its plan has no changes. A
+	// plan with changes is confirmed as usual below.
+	if isEmptyApply(run) {
+		run, err = awaitEmptyApply(config.Client, run.ID, manualConfirm, ws.Organization.Name)
+		if err != nil {
+			return err
+		}
+		if isPlannedAndFinished(run) {
+			log.Printf("[INFO] Run %q finished without an apply", run.ID)
+			d.SetId(run.ID)
+			return nil
+		}
+		return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun)
 	}
 
 	// wait for run to be comfirmable before attempting to confirm
@@ -148,7 +166,7 @@ func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{
 	return runArgs
 }
 
-func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string) (*tfe.Run, error) {
+func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, allowEmptyApply bool, ws *tfe.Workspace, message string) (*tfe.Run, error) {
 	// In fire-and-forget mode (waitForRun=false), autoapply is set to !manualConfirm
 	// This should be intuitive, as "manual confirm" is the opposite of "auto apply"
 	//
@@ -166,6 +184,11 @@ func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDes
 
 	if message != "" {
 		runConfig.Message = tfe.String(message)
+	}
+
+	// Sent only when true, so a run without it keeps the request stock go-tfe sends.
+	if allowEmptyApply {
+		runConfig.AllowEmptyApply = tfe.Bool(true)
 	}
 
 	log.Printf("[DEBUG] Create run for workspace: %s", ws.ID)
@@ -519,6 +542,60 @@ func isPlanComplete(planTerminalStatuses map[tfe.RunStatus]bool) func(run *tfe.R
 		_, found := planTerminalStatuses[run.Status]
 		return found
 	}
+}
+
+// isEmptyApply reports whether the server applies the run without a confirm: it allows an empty
+// apply and its plan has no changes.
+func isEmptyApply(run *tfe.Run) bool {
+	return run.AllowEmptyApply && !run.HasChanges
+}
+
+// orSelfApplied extends isDone for a run the server applies without a confirm: that run can leave its
+// planned status between two polls, so a status past it also ends the wait.
+func orSelfApplied(isDone func(*tfe.Run) bool) func(*tfe.Run) bool {
+	return func(run *tfe.Run) bool {
+		return isDone(run) || (isEmptyApply(run) && selfAppliedStatuses[run.Status])
+	}
+}
+
+// awaitEmptyApply waits for the server to apply a run whose plan has no changes. The server can hold
+// that apply back and leave the run confirmable, as Stackweaver does while an earlier state change of
+// the workspace is unsettled; the provider then confirms the run, unless a human is to confirm it.
+func awaitEmptyApply(tfeClient *tfe.Client, runID string, manualConfirm bool, organization string) (*tfe.Run, error) {
+	log.Printf("[INFO] Plan has no changes, waiting for the empty apply of run %q", runID)
+	const isPlanOp = false
+	pending := emptyApplyPendingStatuses()
+	// The server can also end the run without an apply, as Stackweaver does for a run on a speculative
+	// configuration version.
+	isDone := func(run *tfe.Run) bool {
+		return isCompleted(run) || isPlannedAndFinished(run)
+	}
+
+	if !manualConfirm {
+		run, err := awaitRun(tfeClient, runID, organization, isPlanOp, pending, func(run *tfe.Run) bool {
+			return isDone(run) || isConfirmable(run)
+		})
+		if err != nil || isDone(run) {
+			return run, err
+		}
+		if err := applyRun(tfeClient, run); err != nil {
+			// The server may have started the apply between the read and the confirm.
+			current, readErr := tfeClient.Runs.Read(ctx, runID)
+			if readErr != nil || !selfAppliedStatuses[current.Status] {
+				return nil, err
+			}
+		}
+	}
+
+	return awaitRun(tfeClient, runID, organization, isPlanOp, pending, isDone)
+}
+
+// emptyApplyPendingStatuses are the statuses an empty apply can still have before it is applied: the
+// finished plan the server has not picked up yet, and every apply status.
+func emptyApplyPendingStatuses() map[tfe.RunStatus]bool {
+	statuses := maps.Clone(applyPendingStatuses)
+	maps.Copy(statuses, confirmationPendingStatuses)
+	return statuses
 }
 
 func isManuallyOverriden(run *tfe.Run) bool {
