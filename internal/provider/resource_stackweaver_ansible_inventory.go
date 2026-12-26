@@ -222,7 +222,8 @@ func (r *resourceStackweaverAnsibleInventory) ValidateConfig(ctx context.Context
 	}
 }
 
-// ModifyPlan refuses update on launch and a credential on an inventory whose effective type is not vcs, and
+// ModifyPlan refuses an empty connection for a VCS inventory that has one and keeps its identity, and
+// update on launch and a credential on an inventory whose effective type is not vcs, and
 // identity_binding_id when the configuration omits type and the effective type, the stored one on an
 // update or static on a create, is not vcs.
 func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -230,6 +231,16 @@ func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, re
 		return
 	}
 	if !req.State.Raw.IsNull() {
+		var plan, state modelStackweaverAnsibleInventory
+		resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// A replacement creates an inventory without the connection.
+		if plan.Type.Equal(state.Type) && plan.Organization.Equal(state.Organization) && plan.ProjectID.Equal(state.ProjectID) {
+			resp.Diagnostics.Append(inventoryDetachRefused(state.Type, plan.VCSConnectionID, state.VCSConnectionID)...)
+		}
 		// Another type replaces the inventory, and only a constructed one needs inputs.
 		var hadType, plannedType types.String
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &hadType)...)
@@ -352,7 +363,7 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_connection_id": schema.StringAttribute{
-				Description: "ID of the GitHub-App VCS connection backing a vcs inventory.",
+				Description: "ID of the VCS connection backing a vcs inventory. Left out, the inventory keeps the connection it has. An empty string detaches it, which Stackweaver refuses for a vcs inventory, so the plan fails there.",
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{
@@ -441,6 +452,14 @@ func (r *resourceStackweaverAnsibleInventory) service() (*stackweaver.AnsibleInv
 		return nil, errors.New("the provider must be configured with a hostname and token to manage stackweaver_ansible_inventory resources")
 	}
 	return stackweaver.NewAnsibleInventoriesService(r.config.Stackweaver), nil
+}
+
+// sentIfSet is v as a create sends it, or nil for "", which a create leaves out.
+func sentIfSet(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }
 
 // listStrings extracts a types.List into a []string, or nil when null/unknown.
@@ -536,7 +555,10 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
-	resp.Diagnostics.Append(inventoryRepositoryIgnored(plan, inventory)...)
+	resp.Diagnostics.Append(inventorySourceNotStored(inventorySource{
+		connection: sentIfSet(options.VCSConnectionID), repository: sentIfSet(options.VCSRepository),
+		branch: sentIfSet(options.VCSBranch), path: sentIfSet(options.InventoryPath),
+	}, inventory)...)
 	resp.Diagnostics.Append(inventoryUpdateOnLaunchIgnored(plan, inventory)...)
 	resp.Diagnostics.Append(inventoryRequireRefreshIgnored(plan, inventory)...)
 	resp.Diagnostics.Append(inventoryCredentialIgnored(plan, inventory)...)
@@ -604,6 +626,12 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	var state modelStackweaverAnsibleInventory
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// The plan refuses it too, unless the value was unknown then.
+	if d := inventoryDetachRefused(state.Type, plan.VCSConnectionID, state.VCSConnectionID); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 
@@ -692,7 +720,10 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		resp.Diagnostics.Append(d...)
 		return
 	}
-	if d := inventoryRepositoryIgnored(plan, inventory); d.HasError() {
+	if d := inventorySourceNotStored(inventorySource{
+		connection: options.VCSConnectionID, repository: options.VCSRepository,
+		branch: options.VCSBranch, path: options.InventoryPath,
+	}, inventory); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	}

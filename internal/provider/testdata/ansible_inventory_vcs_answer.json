@@ -1,0 +1,57 @@
+{
+  "data": {
+    "id": "c36d3bfb-d2e9-4af8-9949-51fa067e559d",
+    "type": "ansible-inventories",
+    "attributes": {
+      "sync-schedulable": false,
+      "name": "from-repo",
+      "description": "",
+      "inventory-type": "vcs",
+      "source": "",
+      "variables": {},
+      "synced-variables": {},
+      "last-sync-at": null,
+      "last-sync-status": "syncing",
+      "last-sync-error": "",
+      "last-sync-hosts-discovered": 0,
+      "last-sync-log": "",
+      "source-vars": "",
+      "constructed-limit": "",
+      "constructed-cache-timeout": 0,
+      "created-at": "2026-12-26T19:54:35Z",
+      "updated-at": "2026-12-26T19:54:35Z",
+      "vcs-connection-id": "56505b51-5fea-4b79-9b9a-8d4c4c2d1e47",
+      "vcs-repository": "acme/inventories",
+      "vcs-branch": "production",
+      "inventory-path": "sites/production.yml",
+      "identity-binding-id": null,
+      "credential-name": "",
+      "update-on-launch": false,
+      "update-cache-timeout": 0,
+      "require-refresh": false
+    },
+    "relationships": {
+      "organization": {
+        "data": {
+          "id": "2c3cb7fa-6f5f-4266-9d1b-5d76a505fe01",
+          "type": "organizations"
+        }
+      },
+      "project": {
+        "data": {
+          "id": "2b1db9bf-5886-4fb7-b42b-0ba61690a58f",
+          "type": "projects"
+        }
+      },
+      "vcs-connection": {
+        "data": {
+          "id": "56505b51-5fea-4b79-9b9a-8d4c4c2d1e47",
+          "type": "vcs-connections"
+        }
+      },
+      "credential": {
+        "data": null
+      }
+    }
+  }
+}

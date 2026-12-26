@@ -113,10 +113,22 @@ or changes the source of an inventory that keeps one, answers 422 when the VCS c
 repository, and the apply fails with that message.
 
 **Older names (michielvha/stackweaver#1459).** An API before the kebab-case names answers `vcs_repository`,
-`inventory_path` and `vcs_connection_id` and ignores the current names. A read of an inventory that has one of
-them is an error (`ErrInventoryNames`), so nothing is planned from it, and a create or update whose answer lacks
-the planned repository fails with "The repository was not stored" (`TestInventoryReadRefusesOlderNames`,
-`TestInventoryRepositoryIgnored`).
+`vcs_branch`, `inventory_path` and `vcs_connection_id` and ignores the current names. Both leave out an empty
+member, so a missing current name proves nothing. An old name in the answer does: an older API answers
+`vcs_branch` even for an inventory without a repository. A read of a VCS inventory with an old name, or of any
+inventory whose repository, path or connection has one, is an error (`ErrInventoryNames`), so nothing is planned
+from it (`TestInventoryReadRefusesOlderNames`).
+
+**Source as sent.** A create or update compares the connection, repository, branch and path it sent with the
+answer, before the plan reaches the state. An answer with an old name, or without a value that was sent, fails
+with "The source of the inventory was not stored". An answer with another value fails with "The source of the
+inventory was not stored as sent". An empty branch is not compared, because Stackweaver answers it with the
+default branch (`TestInventoryUpdateChecksTheSource`).
+
+**Removing the connection.** Leaving `vcs_connection_id` out keeps the connection. An explicit `""` on a `vcs`
+inventory that has one fails at plan, or at apply before any request when the value was unknown at plan, because
+the API refuses a null `vcs-connection` there. On an inventory of another type `""` sends `{"data": null}`,
+which detaches it (`TestInventoryEmptyConnection`, `TestInventoryUpdateDetachesConnection`).
 
 **Branch with a new repository.** Stackweaver reads the default branch when an update names a new repository and
 no branch. An update that changes `vcs_repository` therefore sends a configured `vcs_branch` also when it did
@@ -155,6 +167,10 @@ not change (`branchForUpdate`, `TestBranchForUpdate`).
     plan (`TestAccStackweaverAnsibleInventory_credential`, `TestInventoryCredential`,
     `TestInventoryCredentialIgnored`). An apply that keeps it for a repository Stackweaver cannot read fails and
     leaves the inventory as it was (`TestAccStackweaverAnsibleInventory_credentialRepository`).
+12. State that provider 0.23.0 wrote for a `vcs` inventory with a connection, repository, branch and path plans no
+    change after the upgrade of both Stackweaver and the provider (`TestInventoryUpgradeFromV0230`).
+13. `vcs_connection_id = ""` on a `vcs` inventory with a connection fails at plan and leaves the connection
+    (`TestAccStackweaverAnsibleInventory_emptyConnection`).
 
 ## Runtime criterion
 

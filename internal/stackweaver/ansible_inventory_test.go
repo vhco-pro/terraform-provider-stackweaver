@@ -382,11 +382,36 @@ func TestInventoryReadRefusesOlderNames(t *testing.T) {
 	}{
 		"vcs":                {`"inventory-type":"vcs","vcs_connection_id":"conn-1","vcs_repository":"acme/inventory","vcs_branch":"main","inventory_path":"hosts.yml"`, ErrInventoryNames},
 		"vcs, no repository": {`"inventory-type":"vcs","vcs_connection_id":"conn-1","vcs_branch":"main"`, ErrInventoryNames},
-		"static":             {`"inventory-type":"static","vcs_branch":"main"`, nil},
+		// The older API leaves an empty member out, and answers the branch of every inventory.
+		"vcs, no source at all": {`"inventory-type":"vcs","vcs_branch":"main"`, ErrInventoryNames},
+		"static":                {`"inventory-type":"static","vcs_branch":"main"`, nil},
+		"static, connected":     {`"inventory-type":"static","vcs_branch":"main","vcs_connection_id":"conn-1"`, ErrInventoryNames},
+		// The current API leaves empty members out too, so their absence says nothing.
+		"current vcs, no source":    {`"inventory-type":"vcs","vcs-branch":"main"`, nil},
+		"current vcs, all left out": {`"inventory-type":"vcs"`, nil},
 	} {
 		c, _ := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i",`+tc.attributes+`}}}`)
 		if _, err := NewAnsibleInventoriesService(c).Read(t.Context(), "inv1"); !errors.Is(err, tc.want) {
 			t.Errorf("%s: read = %v, want %v", name, err, tc.want)
 		}
+	}
+}
+
+// TestInventoryUpdateDetachesConnection pins that an empty connection is sent as null data, which removes
+// it, and that one left out is not sent.
+func TestInventoryUpdateDetachesConnection(t *testing.T) {
+	c, cs := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i","inventory-type":"static","vcs-branch":"main"}}}`)
+	svc := NewAnsibleInventoriesService(c)
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{VCSConnectionID: strPtr("")}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]any{"vcs-connection": map[string]any{"data": nil}}; !reflect.DeepEqual(cs.relationships, want) {
+		t.Errorf("detaching sent relationships %v, want %v", cs.relationships, want)
+	}
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{Name: strPtr("n")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(cs.relationships) != 0 {
+		t.Errorf("a change of the name sent relationships %v, want none", cs.relationships)
 	}
 }
