@@ -184,7 +184,7 @@ The following arguments are supported:
   of a `registry` credential. Terraform keeps it in state; Stackweaver stores it encrypted, and credential
   reads never return it.
 * `vault_password` - (Optional, Sensitive) Ansible Vault password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
-* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Removing it from the configuration, or setting it to `""`, removes the stored one. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
 * `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no presence
   attribute.
 * `aws_secret_access_key` - (Optional, Sensitive) AWS secret access key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
@@ -211,6 +211,11 @@ and it removes a stored `become_method`, `ssh_become_user` or `ssh_port` that th
 out. This also applies to an imported credential and to values set in the Stackweaver UI or API. To keep
 such a value, add it to the configuration before you apply. Removing `username` or one of the three can
 stop jobs from connecting to their hosts or change the account they run as.
+
+-> **Of the secrets, only `become_password` is removed with its argument.** A `become_password` that is not in
+the state, such as one of an imported credential or one set in the Stackweaver UI, stays. Removing any other
+secret from the configuration leaves the stored one in place: replace it with a new value, or replace the
+credential.
 
 `become_method`, `ssh_become_user` and `ssh_port` have no default. They apply only to a credential of type
 `ssh` or `machine-ssh`, and a credential without one sets none: Ansible's own default or the repository's

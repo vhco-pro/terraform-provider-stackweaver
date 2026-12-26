@@ -93,7 +93,31 @@ func TestCredentialUpdateSendsOnlyWhatChanged(t *testing.T) {
 	}
 }
 
-// TestCredentialStateUpgradeDropsThePassphrase upgrades the state of a credential that provider 0.16.x
+// TestCredentialBecomePasswordUpdate pins that removing the become password from a configuration that
+// stored it removes it, and that a password Terraform never held is left alone.
+func TestCredentialBecomePasswordUpdate(t *testing.T) {
+	text := func(v string) *string { return &v }
+	none, empty, first, second := types.StringNull(), types.StringValue(""), types.StringValue("first"), types.StringValue("second")
+	for name, tc := range map[string]struct {
+		planned, stored types.String
+		want            *string
+	}{
+		"never set":             {none, none, nil},
+		"empty and never set":   {empty, none, nil},
+		"kept":                  {first, first, text("first")},
+		"changed":               {second, first, text("second")},
+		"removed":               {none, first, text("")},
+		"emptied":               {empty, first, text("")},
+		"removed a second time": {none, empty, nil},
+	} {
+		got := becomePasswordUpdate(tc.planned, tc.stored)
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("%s: sent = %v, want sent = %v", name, got != nil, tc.want != nil)
+		}
+	}
+}
+
+// TestCredentialStateUpgradeDropsThePassphrase upgrades the state of a credential that provider 0.17.x
 // wrote with its passphrase: everything else stays, and the new attributes are null.
 func TestCredentialStateUpgradeDropsThePassphrase(t *testing.T) {
 	s := credentialScopeSchema(t)

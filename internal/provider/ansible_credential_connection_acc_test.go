@@ -162,6 +162,109 @@ resource "stackweaver_ansible_credential" "c" {
 	})
 }
 
+// TestAccStackweaverAnsibleCredential_becomePasswordRemoved removes a become password by removing its
+// argument, and leaves one that was set outside Terraform where it is.
+func TestAccStackweaverAnsibleCredential_becomePasswordRemoved(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	const addr = "stackweaver_ansible_credential.c"
+	name := testAccName("become")
+	config := func(arguments string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "c" {
+  organization    = %q
+  name            = %q
+  credential_type = "machine-ssh"
+  username        = "deploy"
+  password        = "tf-acc-not-a-secret"
+  %s
+}
+`, testAccOrganization(), name, arguments)
+	}
+	var id string
+	stored := func(want bool) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id = s.RootModule().Resources[addr].Primary.ID
+			doc := testAccAPI(t, "GET", "/ansible/credentials/"+id, nil)
+			if got := testAccAttribute(doc, "has-become-password"); got != want {
+				return fmt.Errorf("the API holds a become password = %v, want %v", got, want)
+			}
+			return resource.TestCheckResourceAttr(addr, "has_become_password", fmt.Sprint(want))(s)
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_11_0)},
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: config(`become_password = "tf-acc-become"`), Check: stored(true)},
+			{Config: config("become_password = \"tf-acc-become\"\n  description = \"edited\""), Check: stored(true)},
+			{Config: config(""), Check: stored(false)},
+			{
+				PreConfig: func() {
+					testAccAPI(t, "PATCH", "/ansible/credentials/"+id, map[string]any{"data": map[string]any{
+						"type": "ansible-credentials", "attributes": map[string]any{"become-password": "tf-acc-elsewhere"},
+					}})
+				},
+				Config: config(`description = "edited again"`),
+				Check:  stored(true),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleCredential_otherTypes creates and edits a credential of each type that no job
+// connects with. The API refuses a connection setting on them, so an apply that sent one would fail.
+func TestAccStackweaverAnsibleCredential_otherTypes(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	const addr = "stackweaver_ansible_credential.c"
+	for typ, secrets := range map[string]string{
+		"aws":      "aws_access_key_id = \"AKIAEXAMPLE\"\n  aws_secret_access_key = \"tf-acc-not-a-secret\"",
+		"azure":    "azure_client_secret = \"tf-acc-not-a-secret\"\n  azure_subscription_id = \"33333333-3333-3333-3333-333333333333\"",
+		"gcp":      `gcp_service_account = "{}"`,
+		"registry": `password = "tf-acc-not-a-secret"`,
+		"vault":    `vault_password = "tf-acc-not-a-secret"`,
+		"vmware":   `password = "tf-acc-not-a-secret"`,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			name := testAccName("type-" + typ)
+			config := func(arguments string) string {
+				return fmt.Sprintf(`
+resource "stackweaver_ansible_credential" "c" {
+  organization    = %q
+  name            = %q
+  credential_type = %q
+  %s
+  %s
+}
+`, testAccOrganization(), name, typ, secrets, arguments)
+			}
+			unset := []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("ssh_port"), knownvalue.Null()),
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("ssh_become_user"), knownvalue.Null()),
+				statecheck.ExpectKnownValue(addr, tfjsonpath.New("become_method"), knownvalue.Null()),
+			}
+			action := func(want plancheck.ResourceActionType) resource.ConfigPlanChecks {
+				return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, want)}}
+			}
+			resource.Test(t, resource.TestCase{
+				TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_11_0)},
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Steps: []resource.TestStep{
+					{Config: config("ssh_port = 22"), ExpectError: regexp.MustCompile("applies only to a credential of type")},
+					{Config: config(""), ConfigStateChecks: unset},
+					{Config: config(""), ConfigPlanChecks: action(plancheck.ResourceActionNoop)},
+					{Config: config(`description = "edited"`), ConfigPlanChecks: action(plancheck.ResourceActionUpdate), ConfigStateChecks: unset},
+				},
+			})
+		})
+	}
+}
+
 // TestAccStackweaverAnsibleCredential_savedPlanHoldsNoPassphrase reads the file terraform plan -out
 // writes, and what terraform show makes of it.
 func TestAccStackweaverAnsibleCredential_savedPlanHoldsNoPassphrase(t *testing.T) {

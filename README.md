@@ -305,7 +305,13 @@ the branch they have and plan no change. If a configuration leaves the branch ou
 repository with another default branch, set `vcs_branch = "main"`. A Stackweaver version that does not read the
 default branch yet stores `main`, as before.
 
-### Upgrading from 0.16.x and earlier: connection settings of an Ansible credential
+### Upgrading from 0.17.x and earlier: update on launch of a VCS inventory
+
+`stackweaver_ansible_inventory` has `update_on_launch` and `update_cache_timeout`. Left out, they are `false` and
+`0`. If you turned update on launch on in Stackweaver, add both to the configuration before the first apply; the
+first plan shows the reset otherwise.
+
+### Upgrading from 0.17.x and earlier: connection settings of an Ansible credential
 
 `ssh_become_user` and `ssh_port` on `stackweaver_ansible_credential` have no default any more. Left out, a new
 credential has no become user and no port, where earlier versions sent `root` and `22`. No job changes by
@@ -315,7 +321,12 @@ next plan sets it again.
 
 This version needs a Stackweaver version whose credentials have connection settings, and that Stackweaver
 version needs this provider: earlier providers send `root` and `22` for every credential type, which it
-refuses for any type but `ssh` and `machine-ssh`. Upgrade both together.
+refuses for any type but `ssh` and `machine-ssh`. Upgrade both together, Stackweaver first, and do not
+apply in between. If your configuration names either argument on a credential of another type, remove it: the
+plan now refuses it.
+
+Removing `become_password` from the configuration now removes the stored password, where earlier versions
+left it in place.
 
 `ssh_passphrase` is write-only, which needs Terraform or OpenTofu 1.11 or later. The upgrade takes it out of the
 state; earlier state files and their backups still hold it. Add `ssh_passphrase_version` and raise it when you

@@ -56,6 +56,8 @@ Provider consequences:
   a changed `ssh_private_key` (an empty value when the new key has none, since the stored one would not open
   it) and when `ssh_passphrase_version` changes, and never otherwise. `UpgradeState` takes it out of schema
   version 0 state, because Terraform refuses every plan while state holds a value for such an attribute.
+- `become_password` is removable: an update sends `""` when state holds one and the plan has none. One that is
+  not in state (an import, the UI) stays, since the provider cannot see it.
 - Rotating any other secret is a normal in-place update (send the new value); clearing/keeping is
   configuration-driven, since the API gives no way to observe the old value.
 
@@ -82,7 +84,7 @@ Provider consequences:
 | `ssh_passphrase_version` | int | Optional | no | - | no | not sent to the API; a change sends `ssh_passphrase` again |
 | `password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; an authorized launcher receives a `registry` credential's password through `GET /api/v2/runner/images/:id/pull-credential` (`GetPullCredential` in `backend/internal/api/v2/handlers/runner_agent_images.go` at `70610744d`) |
 | `vault_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
-| `become_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
+| `become_password` | string | Optional | no | - | **yes** | removing it removes the stored one; sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
 | `aws_access_key_id` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `aws_secret_access_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `azure_client_secret` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
@@ -109,7 +111,7 @@ are null, and removing one clears it.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
 - **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets,
-  the connection settings, the key and the passphrase only when they change (`0` and `""` clear a setting),
+  the connection settings, the key and the passphrase only when they change (`0` and `""` clear a setting, and `""` the become password),
   `azure-tenant-id`, `azure-client-id`, `azure-subscription-id` and the `project` relationship in
   place. Create leaves `azure-subscription-id` out when it is empty; every update sends it, and an
   empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew.
@@ -147,6 +149,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 8. `ssh_port`, `ssh_become_user` and `become_method` are set, changed, removed and read back; `ssh_passphrase`
    is in neither a saved plan nor state, is sent with a new key and when `ssh_passphrase_version` is raised;
    and state written by an earlier provider upgrades without a planned change.
+9. Removing `become_password` removes the stored one (`has_become_password` reads `false`), and one that was
+   never in state survives an update (`TestAccStackweaverAnsibleCredential_becomePasswordRemoved`).
+10. A credential of any other type is created, planned without a change and edited in place without a connection
+    setting being sent, and reads the three as null (`TestAccStackweaverAnsibleCredential_otherTypes`).
 
 ## Runtime criterion
 

@@ -164,6 +164,16 @@ func (m *modelStackweaverAnsibleCredential) setConnection(options *stackweaver.A
 	}
 }
 
+// becomePasswordUpdate is what an update sends of the become password: a planned one, an empty value
+// that removes the one this configuration stored, or nil. One stored elsewhere is not in state and stays.
+func becomePasswordUpdate(planned, stored types.String) *string {
+	if planned.ValueString() == "" && stored.ValueString() == "" {
+		return nil
+	}
+	value := planned.ValueString()
+	return &value
+}
+
 // machineCredentialTypes are the types a job connects to its hosts with.
 var machineCredentialTypes = []string{"ssh", "machine-ssh"}
 
@@ -347,7 +357,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Sensitive:   true,
 			},
 			"become_password": schema.StringAttribute{
-				Description: "Privilege-escalation (sudo) password. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
+				Description: "Privilege-escalation (sudo) password. Removing it from the configuration removes the stored one. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
 				Sensitive:   true,
 			},
@@ -395,7 +405,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 	}
 }
 
-// UpgradeState takes the passphrase out of schema version 0 state (provider 0.16.x and earlier). Terraform
+// UpgradeState takes the passphrase out of schema version 0 state (provider 0.17.x and earlier). Terraform
 // refuses every plan while state holds a value for a write-only attribute.
 func (r *resourceStackweaverAnsibleCredential) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
 	return map[int64]resource.StateUpgrader{0: {
@@ -708,7 +718,7 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 		AzureSubscriptionID: plan.AzureSubscriptionID.ValueString(),
 		Password:            plan.Password.ValueString(),
 		VaultPassword:       plan.VaultPassword.ValueString(),
-		BecomePassword:      plan.BecomePassword.ValueString(),
+		BecomePassword:      becomePasswordUpdate(plan.BecomePassword, state.BecomePassword),
 		AWSAccessKeyID:      plan.AWSAccessKeyID.ValueString(),
 		AWSSecretAccessKey:  plan.AWSSecretAccessKey.ValueString(),
 		AzureClientSecret:   plan.AzureClientSecret.ValueString(),

@@ -83,7 +83,7 @@ func TestAnsibleCredentialConnectionSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewAnsibleCredentialsService(client)
-	settings := []string{"ssh-port", "ssh-become-user", "become-method", "ssh-private-key", "ssh-passphrase"}
+	settings := []string{"ssh-port", "ssh-become-user", "become-method", "ssh-private-key", "ssh-passphrase", "become-password"}
 
 	created, err := svc.Create(context.Background(), AnsibleCredentialCreateOptions{Organization: "acme", Name: "c", Type: "ssh"})
 	if err != nil {
@@ -106,10 +106,10 @@ func TestAnsibleCredentialConnectionSettings(t *testing.T) {
 		}
 	}
 	none, zero := "", int64(0)
-	if _, err := svc.Update(context.Background(), "cred-1", AnsibleCredentialUpdateOptions{Name: "c", SSHPort: &zero, SSHBecomeUser: &none, BecomeMethod: &none, SSHPassphrase: &none}); err != nil {
+	if _, err := svc.Update(context.Background(), "cred-1", AnsibleCredentialUpdateOptions{Name: "c", SSHPort: &zero, SSHBecomeUser: &none, BecomeMethod: &none, SSHPassphrase: &none, BecomePassword: &none}); err != nil {
 		t.Fatal(err)
 	}
-	if sent["ssh-port"] != float64(0) || sent["ssh-become-user"] != "" || sent["become-method"] != "" || sent["ssh-passphrase"] != "" {
+	if sent["ssh-port"] != float64(0) || sent["ssh-become-user"] != "" || sent["become-method"] != "" || sent["ssh-passphrase"] != "" || sent["become-password"] != "" {
 		t.Errorf("clearing sent %v", sent)
 	}
 }

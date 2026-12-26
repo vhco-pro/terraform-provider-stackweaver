@@ -113,17 +113,17 @@ type AnsibleCredentialUpdateOptions struct {
 	AzureTenantID       string
 	AzureClientID       string
 	AzureSubscriptionID string
-	// Nil leaves the setting, the key or the passphrase as it is; 0 and "" clear it.
+	// Nil leaves the setting or the secret as it is; 0 and "" clear it.
 	SSHPort            *int64
 	SSHBecomeUser      *string
 	BecomeMethod       *string
 	SSHPrivateKey      *string
 	SSHPassphrase      *string
+	BecomePassword     *string
 	ProjectID          string
 	OrganizationWide   bool
 	Password           string
 	VaultPassword      string
-	BecomePassword     string
 	AWSAccessKeyID     string
 	AWSSecretAccessKey string
 	AzureClientSecret  string
@@ -306,6 +306,7 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 		"become-method":   options.BecomeMethod,
 		"ssh-private-key": options.SSHPrivateKey,
 		"ssh-passphrase":  options.SSHPassphrase,
+		"become-password": options.BecomePassword,
 	} {
 		if value != nil {
 			attributes[attribute] = *value
@@ -316,7 +317,6 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 	}
 	setIfNotEmpty(attributes, "password", options.Password)
 	setIfNotEmpty(attributes, "vault-password", options.VaultPassword)
-	setIfNotEmpty(attributes, "become-password", options.BecomePassword)
 	setIfNotEmpty(attributes, "aws-access-key-id", options.AWSAccessKeyID)
 	setIfNotEmpty(attributes, "aws-secret-access-key", options.AWSSecretAccessKey)
 	setIfNotEmpty(attributes, "azure-client-secret", options.AzureClientSecret)
