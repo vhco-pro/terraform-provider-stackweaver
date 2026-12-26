@@ -46,6 +46,10 @@ resource "stackweaver_ansible_inventory" "from_repo" {
   vcs_repository    = "octocat/ansible-inventory"
   vcs_branch        = "main"
   inventory_path    = "inventories/prod/hosts.yml"
+
+  # A job waits for a sync of the file, unless one succeeded in the last five minutes.
+  update_on_launch     = true
+  update_cache_timeout = 300
 }
 ```
 
@@ -104,6 +108,13 @@ The following arguments are supported:
   any other type fails at plan, or at apply before any request when a value is only known then. Leave it unset to inherit the binding of the
   project or organization; removing it returns the inventory to inheriting. File
   syncs of other inventory types always inherit. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
+* `update_on_launch` - (Optional) Whether a job launched on a `vcs` inventory first waits for a sync of
+  its file. When that sync does not succeed, the job runs on the hosts the inventory holds and says so.
+  Defaults to `false`. Turning it on for any other type fails at plan.
+* `update_cache_timeout` - (Optional) How old, in seconds, a successful sync may be for a launch to reuse
+  it instead of syncing, when `update_on_launch` is on. A sync counts by its age: a newer commit in the
+  repository does not make it stale. Defaults to `0`, which syncs before every job. The highest value is
+  `2147483647`, and any other type than `vcs` accepts only `0`.
 * `source_vars` - (Optional) For a `constructed` inventory, the YAML
   compose/groups/keyed_groups rules.
 * `constructed_limit` - (Optional) For a `constructed` inventory, the host limit
@@ -143,6 +154,13 @@ In addition to all arguments above, the following attributes are exported:
 Earlier providers had no `identity_binding_id`. If you set any of them through the Stackweaver UI or API, add the
 same values to the configuration before your first apply with this provider: left out, they are
 reset. The first plan shows each one that would be cleared.
+
+## Upgrading from a provider without `update_on_launch`
+
+If you turned on update on launch for an inventory in Stackweaver, add `update_on_launch` and
+`update_cache_timeout` to its configuration before your first apply with this provider. Left out, both
+are reset, and the first plan shows it. An apply that sets either on a Stackweaver version without them
+fails and says so.
 
 ## Import
 

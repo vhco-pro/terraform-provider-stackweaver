@@ -81,6 +81,10 @@ type AnsibleInventory struct {
 	// SyncSchedulable reports whether an inventory_sync schedule may target the inventory; nil when the
 	// API predates the attribute.
 	SyncSchedulable *bool
+	// UpdateOnLaunch and UpdateCacheTimeout are a VCS inventory's launch refresh; nil when the API
+	// predates them.
+	UpdateOnLaunch     *bool
+	UpdateCacheTimeout *int64
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -104,6 +108,10 @@ type AnsibleInventoryCreateOptions struct {
 	InputInventoryIDs       []string
 	// IdentityBindingID is sent only when non-empty; the API accepts it on vcs inventories only.
 	IdentityBindingID string
+	// UpdateOnLaunch and UpdateCacheTimeout (seconds) are sent only when non-nil; the API accepts true
+	// and a timeout above 0 on vcs inventories only.
+	UpdateOnLaunch     *bool
+	UpdateCacheTimeout *int64
 }
 
 // AnsibleInventoryUpdateOptions are the fields accepted when updating an
@@ -128,6 +136,8 @@ type AnsibleInventoryUpdateOptions struct {
 	// inventory type, null included, so callers set neither there.
 	IdentityBindingID    *string
 	ClearIdentityBinding bool
+	UpdateOnLaunch       *bool
+	UpdateCacheTimeout   *int64
 }
 
 // inventoryResource mirrors the JSON:API resource object the backend returns.
@@ -154,6 +164,8 @@ type inventoryResource struct {
 		LastSyncLog             string        `json:"last-sync-log"`
 		IdentityBindingID       *string       `json:"identity-binding-id"`
 		SyncSchedulable         *bool         `json:"sync-schedulable"`
+		UpdateOnLaunch          *bool         `json:"update-on-launch"`
+		UpdateCacheTimeout      *int64        `json:"update-cache-timeout"`
 		CreatedAt               string        `json:"created-at"`
 		UpdatedAt               string        `json:"updated-at"`
 		InputInventories        []struct {
@@ -192,6 +204,8 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		UpdatedAt:               r.Attributes.UpdatedAt,
 		IdentityBindingID:       derefString(r.Attributes.IdentityBindingID),
 		SyncSchedulable:         r.Attributes.SyncSchedulable,
+		UpdateOnLaunch:          r.Attributes.UpdateOnLaunch,
+		UpdateCacheTimeout:      r.Attributes.UpdateCacheTimeout,
 	}
 	if p := r.Relationships.Project; p != nil {
 		inv.ProjectReported = true
@@ -223,6 +237,17 @@ func (v *jsonVariables) UnmarshalJSON(b []byte) error {
 	}
 	*v = m
 	return nil
+}
+
+// setUpdateOnLaunch adds the launch refresh attributes that are set, each on its own, so a request for
+// one leaves the other as it is.
+func setUpdateOnLaunch(attributes map[string]any, enabled *bool, timeout *int64) {
+	if enabled != nil {
+		attributes["update-on-launch"] = *enabled
+	}
+	if timeout != nil {
+		attributes["update-cache-timeout"] = *timeout
+	}
 }
 
 // Create creates a new inventory under options.Organization.
@@ -270,6 +295,7 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 	if options.IdentityBindingID != "" {
 		attributes["identity-binding-id"] = options.IdentityBindingID
 	}
+	setUpdateOnLaunch(attributes, options.UpdateOnLaunch, options.UpdateCacheTimeout)
 
 	relationships := map[string]jsonAPIRelationship{}
 	if options.ProjectID != "" {
@@ -364,6 +390,7 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 	} else if options.IdentityBindingID != nil {
 		attributes["identity-binding-id"] = *options.IdentityBindingID
 	}
+	setUpdateOnLaunch(attributes, options.UpdateOnLaunch, options.UpdateCacheTimeout)
 
 	data := inventoryRequestData{
 		Type:       inventoryResourceType,
