@@ -177,12 +177,12 @@ func TestCredentialScopeWrites(t *testing.T) {
 			var failed bool
 			if tc.create {
 				resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(t.Context()), nil)}}
-				r.Create(t.Context(), resource.CreateRequest{Plan: plan}, resp)
+				r.Create(t.Context(), resource.CreateRequest{Plan: plan, Config: tfsdk.Config(plan)}, resp)
 				state, failed = resp.State, resp.Diagnostics.HasError()
 			} else {
 				prior := tfsdk.State{Schema: s, Raw: credentialScopeValue(t, s, tc.priorProject, tc.priorWide)}
 				resp := &resource.UpdateResponse{State: prior}
-				r.Update(t.Context(), resource.UpdateRequest{Plan: plan, State: prior}, resp)
+				r.Update(t.Context(), resource.UpdateRequest{Plan: plan, Config: tfsdk.Config(plan), State: prior}, resp)
 				state, failed = resp.State, resp.Diagnostics.HasError()
 			}
 			if failed != tc.fails {

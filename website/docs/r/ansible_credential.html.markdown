@@ -18,22 +18,29 @@ home for an eventual `stackweaver_ssh_key`-style face over the `ssh` credential 
 
 ## Secret behavior
 
-Secret material is accepted on write and **never returned by credential reads**. Terraform keeps the
-value you wrote in state, marked sensitive, so protect the state and its backups. Stackweaver stores
+Secret material is accepted on write and **never returned by credential reads**. Except for
+`ssh_passphrase`, Terraform keeps the value you wrote in state, marked sensitive, so protect the state
+and its backups. Stackweaver stores
 its own copy encrypted. A launcher authorized for the organization receives a `registry` credential's
 password from Stackweaver to pull run images; the credential API never returns it. The provider does not
 reconcile secret attributes from the read response, so an omitted server value never produces a
 perpetual diff. Rotating a secret is a normal in-place update: send the new value.
 
-For four of the secrets the API surfaces a computed presence boolean - `has_ssh_private_key`,
-`has_password`, `has_vault_password`, and `has_become_password` - so you can confirm a secret is
+`ssh_passphrase` is write-only: it is in no plan and no state. Terraform therefore cannot see that it
+changed. The provider sends it with a new `ssh_private_key` and whenever `ssh_passphrase_version`
+changes, so raise that number when you change the passphrase alone. Pass it through an ephemeral variable
+or resource, because Terraform keeps the literals of a configuration in a saved plan. It needs Terraform
+or OpenTofu 1.11 or later.
+
+For five of the secrets the API surfaces a computed presence boolean - `has_ssh_private_key`,
+`has_ssh_passphrase`, `has_password`, `has_vault_password`, and `has_become_password` - so you can confirm a secret is
 stored without reading it back. The AWS, Azure, and GCP secrets have no presence readback; their
 presence can only be tracked from state.
 
 The API accepts eight credential types. Which secret attributes apply depends on `credential_type`:
 
 * `ssh` and `machine-ssh` - `ssh_private_key`, `ssh_passphrase`, `password`, `become_password`, plus
-  `username`, `ssh_port`, and `ssh_become_user`.
+  `username`, `become_method`, `ssh_become_user`, and `ssh_port`.
 * `vault` - `vault_password`.
 * `aws` - `aws_access_key_id` and `aws_secret_access_key`.
 * `azure` - `azure_tenant_id`, `azure_client_id`, `azure_client_secret`, and optionally `azure_subscription_id`.
@@ -59,6 +66,28 @@ resource "stackweaver_ansible_credential" "web_ssh" {
   credential_type = "ssh"
   username        = "ansible"
   ssh_private_key = var.ssh_private_key
+}
+```
+
+A key with a passphrase, and the account a play becomes when it names none of its own:
+
+```hcl
+variable "oracle_key_passphrase" {
+  type      = string
+  ephemeral = true
+}
+
+resource "stackweaver_ansible_credential" "oracle_hosts" {
+  organization           = "my-org-name"
+  name                   = "oracle-hosts"
+  credential_type        = "ssh"
+  username               = "deploy"
+  ssh_private_key        = var.oracle_ssh_key
+  ssh_passphrase         = var.oracle_key_passphrase
+  ssh_passphrase_version = 1
+  become_method          = "su"
+  ssh_become_user        = "oracle"
+  ssh_port               = 2222
 }
 ```
 
@@ -145,15 +174,17 @@ The following arguments are supported:
 * `azure_subscription_id` - (Optional) Azure subscription ID (not a secret). Jobs receive it as
   `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID`, so tasks can omit `subscription_id`. It must
   be a UUID, and Stackweaver accepts it only on a credential of type `azure`.
-* `ssh_port` - (Optional) SSH port for host access. Defaults to `22`.
-* `ssh_become_user` - (Optional) User to become for privilege escalation. Defaults to `root`.
+* `ssh_port` - (Optional) SSH port of the hosts that name no port of their own, from 1 to 65535.
+* `ssh_become_user` - (Optional) User that a play becomes when it escalates and names no user of its own.
+* `become_method` - (Optional) How a play becomes another user when it names no method of its own: one of `sudo`, `su`, `pbrun`, `pfexec`, `dzdo`, `pmrun`, `runas`, `enable`, `doas`, `ksu` or `machinectl`.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
-* `ssh_passphrase` - (Optional, Sensitive) Passphrase for the SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `ssh_passphrase` - (Optional, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral/write-only)) Passphrase that opens the SSH private key. It is in no plan and no state; Stackweaver stores it encrypted.
+* `ssh_passphrase_version` - (Optional) A number to raise when `ssh_passphrase` changes without a new key. Every change of it sends the passphrase again.
 * `password` - (Optional, Sensitive) Password for host or VMware access, or the password or access token
   of a `registry` credential. Terraform keeps it in state; Stackweaver stores it encrypted, and credential
   reads never return it.
 * `vault_password` - (Optional, Sensitive) Ansible Vault password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
-* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
+* `become_password` - (Optional, Sensitive) Privilege-escalation (sudo) password. Removing it from the configuration, or setting it to `""`, removes the stored one. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
 * `aws_access_key_id` - (Optional, Sensitive) AWS access key ID. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no presence
   attribute.
 * `aws_secret_access_key` - (Optional, Sensitive) AWS secret access key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it. It has no
@@ -175,11 +206,22 @@ destroy both together, let `project_id` refer to the project resource, so that T
 credential first. With a written-out ID, or without `project_id`, the order is not certain.
 
 ~> **Omitted arguments are reset.** When `description`, `username`, `azure_tenant_id`,
-`azure_client_id`, `azure_subscription_id`, `ssh_port` or `ssh_become_user` is omitted or null, the
-provider sets it to its default: `22` for `ssh_port`, `root` for `ssh_become_user` and an empty value
-for the others. This also applies to an imported credential and to values set in the Stackweaver UI or
-API. To keep such a value, add it to the configuration before you apply. Resetting `username`,
-`ssh_port` or `ssh_become_user` can stop jobs from connecting to their hosts.
+`azure_client_id` or `azure_subscription_id` is omitted or null, the provider sets it to an empty value,
+and it removes a stored `become_method`, `ssh_become_user` or `ssh_port` that the configuration leaves
+out. This also applies to an imported credential and to values set in the Stackweaver UI or API. To keep
+such a value, add it to the configuration before you apply. Removing `username` or one of the three can
+stop jobs from connecting to their hosts or change the account they run as.
+
+-> **Of the secrets, only `become_password` is removed with its argument.** A `become_password` that is not in
+the state, such as one of an imported credential or one set in the Stackweaver UI, stays. Removing any other
+secret from the configuration leaves the stored one in place: replace it with a new value, or replace the
+credential.
+
+`become_method`, `ssh_become_user` and `ssh_port` have no default. They apply only to a credential of type
+`ssh` or `machine-ssh`, and a credential without one sets none: Ansible's own default or the repository's
+`ansible.cfg` decides. They are defaults too when they are set. A play, a task, a host or an inventory that
+names its own value keeps it, and none of them switches become on. They need a Stackweaver version whose
+credentials have connection settings.
 
 ## Attributes Reference
 
@@ -187,6 +229,7 @@ In addition to all arguments above, the following attributes are exported:
 
 * `id` - The credential ID.
 * `has_ssh_private_key` - Whether an SSH private key is stored.
+* `has_ssh_passphrase` - Whether a passphrase for the SSH private key is stored.
 * `has_password` - Whether a password is stored.
 * `has_vault_password` - Whether a vault password is stored.
 * `has_become_password` - Whether a become password is stored.

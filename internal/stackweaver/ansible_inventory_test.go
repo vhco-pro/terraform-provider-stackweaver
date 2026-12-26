@@ -165,3 +165,61 @@ func TestInventoryReadsProject(t *testing.T) {
 		})
 	}
 }
+
+// TestInventoryUpdateOnLaunch pins update-on-launch and update-cache-timeout on the wire: each is sent
+// only when set, false and 0 included, and a response without them reads as not reported.
+func TestInventoryUpdateOnLaunch(t *testing.T) {
+	const reported = `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{
+	  "name":"vcs","inventory-type":"vcs","update-on-launch":true,"update-cache-timeout":300}}}`
+	c, cs := newCaptureClient(t, reported)
+	svc := NewAnsibleInventoriesService(c)
+	on, off, timeout, zero := true, false, int64(300), int64(0)
+
+	got, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{Organization: "org", Name: "vcs", Type: "vcs", UpdateOnLaunch: &on, UpdateCacheTimeout: &timeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs := cs.last(t); attrs["update-on-launch"] != true || attrs["update-cache-timeout"] != float64(300) {
+		t.Errorf("create attributes = %v, want both", attrs)
+	}
+	if got.UpdateOnLaunch == nil || !*got.UpdateOnLaunch || got.UpdateCacheTimeout == nil || *got.UpdateCacheTimeout != 300 {
+		t.Errorf("decoded update on launch %v with timeout %v, want true and 300", got.UpdateOnLaunch, got.UpdateCacheTimeout)
+	}
+	if _, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{Organization: "org", Name: "static"}); err != nil {
+		t.Fatal(err)
+	}
+	wantUnsent(t, cs.last(t), "update-on-launch", "update-cache-timeout")
+
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{UpdateCacheTimeout: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	attrs := cs.last(t)
+	if attrs["update-cache-timeout"] != float64(0) {
+		t.Errorf("update attributes = %v, want the timeout 0", attrs)
+	}
+	wantUnsent(t, attrs, "update-on-launch")
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{UpdateOnLaunch: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if attrs := cs.last(t); attrs["update-on-launch"] != false {
+		t.Errorf("update attributes = %v, want update-on-launch false", attrs)
+	}
+
+	older, _ := newCaptureClient(t, vcsInventoryWithoutBinding)
+	inv, err := NewAnsibleInventoriesService(older).Read(t.Context(), "inv1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.UpdateOnLaunch != nil || inv.UpdateCacheTimeout != nil {
+		t.Errorf("an API without the attributes reads as %v and %v, want neither", inv.UpdateOnLaunch, inv.UpdateCacheTimeout)
+	}
+}
+
+func wantUnsent(t *testing.T, attrs map[string]any, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if v, ok := attrs[name]; ok {
+			t.Errorf("the request sent %s = %v, want it left out", name, v)
+		}
+	}
+}

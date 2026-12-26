@@ -53,6 +53,8 @@ marshalling; confirm exact keys against the handler at implement time.
 | `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes |
 | `inventory_path` | string | Optional | no | `""` | no | path to inventory file within the repo |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the binding the inventory's file syncs run as. Only `type = vcs` accepts it: setting it with another type is a plan-time error that opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization") and then names `identity_binding_id`. Null inherits from the project or organization An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
+| `update_on_launch` | bool | Optional+Computed | no | `false` | no | `update-on-launch`; a job on the inventory waits for a sync of its file. Only `type = vcs` may turn it on; another type fails at plan with the API's sentence, "update-on-launch and update-cache-timeout apply only to VCS inventories" |
+| `update_cache_timeout` | int | Optional+Computed | no | `0` | no | `update-cache-timeout`; how old, in seconds, a successful sync a launch may reuse; 0 to 2147483647, above 0 only on `type = vcs` |
 | `source_vars` | string | Optional | no | `""` | no | constructed: YAML compose/groups/keyed_groups rules |
 | `constructed_limit` | string | Optional | no | `""` | no | constructed: host limit expression |
 | `constructed_cache_timeout` | int | Optional+Computed | no | `0` | no | constructed: rebuild cache TTL seconds (0 = always) |
@@ -93,6 +95,11 @@ marshalling; confirm exact keys against the handler at implement time.
 schedule may target the inventory; null when the API does not report it. Also on the
 [`stackweaver_ansible_inventory` data source](../data-sources/stackweaver_ansible_inventory.md).
 
+**Update on launch.** A create sends `update-on-launch` only when it is true and `update-cache-timeout` only
+above 0; an update sends each on its own, when it changed, so a change of the timeout leaves the flag as
+Stackweaver holds it. A response that leaves both members out comes from a Stackweaver without the setting:
+both read as `false` and `0`, and an apply that sets either fails with "Update on launch is not available".
+
 ## Acceptance criteria (these ARE the test)
 
 1. `apply` of `{organization, name, type="static"}` creates the inventory; `id`, `organization`,
@@ -113,6 +120,11 @@ schedule may target the inventory; null when the API does not report it. Also on
 6. For `type="constructed"`, `input_inventory_ids` round-trips as an ordered set of inventory ids.
 7. `destroy` removes it; a subsequent `GET /ansible/inventories/:id` returns 404.
 8. `variables` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `variables = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
+9. On a `vcs` inventory `update_on_launch` and `update_cache_timeout` round-trip through state, the API and an
+   import into fresh state; a change of the timeout alone leaves a flag another client changed after the plan;
+   removing both resets them; another type, or a timeout outside 0 to 2147483647, fails at plan
+   (`TestAccStackweaverAnsibleInventory_updateOnLaunch`, `_updateOnLaunchTimeoutOnly`,
+   `TestInventoryUpdateOnLaunch`).
 
 ## Runtime criterion
 

@@ -59,12 +59,15 @@ type AnsibleCredential struct {
 	AzureTenantID       string
 	AzureClientID       string
 	AzureSubscriptionID string
-	SSHPort             int64
-	SSHBecomeUser       string
-	HasSSHPrivateKey    bool
-	HasPassword         bool
-	HasVaultPassword    bool
-	HasBecomePassword   bool
+	// SSHPort is 0, and SSHBecomeUser and BecomeMethod are empty, for a credential without one.
+	SSHPort           int64
+	SSHBecomeUser     string
+	BecomeMethod      string
+	HasSSHPrivateKey  bool
+	HasSSHPassphrase  bool
+	HasPassword       bool
+	HasVaultPassword  bool
+	HasBecomePassword bool
 }
 
 // AnsibleCredentialCreateOptions are the fields accepted when creating a
@@ -84,6 +87,7 @@ type AnsibleCredentialCreateOptions struct {
 	AzureSubscriptionID string
 	SSHPort             int64
 	SSHBecomeUser       string
+	BecomeMethod        string
 	// Write-only secrets (accepted on write, never returned on read).
 	SSHPrivateKey      string
 	SSHPassphrase      string
@@ -98,7 +102,7 @@ type AnsibleCredentialCreateOptions struct {
 
 // AnsibleCredentialUpdateOptions are the fields accepted when updating a
 // credential. ProjectID, or null for OrganizationWide, is sent as a relationship,
-// and neither leaves the credential where it is; a secret
+// and neither leaves the credential where it is; any other secret
 // is sent only when non-empty (an empty value leaves the stored secret
 // unchanged - the API cannot echo it, so it is config-driven). credential-type
 // is not accepted by the update handler and is therefore ForceNew.
@@ -109,19 +113,21 @@ type AnsibleCredentialUpdateOptions struct {
 	AzureTenantID       string
 	AzureClientID       string
 	AzureSubscriptionID string
-	SSHPort             int64
-	SSHBecomeUser       string
-	ProjectID           string
-	OrganizationWide    bool
-	SSHPrivateKey       string
-	SSHPassphrase       string
-	Password            string
-	VaultPassword       string
-	BecomePassword      string
-	AWSAccessKeyID      string
-	AWSSecretAccessKey  string
-	AzureClientSecret   string
-	GCPServiceAccount   string
+	// Nil leaves the setting or the secret as it is; 0 and "" clear it.
+	SSHPort            *int64
+	SSHBecomeUser      *string
+	BecomeMethod       *string
+	SSHPrivateKey      *string
+	SSHPassphrase      *string
+	BecomePassword     *string
+	ProjectID          string
+	OrganizationWide   bool
+	Password           string
+	VaultPassword      string
+	AWSAccessKeyID     string
+	AWSSecretAccessKey string
+	AzureClientSecret  string
+	GCPServiceAccount  string
 }
 
 // credentialResource mirrors the JSON:API resource object the backend returns.
@@ -136,9 +142,11 @@ type credentialResource struct {
 		AzureTenantID       string `json:"azure-tenant-id"`
 		AzureClientID       string `json:"azure-client-id"`
 		AzureSubscriptionID string `json:"azure-subscription-id"`
-		SSHPort             int64  `json:"ssh-port"`
+		SSHPort             int64  `json:"ssh-port"` // null decodes to 0
 		SSHBecomeUser       string `json:"ssh-become-user"`
+		BecomeMethod        string `json:"become-method"`
 		HasSSHPrivateKey    bool   `json:"has-ssh-private-key"`
+		HasSSHPassphrase    bool   `json:"has-ssh-passphrase"`
 		HasPassword         bool   `json:"has-password"`
 		HasVaultPassword    bool   `json:"has-vault-password"`
 		HasBecomePassword   bool   `json:"has-become-password"`
@@ -173,7 +181,9 @@ func (r *credentialResource) toModel() *AnsibleCredential {
 		AzureSubscriptionID: r.Attributes.AzureSubscriptionID,
 		SSHPort:             r.Attributes.SSHPort,
 		SSHBecomeUser:       r.Attributes.SSHBecomeUser,
+		BecomeMethod:        r.Attributes.BecomeMethod,
 		HasSSHPrivateKey:    r.Attributes.HasSSHPrivateKey,
+		HasSSHPassphrase:    r.Attributes.HasSSHPassphrase,
 		HasPassword:         r.Attributes.HasPassword,
 		HasVaultPassword:    r.Attributes.HasVaultPassword,
 		HasBecomePassword:   r.Attributes.HasBecomePassword,
@@ -218,6 +228,7 @@ func (s *AnsibleCredentialsService) Create(ctx context.Context, options AnsibleC
 		attributes["ssh-port"] = options.SSHPort
 	}
 	setIfNotEmpty(attributes, "ssh-become-user", options.SSHBecomeUser)
+	setIfNotEmpty(attributes, "become-method", options.BecomeMethod)
 
 	data := jsonAPIRequestData{
 		Type:          credentialResourceType,
@@ -289,16 +300,23 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 		"azure-tenant-id":       options.AzureTenantID,
 		"azure-client-id":       options.AzureClientID,
 		"azure-subscription-id": options.AzureSubscriptionID,
-		"ssh-become-user":       options.SSHBecomeUser,
 	}
-	if options.SSHPort > 0 {
-		attributes["ssh-port"] = options.SSHPort
+	for attribute, value := range map[string]*string{
+		"ssh-become-user": options.SSHBecomeUser,
+		"become-method":   options.BecomeMethod,
+		"ssh-private-key": options.SSHPrivateKey,
+		"ssh-passphrase":  options.SSHPassphrase,
+		"become-password": options.BecomePassword,
+	} {
+		if value != nil {
+			attributes[attribute] = *value
+		}
 	}
-	setIfNotEmpty(attributes, "ssh-private-key", options.SSHPrivateKey)
-	setIfNotEmpty(attributes, "ssh-passphrase", options.SSHPassphrase)
+	if options.SSHPort != nil {
+		attributes["ssh-port"] = *options.SSHPort
+	}
 	setIfNotEmpty(attributes, "password", options.Password)
 	setIfNotEmpty(attributes, "vault-password", options.VaultPassword)
-	setIfNotEmpty(attributes, "become-password", options.BecomePassword)
 	setIfNotEmpty(attributes, "aws-access-key-id", options.AWSAccessKeyID)
 	setIfNotEmpty(attributes, "aws-secret-access-key", options.AWSSecretAccessKey)
 	setIfNotEmpty(attributes, "azure-client-secret", options.AzureClientSecret)

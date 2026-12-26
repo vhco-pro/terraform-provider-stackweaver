@@ -70,6 +70,8 @@ type modelStackweaverAnsibleInventory struct {
 	UpdatedAt               types.String  `tfsdk:"updated_at"`
 	IdentityBindingID       types.String  `tfsdk:"identity_binding_id"`
 	SyncSchedulable         types.Bool    `tfsdk:"sync_schedulable"`
+	UpdateOnLaunch          types.Bool    `tfsdk:"update_on_launch"`
+	UpdateCacheTimeout      types.Int64   `tfsdk:"update_cache_timeout"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
@@ -122,6 +124,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 
 	m.IdentityBindingID = keepIDSpelling(base.IdentityBindingID, levelRefValue(inv.IdentityBindingID))
 	m.ProjectID = inventoryProjectID(inv, base.ProjectID)
+	m.UpdateOnLaunch, m.UpdateCacheTimeout = inventoryUpdateOnLaunchState(inv)
 
 	return m, diags
 }
@@ -215,8 +218,9 @@ func (r *resourceStackweaverAnsibleInventory) ValidateConfig(ctx context.Context
 	}
 }
 
-// ModifyPlan refuses identity_binding_id when the configuration omits type and the effective type,
-// the stored one on an update or static on a create, is not vcs.
+// ModifyPlan refuses update on launch on an inventory whose effective type is not vcs, and
+// identity_binding_id when the configuration omits type and the effective type, the stored one on an
+// update or static on a create, is not vcs.
 func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -237,12 +241,13 @@ func (r *resourceStackweaverAnsibleInventory) ModifyPlan(ctx context.Context, re
 	var configType, binding types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &configType)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("identity_binding_id"), &binding)...)
-	if resp.Diagnostics.HasError() || !configType.IsNull() {
-		return
-	}
 	stateType := types.StringNull()
 	if !req.State.Raw.IsNull() {
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &stateType)...)
+	}
+	resp.Diagnostics.Append(checkInventoryUpdateOnLaunch(ctx, req.Config, inventoryEffectiveType(configType, stateType))...)
+	if resp.Diagnostics.HasError() || !configType.IsNull() {
+		return
 	}
 	if msg := inventoryIdentityConfigError(inventoryEffectiveType(configType, stateType), binding); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("identity_binding_id"), "Invalid identity_binding_id", msg)
@@ -330,7 +335,9 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Description: "Whether an inventory_sync schedule may target the inventory: a VCS inventory with a connection, repository and path whose file sync has applied once. Null on a Stackweaver API that does not report it.",
 				Computed:    true,
 			},
-			"variables": ansibleVarsAttributeWithDefault("Global inventory variables, as an object of variable names to values."),
+			"update_on_launch":     inventoryUpdateOnLaunchAttribute(),
+			"update_cache_timeout": inventoryUpdateCacheTimeoutAttribute(),
+			"variables":            ansibleVarsAttributeWithDefault("Global inventory variables, as an object of variable names to values."),
 			"source": schema.StringAttribute{
 				Description: "Plugin config / legacy VCS URL (deprecated for VCS inventories).",
 				Optional:    true,
@@ -496,6 +503,8 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		ConstructedLimit:        plan.ConstructedLimit.ValueString(),
 		ConstructedCacheTimeout: plan.ConstructedCacheTimeout.ValueInt64(),
 		InputInventoryIDs:       inputs,
+		UpdateOnLaunch:          changedBoolPtr(plan.UpdateOnLaunch, types.BoolValue(false)),
+		UpdateCacheTimeout:      changedInt64Ptr(plan.UpdateCacheTimeout, types.Int64Value(0)),
 	}
 	if plan.Type.ValueString() == "vcs" {
 		options.IdentityBindingID = plan.IdentityBindingID.ValueString()
@@ -518,6 +527,7 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(inventoryUpdateOnLaunchIgnored(plan, inventory)...)
 }
 
 // Read implements resource.Resource.
@@ -614,6 +624,9 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		InventoryPath:    changedStringPtr(plan.InventoryPath, state.InventoryPath),
 		SourceVars:       changedStringPtr(plan.SourceVars, state.SourceVars),
 		ConstructedLimit: changedStringPtr(plan.ConstructedLimit, state.ConstructedLimit),
+
+		UpdateOnLaunch:     changedBoolPtr(plan.UpdateOnLaunch, state.UpdateOnLaunch),
+		UpdateCacheTimeout: changedInt64Ptr(plan.UpdateCacheTimeout, state.UpdateCacheTimeout),
 	}
 	if idChanged(plan.VCSConnectionID, state.VCSConnectionID) {
 		v := plan.VCSConnectionID.ValueString()
@@ -658,6 +671,10 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	}
 	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
 	// one does not fail the apply; the next refresh shows it (#63).
+	if d := inventoryUpdateOnLaunchIgnored(plan, inventory); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
 	keepKnownPlanned(&model, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

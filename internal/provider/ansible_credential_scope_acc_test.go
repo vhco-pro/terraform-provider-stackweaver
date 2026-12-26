@@ -132,14 +132,22 @@ func TestAccStackweaverAnsibleCredential_scopeUpgrade(t *testing.T) {
 		t.Skip("acceptance test: set TF_ACC")
 	}
 	testAccStackweaverPreCheck(t)
-	config := credentialScopeConfig(testAccName("scope-upgrade"), "")
+	// An SSH credential: the earlier provider sends its become user and port for every type, which a
+	// Stackweaver version with connection settings refuses for any other.
+	config := credentialScopeConfig(testAccName("scope-upgrade"), credentialScopeType("ssh"))
+	var id string
 	resource.Test(t, resource.TestCase{
 		Steps: []resource.TestStep{
 			{
 				ExternalProviders: map[string]resource.ExternalProvider{"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.12.0"}},
 				Config:            config,
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[credentialScopeAddr].Primary.ID
+					return nil
+				},
 			},
 			{
+				PreConfig:                func() { testAccClearConnectionDefaults(t, id) },
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
 				Config:                   config,
 				ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(credentialScopeAddr, plancheck.ResourceActionNoop)}},

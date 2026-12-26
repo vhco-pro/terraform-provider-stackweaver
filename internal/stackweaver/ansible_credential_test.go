@@ -58,3 +58,58 @@ func TestAnsibleCredentialAzureSubscriptionID(t *testing.T) {
 		t.Errorf("update without a subscription sent %v (present %v), want an empty value that clears it", v, ok)
 	}
 }
+
+// A credential without a port, a become user and a become method is created and read without them, and an
+// update clears one with an empty value or null's zero, and leaves out what it does not name.
+func TestAnsibleCredentialConnectionSettings(t *testing.T) {
+	var sent map[string]any
+	answer := map[string]any{"ssh-port": nil, "ssh-become-user": "", "become-method": "", "has-ssh-passphrase": true}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding the request: %v", err)
+		}
+		sent = body.Data.Attributes
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": "cred-1", "type": "ansible-credentials", "attributes": answer}})
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(Config{BaseURL: server.URL, Token: "token", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewAnsibleCredentialsService(client)
+	settings := []string{"ssh-port", "ssh-become-user", "become-method", "ssh-private-key", "ssh-passphrase", "become-password"}
+
+	created, err := svc.Create(context.Background(), AnsibleCredentialCreateOptions{Organization: "acme", Name: "c", Type: "ssh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.SSHPort != 0 || created.SSHBecomeUser != "" || created.BecomeMethod != "" || !created.HasSSHPassphrase {
+		t.Errorf("read %+v, want no setting and a passphrase", created)
+	}
+	for _, attribute := range settings {
+		if v, ok := sent[attribute]; ok {
+			t.Errorf("a create without %s sent %v", attribute, v)
+		}
+	}
+	if _, err := svc.Update(context.Background(), "cred-1", AnsibleCredentialUpdateOptions{Name: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, attribute := range settings {
+		if v, ok := sent[attribute]; ok {
+			t.Errorf("an update that does not name %s sent %v", attribute, v)
+		}
+	}
+	none, zero := "", int64(0)
+	if _, err := svc.Update(context.Background(), "cred-1", AnsibleCredentialUpdateOptions{Name: "c", SSHPort: &zero, SSHBecomeUser: &none, BecomeMethod: &none, SSHPassphrase: &none, BecomePassword: &none}); err != nil {
+		t.Fatal(err)
+	}
+	if sent["ssh-port"] != float64(0) || sent["ssh-become-user"] != "" || sent["become-method"] != "" || sent["ssh-passphrase"] != "" || sent["become-password"] != "" {
+		t.Errorf("clearing sent %v", sent)
+	}
+}
