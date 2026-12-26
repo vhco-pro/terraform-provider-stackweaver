@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -64,6 +65,7 @@ type modelStackweaverAnsibleJob struct {
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
 	SourceCommit      types.String `tfsdk:"source_commit"`
 	Placement         types.Object `tfsdk:"placement"`
+	WaitingFor        types.List   `tfsdk:"waiting_for"`
 }
 
 // platformPlacementResourceAttributes returns the computed resource attributes of the placement
@@ -166,6 +168,11 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Computed:    true,
 				Attributes:  platformPlacementResourceAttributes(),
 			},
+			"waiting_for": schema.ListAttribute{
+				Description: "What keeps the job from starting: inventory-refresh, playbook-capture, template-job, template-disabled or launcher. Empty once a launcher has claimed the job, after it ended, and on a Stackweaver API that does not report it.",
+				ElementType: types.StringType,
+				Computed:    true,
+			},
 		},
 	}
 }
@@ -217,7 +224,14 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 	// The launched job is recorded whatever happens next. An error below taints the resource, so the
 	// next apply launches a new job: wanted after a job that did not succeed, and named in the error
 	// after a wait that ended without an outcome.
-	if plan.WaitForCompletion.ValueBool() {
+	if !plan.WaitForCompletion.ValueBool() {
+		// The launch does not answer what the job waits for; only a read of the job does.
+		if read, err := svc.Read(ctx, job.ID); err != nil {
+			tflog.Warn(ctx, fmt.Sprintf("Reading what ansible job %s waits for failed; the next refresh records it: %s", job.ID, err))
+		} else {
+			job.WaitingFor = read.WaitingFor
+		}
+	} else {
 		job, err = r.waitForTerminal(ctx, svc, job)
 		switch {
 		case err != nil:
@@ -343,6 +357,12 @@ func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc
 // provider-side and not reconciled).
 func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob, prior modelStackweaverAnsibleJob) (modelStackweaverAnsibleJob, diag.Diagnostics) {
 	placement, diags := platformPlacementObject(job.Placement)
+	waits := make([]attr.Value, 0, len(job.WaitingFor))
+	for _, wait := range job.WaitingFor {
+		waits = append(waits, types.StringValue(wait))
+	}
+	waitingFor, waitDiags := types.ListValue(types.StringType, waits)
+	diags.Append(waitDiags...)
 	m := modelStackweaverAnsibleJob{
 		ID:                types.StringValue(job.ID),
 		JobTemplateID:     prior.JobTemplateID,
@@ -357,6 +377,7 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
 		SourceCommit:      types.StringValue(job.SourceCommit),
 		Placement:         placement,
+		WaitingFor:        waitingFor,
 	}
 	// job_template_id is echoed from prior when known; the job read also carries
 	// it via the template relationship (use it when prior is unset, e.g. import).

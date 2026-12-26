@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -18,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func platformAnsibleJobTestSchema(t *testing.T) schema.Schema {
@@ -183,6 +185,103 @@ resource "stackweaver_ansible_job" "test" {
 						driver, _ := placement["driver"].(string)
 						return tfresource.TestCheckResourceAttr(addr, "placement.driver", driver)(s)
 					},
+				),
+			},
+		},
+	})
+}
+
+// TestPlatformAnsibleJobWaitingFor pins what a job waits for as an API reports it, and that an API which
+// does not report it reads as an empty list.
+func TestPlatformAnsibleJobWaitingFor(t *testing.T) {
+	r := &resourceStackweaverAnsibleJob{}
+	for name, tc := range map[string]struct {
+		job  stackweaver.AnsibleJob
+		want []string
+	}{
+		"held":         {stackweaver.AnsibleJob{WaitingFor: []string{"inventory-refresh", "template-job"}}, []string{"inventory-refresh", "template-job"}},
+		"not held":     {stackweaver.AnsibleJob{WaitingFor: []string{}}, []string{}},
+		"not reported": {stackweaver.AnsibleJob{}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, diags := r.stateFromJob(&tc.job, modelStackweaverAnsibleJob{})
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			got := []string{}
+			if diags := m.WaitingFor.ElementsAs(t.Context(), &got, false); diags.HasError() || m.WaitingFor.IsNull() || !slices.Equal(got, tc.want) {
+				t.Errorf("waiting_for = %v (%v), want %v", m.WaitingFor, diags, tc.want)
+			}
+		})
+	}
+}
+
+// TestAccStackweaverAnsibleJob_waitingFor proves waiting_for on a pool that has no launcher: a job that
+// is not waited for records ["launcher"], and an empty list once it was canceled.
+func TestAccStackweaverAnsibleJob_waitingFor(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org, name, addr := testAccOrganization(), testAccName("job-waiting"), "stackweaver_ansible_job.test"
+	pool := testAccCreate(t, "/organizations/"+org+"/agent-pools", "agent-pools", map[string]any{"name": name}, nil, "/agent-pools/%s")
+	config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id    = stackweaver_project.p.id
+  name          = %[2]q
+  playbook_path = "ping.yml"
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[2]q
+}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization  = %[1]q
+  project_id    = stackweaver_project.p.id
+  playbook_id   = stackweaver_ansible_playbook.pb.id
+  inventory_id  = stackweaver_ansible_inventory.inv.id
+  name          = %[2]q
+  agent_pool_id = %[3]q
+}
+
+resource "stackweaver_ansible_job" "test" {
+  job_template_id     = stackweaver_ansible_job_template.jt.id
+  wait_for_completion = false
+}
+`, org, name, pool)
+	var id string
+	tfresource.Test(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "waiting_for.#", "1"),
+					tfresource.TestCheckResourceAttr(addr, "waiting_for.0", "launcher"),
+					func(s *terraform.State) error {
+						id = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				PreConfig: func() { testAccAPI(t, http.MethodPost, "/ansible/jobs/"+id+"/actions/cancel", nil) },
+				Config:    config,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "status", "canceled"),
+					tfresource.TestCheckResourceAttr(addr, "waiting_for.#", "0"),
 				),
 			},
 		},

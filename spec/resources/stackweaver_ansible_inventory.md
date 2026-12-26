@@ -55,6 +55,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the binding the inventory's file syncs run as. Only `type = vcs` accepts it: setting it with another type is a plan-time error that opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization") and then names `identity_binding_id`. Null inherits from the project or organization An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `update_on_launch` | bool | Optional+Computed | no | `false` | no | `update-on-launch`; a job on the inventory waits for a sync of its file. Only `type = vcs` may turn it on; another type fails at plan with the API's sentence, "update-on-launch and update-cache-timeout apply only to VCS inventories" |
 | `update_cache_timeout` | int | Optional+Computed | no | `0` | no | `update-cache-timeout`; how old, in seconds, a successful sync a launch may reuse; 0 to 2147483647, above 0 only on `type = vcs` |
+| `require_refresh` | bool | Optional+Computed | no | `false` | no | `require-refresh`; a job on the inventory fails when a refresh before it did not succeed. Any `type` |
 | `source_vars` | string | Optional | no | `""` | no | constructed: YAML compose/groups/keyed_groups rules |
 | `constructed_limit` | string | Optional | no | `""` | no | constructed: host limit expression |
 | `constructed_cache_timeout` | int | Optional+Computed | no | `0` | no | constructed: rebuild cache TTL seconds (0 = always) |
@@ -100,6 +101,10 @@ above 0; an update sends each on its own, when it changed, so a change of the ti
 Stackweaver holds it. A response that leaves both members out comes from a Stackweaver without the setting:
 both read as `false` and `0`, and an apply that sets either fails with "Update on launch is not available".
 
+**Refresh requirement.** A create sends `require-refresh` only when it is true; an update sends it when it
+changed, an explicit `false` included. A response without it comes from a Stackweaver without the setting: it
+reads as `false`, and an apply that turns it on fails with "The refresh requirement is not available".
+
 ## Acceptance criteria (these ARE the test)
 
 1. `apply` of `{organization, name, type="static"}` creates the inventory; `id`, `organization`,
@@ -125,6 +130,9 @@ both read as `false` and `0`, and an apply that sets either fails with "Update o
    removing both resets them; another type, or a timeout outside 0 to 2147483647, fails at plan
    (`TestAccStackweaverAnsibleInventory_updateOnLaunch`, `_updateOnLaunchTimeoutOnly`,
    `TestInventoryUpdateOnLaunch`).
+10. `require_refresh` goes to true and back to false, each confirmed by a read of the API, survives an import into
+   fresh state, and is reset when the argument is removed (`TestAccStackweaverAnsibleInventory_requireRefresh`,
+   `TestInventoryRequireRefresh`).
 
 ## Runtime criterion
 

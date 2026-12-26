@@ -64,6 +64,9 @@ type AnsibleJob struct {
 	SourceCommit string
 	// Placement is where the job was placed, the record runs and work items carry.
 	Placement PlacementRecord
+	// WaitingFor is what keeps the job from starting. Only Read reports it, and an API that predates it
+	// reports nothing; both read as empty.
+	WaitingFor []string
 }
 
 // terminalJobStatuses are the statuses at which a job has stopped executing.
@@ -112,6 +115,7 @@ type jobResource struct {
 		HostsUnreachable int                    `json:"hosts-unreachable"`
 		SourceCommit     string                 `json:"source-commit"`
 		Placement        PlacementRecord        `json:"placement"`
+		WaitingFor       []string               `json:"waiting-for"`
 	} `json:"attributes"`
 	Relationships struct {
 		Template jsonAPIRelationship `json:"template"`
@@ -132,6 +136,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsUnreachable: r.Attributes.HostsUnreachable,
 		SourceCommit:     r.Attributes.SourceCommit,
 		Placement:        r.Attributes.Placement,
+		WaitingFor:       r.Attributes.WaitingFor,
 	}
 	if r.Attributes.StartedAt != nil {
 		j.StartedAt = *r.Attributes.StartedAt

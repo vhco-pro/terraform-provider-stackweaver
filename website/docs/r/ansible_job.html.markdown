@@ -86,6 +86,9 @@ In addition to all arguments above, the following attributes are exported:
 * `hosts_unreachable` - Number of unreachable hosts.
 * `source_commit` - Commit of the playbook snapshot the job ran. Empty until the job's snapshot is
   fixed, which can be after launch when the job waits for a capture.
+* `waiting_for` - What keeps the job from starting: `inventory-refresh`, `playbook-capture`, `template-job`
+  (an earlier job of the same template), `template-disabled` or `launcher`. Empty once a launcher has
+  claimed the job and after it ended. Useful with `wait_for_completion = false`.
 * `placement` - Where the job was placed:
   * `attempt` - Attempt number of the placement.
   * `driver` - Driver that placed the work: in-process, container or Kubernetes.
