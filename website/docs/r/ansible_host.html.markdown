@@ -29,10 +29,9 @@ resource "stackweaver_ansible_host" "web" {
   inventory_id = stackweaver_ansible_inventory.example.id
   name         = "web-01"
   hostname     = "10.0.0.10"
-  port         = 22
+  port         = 2222
   variables = {
     ansible_user = "deploy"
-    ansible_port = 2222
     roles        = ["web", "cache"]
     tuning       = { workers = 4, keepalive = true }
   }
@@ -68,7 +67,9 @@ The following arguments are supported:
 * `name` - (Required) Name of the host, unique within the inventory.
 * `description` - (Optional) Human-readable description of the host.
 * `hostname` - (Optional) Actual hostname or IP if different from `name`.
-* `port` - (Optional) SSH port. Defaults to `22`.
+* `port` - (Optional) SSH port, 1 to 65535. Left out, the host names no port, and jobs use the port of the
+  machine credential, of `ansible.cfg` or Ansible's default. A port that is set, `22` included, wins over
+  those. An `ansible_port` in the host's `variables` wins over `port`. Removing the argument removes the port.
 * `variables` - (Optional) Object of host-specific variables. Each value keeps its JSON type: a string,
   number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan or, when the number is only known during apply, at apply before the request that would send it; in a destroy-first replacement Terraform may already have deleted the old object by then. On a host of a VCS
   inventory, write each variable with the type its repository file gives it: Stackweaver refuses a
@@ -99,6 +100,17 @@ A host write can meet a running sync of its inventory. The API then answers with
 again"), and the provider retries the write automatically, waiting 1, 2, 4, 8 and 16 seconds between attempts. The write succeeds without any action
 from you once the sync finishes. If the inventory is still busy after six attempts, the apply fails with
 that message and nothing is saved.
+
+## Upgrading from 0.21.x and earlier: the port of a host
+
+Earlier providers read port `22` for a host without one. `port` no longer has a default, and needs
+Stackweaver 5.188.0 or later: an earlier one gives every host a port, so an apply that leaves `port` out
+fails there and says so.
+
+* If your configuration leaves `port` out, the plan is empty for a host without a port. A port that was set
+  in Stackweaver is removed, and the plan shows it.
+* If your configuration sets `port = 22`, the first plan can set it again. The upgrade of Stackweaver removes
+  port 22 from existing hosts once, because it cannot tell a chosen 22 from the earlier default.
 
 ## Import
 

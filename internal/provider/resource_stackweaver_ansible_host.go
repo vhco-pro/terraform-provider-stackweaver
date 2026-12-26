@@ -8,14 +8,15 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
@@ -73,7 +74,7 @@ func modelFromHost(_ context.Context, h *stackweaver.AnsibleHost, prior types.Dy
 		Name:        types.StringValue(h.Name),
 		Description: types.StringValue(h.Description),
 		Hostname:    types.StringValue(h.Hostname),
-		Port:        types.Int64Value(h.Port),
+		Port:        types.Int64PointerValue(h.Port),
 		Variables:   vars,
 		Enabled:     types.BoolValue(h.Enabled),
 		SourceID:    types.StringNull(),
@@ -153,12 +154,9 @@ func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"port": schema.Int64Attribute{
-				Description: "SSH port. Defaults to 22.",
+				Description: "SSH port, 1 to 65535. Left out, the host names no port: the port of the machine credential, of ansible.cfg or Ansible's default applies.",
 				Optional:    true,
-				Computed:    true,
-				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.UseStateForUnknown(),
-				},
+				Validators:  []validator.Int64{int64validator.Between(1, 65535)},
 			},
 			"variables": ansibleVarsAttribute("Host-specific variables, as an object of variable names to values."),
 			"enabled": schema.BoolAttribute{
@@ -224,7 +222,7 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 		Name:        plan.Name.ValueString(),
 		Description: plan.Description.ValueString(),
 		Hostname:    plan.Hostname.ValueString(),
-		Port:        plan.Port.ValueInt64(),
+		Port:        plan.Port.ValueInt64Pointer(),
 		Variables:   vars,
 		Enabled:     boolPointer(plan.Enabled),
 	}
@@ -247,7 +245,11 @@ func (r *resourceStackweaverAnsibleHost) Create(ctx context.Context, req resourc
 	}
 	// The API answers canonical ids; a configured spelling of the same UUID stays (#69).
 	model.InventoryID = keepIDSpelling(plan.InventoryID, model.InventoryID)
+	model.Port = plan.Port
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	if plan.Port.IsNull() {
+		resp.Diagnostics.Append(hostPortStillSet(host)...)
+	}
 }
 
 // Read implements resource.Resource.
@@ -331,6 +333,20 @@ func (r *resourceStackweaverAnsibleHost) Update(ctx context.Context, req resourc
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, hostStateAfterUpdate(plan, model))...)
+	if options.ClearPort {
+		resp.Diagnostics.Append(hostPortStillSet(host)...)
+	}
+}
+
+// hostPortStillSet is an error when a host that was written without a port has one: that Stackweaver
+// gives every host port 22, which must not pass for a host without a port.
+func hostPortStillSet(host *stackweaver.AnsibleHost) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if host.Port != nil {
+		diags.AddAttributeError(path.Root("port"), "A host without a port is not available",
+			fmt.Sprintf("This Stackweaver keeps port %d on a host that names none. Upgrade Stackweaver, or set port.", *host.Port))
+	}
+	return diags
 }
 
 // hostUpdateOptions sends only the attributes whose known planned value differs from the state
@@ -341,9 +357,8 @@ func hostUpdateOptions(plan, state modelStackweaverAnsibleHost) (stackweaver.Ans
 	opts.Name = changedString(plan.Name, state.Name)
 	opts.Description = changedString(plan.Description, state.Description)
 	opts.Hostname = changedString(plan.Hostname, state.Hostname)
-	if !plan.Port.IsUnknown() && !plan.Port.Equal(state.Port) {
-		port := plan.Port.ValueInt64()
-		opts.Port = &port
+	if !plan.Port.Equal(state.Port) {
+		opts.Port, opts.ClearPort = plan.Port.ValueInt64Pointer(), plan.Port.IsNull()
 	}
 	if !plan.Enabled.IsUnknown() && !plan.Enabled.Equal(state.Enabled) {
 		opts.Enabled = boolPointer(plan.Enabled)
@@ -378,9 +393,6 @@ func hostStateAfterUpdate(plan, response modelStackweaverAnsibleHost) modelStack
 	}
 	if plan.Hostname.IsUnknown() {
 		m.Hostname = response.Hostname
-	}
-	if plan.Port.IsUnknown() {
-		m.Port = response.Port
 	}
 	if plan.Variables.IsUnknown() {
 		m.Variables = response.Variables

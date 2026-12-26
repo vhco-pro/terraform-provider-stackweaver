@@ -163,3 +163,24 @@ func testAccMatchesAPI(addr, prefix, attr, apiAttr string) tfresource.TestCheckF
 		return tfresource.TestCheckResourceAttr(addr, attr, fmt.Sprint(testAccAttribute(out, apiAttr)))(s)
 	}
 }
+
+// TestBranchForUpdate pins that a configured branch is sent with a new repository also when it did not
+// change, and that one left to the default is not.
+func TestBranchForUpdate(t *testing.T) {
+	str, unknown := types.StringValue, types.StringUnknown()
+	for _, tc := range []struct {
+		name                                         string
+		plan, state, planRepository, stateRepository types.String
+		want                                         string
+	}{
+		{"nothing changes", str("main"), str("main"), str("org/a"), str("org/a"), ""},
+		{"the branch changes", str("next"), str("main"), str("org/a"), str("org/a"), "next"},
+		{"the repository changes", str("main"), str("main"), str("org/b"), str("org/a"), "main"},
+		{"the repository changes and the branch is left out", unknown, str("main"), str("org/b"), str("org/a"), ""},
+	} {
+		got := branchForUpdate(tc.plan, tc.state, tc.planRepository, tc.stateRepository)
+		if (got == nil) != (tc.want == "") || (got != nil && *got != tc.want) {
+			t.Errorf("%s: sends %v, want %q", tc.name, got, tc.want)
+		}
+	}
+}

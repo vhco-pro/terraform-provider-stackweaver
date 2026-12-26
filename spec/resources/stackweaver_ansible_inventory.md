@@ -53,6 +53,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes |
 | `inventory_path` | string | Optional | no | `""` | no | path to inventory file within the repo |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the binding the inventory's file syncs run as. Only `type = vcs` accepts it: setting it with another type is a plan-time error that opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization") and then names `identity_binding_id`. Null inherits from the project or organization An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
+| `credential_id` | string (uuid) | Optional | no | - (none) | no | `relationships.credential` (`ansible-credentials`); the aws, azure, gcp or vmware credential the file sync hands to the inventory plugin. Only `type = vcs` accepts it: another type fails at plan with the API's sentence, "Only an inventory of type vcs has a credential; a static inventory's cloud sources have their own". Conflicts with `identity_binding_id` |
 | `update_on_launch` | bool | Optional+Computed | no | `false` | no | `update-on-launch`; a job on the inventory waits for a sync of its file. Only `type = vcs` may turn it on; another type fails at plan with the API's sentence, "update-on-launch and update-cache-timeout apply only to VCS inventories" |
 | `update_cache_timeout` | int | Optional+Computed | no | `0` | no | `update-cache-timeout`; how old, in seconds, a successful sync a launch may reuse; 0 to 2147483647, above 0 only on `type = vcs` |
 | `require_refresh` | bool | Optional+Computed | no | `false` | no | `require-refresh`; a job on the inventory fails when a refresh before it did not succeed. Any `type` |
@@ -105,6 +106,18 @@ both read as `false` and `0`, and an apply that sets either fails with "Update o
 changed, an explicit `false` included. A response without it comes from a Stackweaver without the setting: it
 reads as `false`, and an apply that turns it on fails with "The refresh requirement is not available".
 
+**Credential (#126).** A create sends `relationships.credential` only when `credential_id` is set. An update sends
+it only when it changed: the credential's linkage, or `{"data": null}` when the argument was removed. Read
+stores the linkage's id, or null. A response without the relationship comes from a Stackweaver that has no
+such setting: it reads as null, and an apply that sets the argument fails with "A credential is not available".
+Stackweaver approves a credential for the repository the inventory names: a create or update that attaches one,
+or changes the source of an inventory that keeps one, answers 422 when the VCS connection cannot read that
+repository, and the apply fails with that message.
+
+**Branch with a new repository.** Stackweaver reads the default branch when an update names a new repository and
+no branch. An update that changes `vcs_repository` therefore sends a configured `vcs_branch` also when it did
+not change (`branchForUpdate`, `TestBranchForUpdate`).
+
 ## Acceptance criteria (these ARE the test)
 
 1. `apply` of `{organization, name, type="static"}` creates the inventory; `id`, `organization`,
@@ -133,6 +146,11 @@ reads as `false`, and an apply that turns it on fails with "The refresh requirem
 10. `require_refresh` goes to true and back to false, each confirmed by a read of the API, survives an import into
    fresh state, and is reset when the argument is removed (`TestAccStackweaverAnsibleInventory_requireRefresh`,
    `TestInventoryRequireRefresh`).
+11. On a `vcs` inventory `credential_id` is set, read back, kept through an import into fresh state, replaced and
+    removed, each confirmed by a read of the API; beside `identity_binding_id`, or on another type, it fails at
+    plan (`TestAccStackweaverAnsibleInventory_credential`, `TestInventoryCredential`,
+    `TestInventoryCredentialIgnored`). An apply that keeps it for a repository Stackweaver cannot read fails and
+    leaves the inventory as it was (`TestAccStackweaverAnsibleInventory_credentialRepository`).
 
 ## Runtime criterion
 

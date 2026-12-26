@@ -37,7 +37,7 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
 | `description` | string | Optional | no | `""` | no | |
 | `vcs_connection_id` | string (uuid) | Optional | no | - | no | the VCS connection to pull from |
 | `vcs_repository` | string | Optional | no | - | no | `"owner/repo"` |
-| `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes |
+| `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes; a configured one is sent again with a changed `vcs_repository`, because Stackweaver reads the default branch of a new repository when none is named (`branchForUpdate`) |
 | `playbook_path` | string | Optional+Computed | no | `site.yml` | no | path within the repo |
 | `source_mode` | string | Optional+Computed | no | `cached` | no | `cached` \| `fresh` |
 | `last_sync_at` / `last_sync_status` / `last_sync_commit` / `cached_commit` / `cached_at` | (various) | Computed | - | - | no | sync-status readback |

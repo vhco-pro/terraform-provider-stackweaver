@@ -317,7 +317,7 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 		Name:          changedStringPtr(plan.Name, state.Name),
 		Description:   changedStringPtr(plan.Description, state.Description),
 		VCSRepository: changedStringPtr(plan.VCSRepository, state.VCSRepository),
-		VCSBranch:     changedStringPtr(plan.VCSBranch, state.VCSBranch),
+		VCSBranch:     branchForUpdate(plan.VCSBranch, state.VCSBranch, plan.VCSRepository, state.VCSRepository),
 		PlaybookPath:  changedStringPtr(plan.PlaybookPath, state.PlaybookPath),
 		SourceMode:    changedStringPtr(plan.SourceMode, state.SourceMode),
 	}
@@ -338,6 +338,16 @@ func (r *resourceStackweaverAnsiblePlaybook) Update(ctx context.Context, req res
 	model := modelFromPlaybook(playbook, plan)
 	keepKnownPlanned(&model, plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+}
+
+// branchForUpdate is the branch an update sends: a changed one, and a configured one whenever the
+// repository changes. Stackweaver reads the default branch of a new repository when the branch is left
+// out, so an unchanged vcs_branch must be named again to be kept.
+func branchForUpdate(plan, state, planRepository, stateRepository types.String) *string {
+	if !plan.IsNull() && !plan.IsUnknown() && changedStringPtr(planRepository, stateRepository) != nil {
+		return plan.ValueStringPointer()
+	}
+	return changedStringPtr(plan, state)
 }
 
 // Delete implements resource.Resource.

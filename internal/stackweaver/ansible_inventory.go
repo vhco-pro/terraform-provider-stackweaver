@@ -88,6 +88,10 @@ type AnsibleInventory struct {
 	// RequireRefresh is whether the inventory's jobs fail when a refresh before them did not succeed;
 	// nil when the API predates it.
 	RequireRefresh *bool
+	// CredentialReported is true when the response carries the credential relationship; CredentialID is
+	// then the cloud credential a VCS inventory's file sync uses, or empty for none.
+	CredentialReported bool
+	CredentialID       string
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -117,6 +121,8 @@ type AnsibleInventoryCreateOptions struct {
 	UpdateCacheTimeout *int64
 	// RequireRefresh is sent only when non-nil, for every inventory type.
 	RequireRefresh *bool
+	// CredentialID is sent only when non-empty; the API accepts it on vcs inventories only.
+	CredentialID string
 }
 
 // AnsibleInventoryUpdateOptions are the fields accepted when updating an
@@ -144,6 +150,8 @@ type AnsibleInventoryUpdateOptions struct {
 	UpdateOnLaunch       *bool
 	UpdateCacheTimeout   *int64
 	RequireRefresh       *bool
+	// CredentialID replaces a vcs inventory's credential when non-nil; "" removes it.
+	CredentialID *string
 }
 
 // inventoryResource mirrors the JSON:API resource object the backend returns.
@@ -183,6 +191,9 @@ type inventoryResource struct {
 		// Project is nil when the response leaves the member out, and has no data for an
 		// inventory without a project.
 		Project *jsonAPIRelationship `json:"project"`
+		// Credential is nil when the response leaves the member out, and has no data for an
+		// inventory without a credential.
+		Credential *jsonAPIRelationship `json:"credential"`
 	} `json:"relationships"`
 }
 
@@ -221,6 +232,12 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 			inv.ProjectID = p.Data.ID
 		}
 	}
+	if c := r.Relationships.Credential; c != nil {
+		inv.CredentialReported = true
+		if c.Data != nil {
+			inv.CredentialID = c.Data.ID
+		}
+	}
 	if r.Attributes.InputInventories != nil {
 		ids := make([]string, len(r.Attributes.InputInventories))
 		for i := range r.Attributes.InputInventories {
@@ -256,6 +273,14 @@ func setUpdateOnLaunch(attributes map[string]any, enabled *bool, timeout *int64)
 	if timeout != nil {
 		attributes["update-cache-timeout"] = *timeout
 	}
+}
+
+// inventoryCredentialRelationship names the credential id, or none (null data) for "".
+func inventoryCredentialRelationship(id string) jsonAPIRelationship {
+	if id == "" {
+		return jsonAPIRelationship{}
+	}
+	return jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "ansible-credentials", ID: id}}
 }
 
 // Create creates a new inventory under options.Organization.
@@ -318,6 +343,9 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 		relationships["vcs_connection"] = jsonAPIRelationship{
 			Data: &jsonAPIResourceRef{Type: "vcs-connections", ID: options.VCSConnectionID},
 		}
+	}
+	if options.CredentialID != "" {
+		relationships["credential"] = inventoryCredentialRelationship(options.CredentialID)
 	}
 
 	reqBody, err := s.client.plain.Marshal(inventoryRequest{
@@ -410,11 +438,14 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 		Type:       inventoryResourceType,
 		Attributes: attributes,
 	}
+	relationships := map[string]jsonAPIRelationship{}
 	if options.VCSConnectionID != nil && *options.VCSConnectionID != "" {
-		data.Relationships = map[string]jsonAPIRelationship{
-			"vcs_connection": {Data: &jsonAPIResourceRef{Type: "vcs-connections", ID: *options.VCSConnectionID}},
-		}
+		relationships["vcs_connection"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "vcs-connections", ID: *options.VCSConnectionID}}
 	}
+	if options.CredentialID != nil {
+		relationships["credential"] = inventoryCredentialRelationship(*options.CredentialID)
+	}
+	data.Relationships = relationships
 
 	reqBody, err := s.client.plain.Marshal(inventoryRequest{Data: data})
 	if err != nil {

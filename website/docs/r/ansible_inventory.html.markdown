@@ -53,6 +53,20 @@ resource "stackweaver_ansible_inventory" "from_repo" {
 }
 ```
 
+A `vcs` inventory whose plugin file lists hosts with a stored cloud credential:
+
+```hcl
+resource "stackweaver_ansible_inventory" "aws" {
+  organization      = "my-org"
+  name              = "aws-production"
+  type              = "vcs"
+  vcs_connection_id = "b1c2d3e4-5f6a-7b8c-9d0e-1f2a3b4c5d6e"
+  vcs_repository    = "my-org/inventories"
+  inventory_path    = "production.aws_ec2.yml"
+  credential_id     = stackweaver_ansible_credential.aws_reader.id
+}
+```
+
 A constructed inventory composed from other inventories:
 
 ```hcl
@@ -108,6 +122,15 @@ The following arguments are supported:
   any other type fails at plan, or at apply before any request when a value is only known then. Leave it unset to inherit the binding of the
   project or organization; removing it returns the inventory to inheriting. File
   syncs of other inventory types always inherit. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
+* `credential_id` - (Optional) ID of the stored credential, of type `aws`, `azure`, `gcp` or `vmware`, that the
+  inventory's file sync hands to the inventory plugin. Only an inventory of type `vcs` accepts it, and not
+  together with `identity_binding_id`; either fails at plan. Removing it removes the credential from the
+  inventory. The plugin file in the repository decides what runs with the credential, so anyone who can push
+  to the branch can use and read it: use one with read-only access to what the inventory lists.
+  Stackweaver approves the credential for the repository the inventory names, so an apply that attaches one,
+  or changes the source while keeping it, fails when the VCS connection cannot read that repository. If the
+  repository's name later stands for another repository, syncs fail until the credential is removed and set
+  again, in two applies. Needs Stackweaver 5.188.0 or later.
 * `update_on_launch` - (Optional) Whether a job launched on a `vcs` inventory first waits for a sync of
   its file. When that sync does not succeed, the job runs on the hosts the inventory holds and says so.
   Defaults to `false`. Turning it on for any other type fails at plan.
@@ -172,6 +195,12 @@ fails and says so.
 If you turned the refresh requirement on for an inventory in Stackweaver, add `require_refresh = true` to its
 configuration before your first apply with this provider. Left out, it is turned off, and the first plan
 shows it. An apply that turns it on for a Stackweaver version without the setting fails and says so.
+
+## Upgrading from a provider without `credential_id`
+
+If you gave an inventory a credential in Stackweaver, add `credential_id` to its configuration before your
+first apply with this provider. Left out, the credential is removed from the inventory, and the first plan
+shows it. An apply that sets it on a Stackweaver version without it fails and says so.
 
 ## Import
 

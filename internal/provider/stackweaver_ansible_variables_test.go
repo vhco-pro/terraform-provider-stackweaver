@@ -446,7 +446,8 @@ var testAccVarsTargets = []testAccVarsTarget{
 // description ("" leaves it out), and extra appended. vars["schedule_config"] gives the schedule a
 // version 0 config argument instead, for provider 0.6.x and earlier, and vars["prompt"] sets the
 // template's ask_variables_on_launch, which a schedule needs for values that differ from the template's.
-// name is computed once per test.
+// name is computed once per test. The host names its port, because providers 0.6.x and earlier send port 0
+// with every update of a host that names none, which the API refuses.
 func testAccVarsConfig(org, name, connection, repository, description string, vars map[string]string, extra string) string {
 	line := func(key, argument string) string {
 		if v := vars[key]; v != "" {
@@ -485,6 +486,7 @@ resource "stackweaver_ansible_inventory" "inv" {
 resource "stackweaver_ansible_host" "h" {
   inventory_id = stackweaver_ansible_inventory.inv.id
   name         = "web1"
+  port         = 22
 %[5]s%[7]s}
 
 resource "stackweaver_ansible_group" "g" {
@@ -1331,7 +1333,7 @@ resource "stackweaver_ansible_host" "h" {
 			Check: func(s *terraform.State) error {
 				inventoryID := s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
 				testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (id, inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
-VALUES ('`+hostID+`', '`+inventoryID+`', 'file-host', '', '', 22, '{"n":3,"s":"3"}', true, now(), now())`)
+VALUES ('`+hostID+`', '`+inventoryID+`', 'file-host', '', '', NULL, '{"n":3,"s":"3"}', true, now(), now())`)
 				return nil
 			},
 		},

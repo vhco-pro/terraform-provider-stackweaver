@@ -81,6 +81,8 @@ type modelStackweaverAnsibleSchedule struct {
 	LastJobID         types.String  `tfsdk:"last_job_id"`
 	LastWorkItemID    types.String  `tfsdk:"last_work_item_id"`
 	LastRunError      types.String  `tfsdk:"last_run_error"`
+	LastSkippedAt     types.String  `tfsdk:"last_skipped_at"`
+	LastSkipReason    types.String  `tfsdk:"last_skip_reason"`
 	RunCount          types.Int64   `tfsdk:"run_count"`
 }
 
@@ -1102,6 +1104,14 @@ func scheduleSchema(version int64) schema.Schema {
 		Description: "Why the last occurrence of an inventory_sync schedule requested no work, such as an inventory that is no longer eligible; empty when it requested work and for other schedule types. Needs Stackweaver 5.143.0 or later.",
 		Computed:    true,
 	}
+	sch.Attributes["last_skipped_at"] = schema.StringAttribute{
+		Description: "When the timer last skipped an occurrence of a workflow schedule. A skipped occurrence starts no run and leaves the last run as it was. Null when none was skipped, for other schedule types, when the token may not read the workflow's runs, and before Stackweaver 5.188.0.",
+		Computed:    true,
+	}
+	sch.Attributes["last_skip_reason"] = schema.StringAttribute{
+		Description: "Why that occurrence was skipped: previous_occurrence_queued when the run of the previous one was still queued, or queue_full when the workflow's queue was full. Null when last_skipped_at is.",
+		Computed:    true,
+	}
 	return sch
 }
 
@@ -1176,6 +1186,7 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
 					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
 					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
+					LastSkippedAt: types.StringNull(), LastSkipReason: types.StringNull(),
 					RunCount: old.RunCount, Enabled: types.BoolValue(old.Status.ValueString() != "disabled"),
 				})...)
 			},
@@ -1470,6 +1481,8 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		LastJobID:      stringOrNull(s.LastJobID),
 		LastWorkItemID: stringOrNull(s.LastWorkItemID),
 		LastRunError:   stringOrNull(s.LastRunError),
+		LastSkippedAt:  stringOrNull(s.LastSkippedAt),
+		LastSkipReason: stringOrNull(s.LastSkipReason),
 		RunCount:       types.Int64Value(int64(s.RunCount)),
 		// Target ids and the dates start from the configured values: after a write they echo the
 		// plan, and a refresh below reads each one the API returns (refreshTarget, refreshDate).

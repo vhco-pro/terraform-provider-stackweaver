@@ -20,7 +20,7 @@ var keptWhenRemoved = map[string]map[string]string{
 		"organization_wide": "a removed argument leaves the credential where it is, so deleting a line moves nothing",
 	},
 	"stackweaver_ansible_host": {
-		"description": hostGroupKept, "hostname": hostGroupKept, "port": hostGroupKept,
+		"description": hostGroupKept, "hostname": hostGroupKept,
 		"enabled": hostGroupKept, "variables": hostGroupKept,
 	},
 	"stackweaver_ansible_group": {"description": hostGroupKept, "variables": hostGroupKept},

@@ -169,7 +169,7 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Computed:    true,
 			},
 			"source_commit": schema.StringAttribute{
-				Description: "Commit of the playbook snapshot the job ran. Empty until the job's snapshot is fixed, which can be after launch when it waits for a capture.",
+				Description: "Commit of the playbook snapshot the job is bound to. Empty until the job is bound, which can be after launch when it waits for a capture, and for ad hoc jobs. It does not say that the job ran: a job canceled or refused before its play started names it too.",
 				Computed:    true,
 			},
 			"timeout_seconds": schema.Int64Attribute{

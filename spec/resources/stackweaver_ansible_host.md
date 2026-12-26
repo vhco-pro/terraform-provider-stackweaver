@@ -39,7 +39,7 @@ Wire contract lists the exact keys.
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `hostname` | string | Optional | no | `""` | no | actual hostname/IP if different from `name` |
-| `port` | int | Optional+Computed | no | `22` | no | SSH port |
+| `port` | int | Optional | no | - (none) | no | SSH port, 1 to 65535, checked at plan; left out, the host names no port, and 22 is a value like any other (michielvha/stackweaver#1661) |
 | `variables` | dynamic / jsonb | Optional+Computed | no | `{}` | no | host-specific variables, an object; values keep their JSON type (a string, number, boolean, null, list or object) both ways; a number that does not survive Stackweaver's 64-bit float round trip fails at plan, or, when it is unknown at plan, at apply before the request that would send it (in a destroy-first replacement Terraform may already have deleted the old object), with fixed text that names only the argument (`plan/features/ansible-variable-types.md`, D4); on a VCS inventory Stackweaver refuses a change of type, so the configuration uses the repository file's types; may carry secret values (not encrypted at rest) |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled hosts are skipped at run time |
 | `source_id` | string (uuid) | Computed | - | - | no | always null: the API omits source ownership from the host response, so Read sets null for every host, a source-owned one included (#71); **not** in create body |
@@ -50,7 +50,7 @@ Wire contract lists the exact keys.
 - **Create:** `POST /ansible/inventories/:id/hosts` - request
   `{"data":{"type":"ansible-hosts","attributes":{"name","description","hostname","port","variables","enabled"}}}`
   with no relationships (`CreateHostRequest`); the client sends `name` always and the others only when
-  set.
+  set. An omitted or null `port` stores none.
   `name` is `binding:"required"`; `enabled` is a nullable pointer (omit ⇒ server default `true`).
   `inventory_id` comes from the `:id` path segment.
 - **Read:** `GET /ansible/hosts/:id` - response
@@ -60,11 +60,14 @@ Wire contract lists the exact keys.
   relationships) with **pointer** attributes
   (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional. The provider sends
   an attribute only when its planned value is known and differs from the state (a removed string is
-  sent as `""`). The state written after the update keeps every planned value that was known at plan
+  sent as `""`, a removed `port` as null). The state written after the update keeps every planned value that was known at plan
   time and takes the response only for computed fields (`updated_at`) and planned-unknown attributes,
   so another writer's change to an unsent attribute does not fail the apply and shows as drift on the
   next refresh. A host a sync removed while the write waited answers 404; update reports it and the
   next read removes it from state.
+- **Port:** a read answers `port` null when the host has none; a value outside 1 to 65535 answers 422 at
+  `/data/attributes/port`. When a create without a port, or an update that removes it, is answered with one,
+  that Stackweaver predates 5.188.0: the apply fails with "A host without a port is not available".
 - **Delete:** `DELETE /ansible/hosts/:id`.
 - **Busy inventory retry:** a write (create, update or delete) answered with HTTP 409 carrying the
   JSON:API error code `inventory-busy` (`CodeInventoryBusy` in Stackweaver's
@@ -81,10 +84,10 @@ Wire contract lists the exact keys.
 
 ## Acceptance criteria (these ARE the test)
 
-1. `apply` of `{inventory_id, name}` creates the host; `id`, `inventory_id`, `name`, `port`,
-   `enabled` round-trip into state.
-2. Re-`plan` after apply shows **no drift** - `port`/`variables`/`enabled` settle to defaults
-   (`22`/`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
+1. `apply` of `{inventory_id, name}` creates the host; `id`, `inventory_id`, `name`,
+   `enabled` round-trip into state, and `port` is null.
+2. Re-`plan` after apply shows **no drift** - `variables`/`enabled` settle to defaults
+   (`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
 3. Updating `name`/`description`/`hostname`/`port`/`variables`/`enabled` applies **in place**.
 4. Changing `inventory_id` to another inventory forces **recreate** (ForceNew); another spelling of the same
    inventory UUID keeps the host, its id and its group memberships, and an existing host's `inventory_id`
@@ -93,6 +96,8 @@ Wire contract lists the exact keys.
    the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.
 7. `variables` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `variables = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
+
+8. `port` is set to 22, changed and removed, each confirmed by a read of the API; it survives an import into fresh state; a host that provider 0.21.0 created without a port plans no change; 0 and 65536 fail at plan (`TestAccStackweaverAnsibleHost_port`, `TestHostPortOptional`, `TestAnsibleHostPort`).
 
 ## Runtime criterion
 

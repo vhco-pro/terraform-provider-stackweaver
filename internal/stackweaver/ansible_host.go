@@ -43,11 +43,12 @@ type AnsibleHost struct {
 	Name        string
 	Description string
 	Hostname    string
-	Port        int64
-	Variables   map[string]any
-	Enabled     bool
-	CreatedAt   string
-	UpdatedAt   string
+	// Port is the host's SSH port, or nil when the host names none.
+	Port      *int64
+	Variables map[string]any
+	Enabled   bool
+	CreatedAt string
+	UpdatedAt string
 }
 
 // AnsibleHostCreateOptions are the fields accepted when creating a host.
@@ -57,8 +58,9 @@ type AnsibleHostCreateOptions struct {
 	Name        string
 	Description string
 	Hostname    string
-	Port        int64
-	Variables   map[string]any
+	// Port is sent only when non-nil; without it the host names no port.
+	Port      *int64
+	Variables map[string]any
 	// Enabled is a pointer so an omitted value defers to the server default
 	// (true) rather than forcing false.
 	Enabled *bool
@@ -71,8 +73,10 @@ type AnsibleHostUpdateOptions struct {
 	Description *string
 	Hostname    *string
 	Port        *int64
-	Variables   map[string]any
-	Enabled     *bool
+	// ClearPort sends a null port, which leaves the host without one. Port is then ignored.
+	ClearPort bool
+	Variables map[string]any
+	Enabled   *bool
 }
 
 // hostResource mirrors the JSON:API resource object the backend returns.
@@ -83,7 +87,7 @@ type hostResource struct {
 		Name        string        `json:"name"`
 		Description string        `json:"description"`
 		Hostname    string        `json:"hostname"`
-		Port        int64         `json:"port"`
+		Port        *int64        `json:"port"`
 		Variables   jsonVariables `json:"variables"`
 		Enabled     bool          `json:"enabled"`
 		CreatedAt   string        `json:"created-at"`
@@ -128,8 +132,8 @@ func (s *AnsibleHostsService) Create(ctx context.Context, options AnsibleHostCre
 	if options.Hostname != "" {
 		attributes["hostname"] = options.Hostname
 	}
-	if options.Port != 0 {
-		attributes["port"] = options.Port
+	if options.Port != nil {
+		attributes["port"] = *options.Port
 	}
 	if options.Variables != nil {
 		attributes["variables"] = options.Variables
@@ -183,7 +187,10 @@ func (s *AnsibleHostsService) Update(ctx context.Context, id string, options Ans
 	if options.Hostname != nil {
 		attributes["hostname"] = *options.Hostname
 	}
-	if options.Port != nil {
+	switch {
+	case options.ClearPort:
+		attributes["port"] = nil
+	case options.Port != nil:
 		attributes["port"] = *options.Port
 	}
 	if options.Variables != nil {

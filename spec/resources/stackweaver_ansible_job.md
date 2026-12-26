@@ -66,7 +66,7 @@ that server change.
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
 | `hosts_ok` / `hosts_changed` / `hosts_failed` / `hosts_unreachable` | int | Computed | - | - | no | recap stats (optional to surface) |
-| `source_commit` | string | Computed | - | - | no | from `source-commit`: the commit of the playbook snapshot the job ran; empty until the job's snapshot is fixed, which can be after launch when the job waits for a capture |
+| `source_commit` | string | Computed | - | - | no | from `source-commit`: the commit of the playbook snapshot the job is bound to; empty until the job is bound, which can be after launch when the job waits for a capture, and for ad hoc jobs; a job canceled or refused before its play started names it too (michielvha/stackweaver#1616) |
 | `timeout_seconds` | int | Computed | - | - | no | from `timeout-seconds`: the time limit fixed at launch; null from an API without it |
 | `timeout_level` | string | Computed | - | - | no | from `timeout-level`: `job-template`, `project`, `organization`, `deployment` or `maximum`; null when the API answers it empty or not at all |
 | `timed_out` | bool | Computed | - | - | no | from `timed-out`: the limit stopped the job; null from an API without it, never `false` |
