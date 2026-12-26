@@ -158,3 +158,36 @@ func TestAnsibleCredentialVaultID(t *testing.T) {
 		t.Errorf("an update sent the vault ID %v", v)
 	}
 }
+
+// The values of a custom credential go with the type and the version they were checked with, and a write
+// without any names neither.
+func TestAnsibleCredentialCustomInputs(t *testing.T) {
+	cs := &captureServer{response: `{"data":{"id":"c1","type":"ansible-credentials","attributes":{"name":"n","credential-type":"custom","inputs":{"url":"u","verify":true}},
+  "relationships":{"credential-type":{"data":{"type":"ansible-credential-types","id":"ct1"}}}}}`}
+	server := httptest.NewServer(cs)
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, Token: "token", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewAnsibleCredentialsService(client)
+	created, err := svc.Create(t.Context(), AnsibleCredentialCreateOptions{
+		Organization: "acme", Name: "n", Type: "custom", CredentialTypeID: "ct1", Inputs: map[string]any{"token": "x"}, InputsVersion: "v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs := cs.last(t); attrs["inputs-version"] != "v1" || attrs["inputs"].(map[string]any)["token"] != "x" || cs.relationships["credential-type"] == nil {
+		t.Errorf("the create sends %v with %v", attrs, cs.relationships)
+	}
+	if created.CredentialTypeID != "ct1" || created.Inputs["verify"] != true {
+		t.Errorf("read %+v", created)
+	}
+	if _, err := svc.Update(t.Context(), "c1", AnsibleCredentialUpdateOptions{Name: "n", InputsVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	attrs := cs.last(t)
+	if _, named := attrs["inputs"]; named || attrs["inputs-version"] != nil {
+		t.Errorf("an update without values sends %v", attrs)
+	}
+}

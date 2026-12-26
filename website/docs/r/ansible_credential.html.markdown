@@ -19,7 +19,7 @@ home for an eventual `stackweaver_ssh_key`-style face over the `ssh` credential 
 ## Secret behavior
 
 Secret material is accepted on write and **never returned by credential reads**. Except for
-`ssh_passphrase`, Terraform keeps the value you wrote in state, marked sensitive, so protect the state
+`ssh_passphrase` and `secret_inputs`, Terraform keeps the value you wrote in state, marked sensitive, so protect the state
 and its backups. Stackweaver stores
 its own copy encrypted. A launcher authorized for the organization receives a `registry` credential's
 password from Stackweaver to pull run images; the credential API never returns it. The provider does not
@@ -32,12 +32,17 @@ changes, so raise that number when you change the passphrase alone. Pass it thro
 or resource, because Terraform keeps the literals of a configuration in a saved plan. It needs Terraform
 or OpenTofu 1.11 or later.
 
+`secret_inputs`, the secrets of a custom credential, is write-only in the same way. The provider sends it
+when it creates the credential and whenever `secret_inputs_version` changes. Each secret field in the map
+is replaced then, and a secret field that the map leaves out is cleared. A value for a field that the
+credential type does not mark as secret is refused, and so is one in `inputs` for a secret field.
+
 For five of the secrets the API surfaces a computed presence boolean - `has_ssh_private_key`,
 `has_ssh_passphrase`, `has_password`, `has_vault_password`, and `has_become_password` - so you can confirm a secret is
 stored without reading it back. The AWS, Azure, and GCP secrets have no presence readback; their
 presence can only be tracked from state.
 
-The API accepts eight credential types. Which secret attributes apply depends on `credential_type`:
+The API accepts eight built-in credential types and `custom`. Which secret attributes apply depends on `credential_type`:
 
 * `ssh` and `machine-ssh` - `ssh_private_key`, `ssh_passphrase`, `password`, `become_password`, plus
   `username`, `become_method`, `ssh_become_user`, and `ssh_port`.
@@ -48,6 +53,8 @@ The API accepts eight credential types. Which secret attributes apply depends on
 * `vmware` - `username` and `password`.
 * `registry` - `username` and `password` for a container registry, where `password` holds the registry
   password or access token. Launchers use it to pull run images; it never reaches a job.
+* `custom` - `credential_type_id`, `inputs` and `secret_inputs`, for a credential of a
+  [`stackweaver_ansible_credential_type`](ansible_credential_type.html).
 
 ## Example Usage
 
@@ -172,6 +179,26 @@ resource "stackweaver_ansible_credential" "shared_vault" {
 }
 ```
 
+A credential of a custom type, whose secret is in no state:
+
+```hcl
+variable "monitoring_token" {
+  type      = string
+  ephemeral = true
+}
+
+resource "stackweaver_ansible_credential" "monitoring" {
+  organization       = "my-org-name"
+  name               = "monitoring"
+  credential_type    = "custom"
+  credential_type_id = stackweaver_ansible_credential_type.monitoring.id
+
+  inputs                = { url = "https://monitoring.example.com" }
+  secret_inputs         = { token = var.monitoring_token }
+  secret_inputs_version = 1
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -179,8 +206,16 @@ The following arguments are supported:
 * `organization` - (Required) Name of the owning organization. Changing this forces a new credential.
 * `name` - (Required) Name of the credential, unique within the organization.
 * `credential_type` - (Required) Credential type: one of `ssh`, `vault`, `machine-ssh`, `aws`, `azure`,
-  `gcp`, `vmware`, `registry`. Immutable - changing it forces a new credential. Any other value fails
+  `gcp`, `vmware`, `registry`, `custom`. Immutable - changing it forces a new credential. Any other value fails
   at apply with the API's error.
+* `credential_type_id` - (Optional) ID of the `stackweaver_ansible_credential_type` of a `custom`
+  credential, which requires it. Changing this forces a new credential.
+* `inputs` - (Optional) Values of the custom type's fields that are not secret, as a map by field ID. Write
+  `true` or `false` for a boolean field. A field left out has its default, or no value.
+* `secret_inputs` - (Optional, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral/write-only)) Values
+  of the custom type's secret fields, as a map by field ID.
+* `secret_inputs_version` - (Optional) A number to change when `secret_inputs` changes. Every change of it
+  sends `secret_inputs` again and clears the optional secrets that the map leaves out.
 * `project_id` - (Optional) ID of the project the credential serves. A new credential without it goes to the
   organization's `default` project and serves only that one.
 * `organization_wide` - (Optional) Set to `true` to let every project of the organization use the credential.

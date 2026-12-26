@@ -14,7 +14,7 @@ import (
 // Native client for the Ansible credential types of an organization, which have no Terraform Enterprise
 // equivalent. A type holds no secret: it says which fields a credential has and how their values reach a job.
 
-const credentialTypeResourceType = "ansible-credential-types"
+const credentialTypeResourceType = "ansible-credential-types" //nolint:gosec // G101: a resource type, not a credential
 
 // AnsibleCredentialTypesService manages credential types.
 type AnsibleCredentialTypesService struct {

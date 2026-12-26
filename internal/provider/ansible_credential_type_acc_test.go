@@ -14,14 +14,18 @@ import (
 )
 
 // testAccDestroyed checks through the API that every resource of a type is gone.
-func testAccDestroyed(t *testing.T, resourceType, path string) resource.TestCheckFunc {
+func testAccDestroyed(resourceType, path string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		for name, rs := range s.RootModule().Resources {
 			if rs.Type != resourceType {
 				continue
 			}
-			if _, status, err := testAccAPIRaw("GET", path+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN")); err != nil || status != 404 {
-				return fmt.Errorf("%s answers %d (%v) after the destroy, want 404", name, status, err)
+			_, status, err := testAccAPIRaw("GET", path+rs.Primary.ID, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil {
+				return err
+			}
+			if status != 404 {
+				return fmt.Errorf("%s answers %d after the destroy, want 404", name, status)
 			}
 		}
 		return nil
@@ -60,7 +64,7 @@ data "stackweaver_ansible_credential_type" "t" {
 	noop := resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		CheckDestroy:             testAccDestroyed(t, "stackweaver_ansible_credential_type", "/ansible/credential-types/"),
+		CheckDestroy:             testAccDestroyed("stackweaver_ansible_credential_type", "/ansible/credential-types/"),
 		Steps: []resource.TestStep{
 			{
 				Config:           config(name, inputs+`injectors = "{\"env\": {\"SERVICE_TOKEN\": \"{{ token }}\"}}"`),

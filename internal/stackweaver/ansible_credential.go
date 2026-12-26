@@ -70,6 +70,10 @@ type AnsibleCredential struct {
 	HasPassword       bool
 	HasVaultPassword  bool
 	HasBecomePassword bool
+	// CredentialTypeID and Inputs are the type of a custom credential and the values of its fields that are
+	// not secret, by field ID: a string, or true or false.
+	CredentialTypeID string
+	Inputs           map[string]any
 }
 
 // AnsibleCredentialCreateOptions are the fields accepted when creating a
@@ -101,6 +105,11 @@ type AnsibleCredentialCreateOptions struct {
 	AWSSecretAccessKey string
 	AzureClientSecret  string
 	GCPServiceAccount  string
+	// CredentialTypeID and Inputs are for a credential of type custom. InputsVersion is that of the type the
+	// values were checked with, and the API refuses them when the type has another.
+	CredentialTypeID string
+	Inputs           map[string]any
+	InputsVersion    string
 }
 
 // AnsibleCredentialUpdateOptions are the fields accepted when updating a
@@ -132,6 +141,9 @@ type AnsibleCredentialUpdateOptions struct {
 	AWSSecretAccessKey string
 	AzureClientSecret  string
 	GCPServiceAccount  string
+	// Inputs are the fields of a custom credential to change, and nil clears one. InputsVersion is as in a create.
+	Inputs        map[string]any
+	InputsVersion string
 }
 
 // credentialResource mirrors the JSON:API resource object the backend returns.
@@ -139,26 +151,28 @@ type credentialResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
-		Name                string `json:"name"`
-		Description         string `json:"description"`
-		CredentialType      string `json:"credential-type"`
-		Username            string `json:"username"`
-		AzureTenantID       string `json:"azure-tenant-id"`
-		AzureClientID       string `json:"azure-client-id"`
-		AzureSubscriptionID string `json:"azure-subscription-id"`
-		SSHPort             int64  `json:"ssh-port"` // null decodes to 0
-		SSHBecomeUser       string `json:"ssh-become-user"`
-		BecomeMethod        string `json:"become-method"`
-		VaultID             string `json:"vault-id"`
-		HasSSHPrivateKey    bool   `json:"has-ssh-private-key"`
-		HasSSHPassphrase    bool   `json:"has-ssh-passphrase"`
-		HasPassword         bool   `json:"has-password"`
-		HasVaultPassword    bool   `json:"has-vault-password"`
-		HasBecomePassword   bool   `json:"has-become-password"`
+		Name                string         `json:"name"`
+		Description         string         `json:"description"`
+		CredentialType      string         `json:"credential-type"`
+		Username            string         `json:"username"`
+		AzureTenantID       string         `json:"azure-tenant-id"`
+		AzureClientID       string         `json:"azure-client-id"`
+		AzureSubscriptionID string         `json:"azure-subscription-id"`
+		SSHPort             int64          `json:"ssh-port"` // null decodes to 0
+		SSHBecomeUser       string         `json:"ssh-become-user"`
+		BecomeMethod        string         `json:"become-method"`
+		VaultID             string         `json:"vault-id"`
+		HasSSHPrivateKey    bool           `json:"has-ssh-private-key"`
+		HasSSHPassphrase    bool           `json:"has-ssh-passphrase"`
+		HasPassword         bool           `json:"has-password"`
+		HasVaultPassword    bool           `json:"has-vault-password"`
+		HasBecomePassword   bool           `json:"has-become-password"`
+		Inputs              map[string]any `json:"inputs"`
 	} `json:"attributes"`
 	Relationships struct {
-		Organization jsonAPIRelationship  `json:"organization"`
-		Project      *jsonAPIRelationship `json:"project"`
+		Organization   jsonAPIRelationship  `json:"organization"`
+		Project        *jsonAPIRelationship `json:"project"`
+		CredentialType jsonAPIRelationship  `json:"credential-type"`
 	} `json:"relationships"`
 }
 
@@ -193,6 +207,10 @@ func (r *credentialResource) toModel() *AnsibleCredential {
 		HasPassword:         r.Attributes.HasPassword,
 		HasVaultPassword:    r.Attributes.HasVaultPassword,
 		HasBecomePassword:   r.Attributes.HasBecomePassword,
+		Inputs:              r.Attributes.Inputs,
+	}
+	if r.Relationships.CredentialType.Data != nil {
+		cred.CredentialTypeID = r.Relationships.CredentialType.Data.ID
 	}
 	if r.Relationships.Organization.Data != nil {
 		cred.OrganizationID = r.Relationships.Organization.Data.ID
@@ -204,6 +222,15 @@ func (r *credentialResource) toModel() *AnsibleCredential {
 		}
 	}
 	return cred
+}
+
+// setInputs adds the values of a custom credential to a write, when there are any.
+func setInputs(attributes, inputs map[string]any, version string) {
+	if len(inputs) == 0 {
+		return
+	}
+	attributes["inputs"] = inputs
+	setIfNotEmpty(attributes, "inputs-version", version)
 }
 
 // Create creates a new credential under options.Organization.
@@ -237,10 +264,19 @@ func (s *AnsibleCredentialsService) Create(ctx context.Context, options AnsibleC
 	setIfNotEmpty(attributes, "become-method", options.BecomeMethod)
 	setIfNotEmpty(attributes, "vault-id", options.VaultID)
 
+	setInputs(attributes, options.Inputs, options.InputsVersion)
+	relationships := credentialProject(options.ProjectID, options.OrganizationWide)
+	if options.CredentialTypeID != "" {
+		if relationships == nil {
+			relationships = map[string]jsonAPIRelationship{}
+		}
+		relationships["credential-type"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: credentialTypeResourceType, ID: options.CredentialTypeID}}
+	}
+
 	data := jsonAPIRequestData{
 		Type:          credentialResourceType,
 		Attributes:    attributes,
-		Relationships: credentialProject(options.ProjectID, options.OrganizationWide),
+		Relationships: relationships,
 	}
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{Data: data})
@@ -328,6 +364,8 @@ func (s *AnsibleCredentialsService) Update(ctx context.Context, id string, optio
 	setIfNotEmpty(attributes, "aws-secret-access-key", options.AWSSecretAccessKey)
 	setIfNotEmpty(attributes, "azure-client-secret", options.AzureClientSecret)
 	setIfNotEmpty(attributes, "gcp-service-account", options.GCPServiceAccount)
+
+	setInputs(attributes, options.Inputs, options.InputsVersion)
 
 	data := jsonAPIRequestData{
 		Type:          credentialResourceType,

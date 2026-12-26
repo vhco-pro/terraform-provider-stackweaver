@@ -32,7 +32,7 @@ func TestKeepJSONSpelling(t *testing.T) {
 }
 
 func TestJSONObjectValidator(t *testing.T) {
-	for value, refused := range map[string]bool{`{}`: false, ` {"a": 1} `: false, `[]`: true, `null`: true, `"x"`: true, `{`: true, ``: true} {
+	for value, refused := range map[string]bool{`{}`: false, "{\n\"a\": 1}": false, `[]`: true, `null`: true, `"x"`: true, `{`: true, ``: true} {
 		resp := &validator.StringResponse{}
 		jsonObjectValidator{}.ValidateString(t.Context(), validator.StringRequest{ConfigValue: types.StringValue(value)}, resp)
 		if resp.Diagnostics.HasError() != refused {
