@@ -28,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -81,9 +82,10 @@ type modelStackweaverAnsibleSchedule struct {
 	LastJobID         types.String  `tfsdk:"last_job_id"`
 	LastWorkItemID    types.String  `tfsdk:"last_work_item_id"`
 	LastRunError      types.String  `tfsdk:"last_run_error"`
+	RunCount          types.Int64   `tfsdk:"run_count"`
+	MisfireGrace      types.Int64   `tfsdk:"misfire_grace"`
 	LastSkippedAt     types.String  `tfsdk:"last_skipped_at"`
 	LastSkipReason    types.String  `tfsdk:"last_skip_reason"`
-	RunCount          types.Int64   `tfsdk:"run_count"`
 }
 
 // modelStackweaverAnsibleScheduleV0 is the schema version 0 state (provider 0.6.x and earlier),
@@ -762,7 +764,72 @@ func (r *resourceStackweaverAnsibleSchedule) replacedConfigRefusal(ctx context.C
 	return diags
 }
 
-// ModifyPlan refuses an existing schedule whose type (scheduleUnknownTypeError) or own target
+// scheduleMisfireGraceDefault is the limit on lateness, in seconds, that Stackweaver gives a schedule
+// created without one or updated with null.
+const scheduleMisfireGraceDefault = 3600
+
+// scheduleMisfireGraceRefusal answers a configured misfire_grace against an API that has no such limit.
+const scheduleMisfireGraceRefusal = "misfire_grace needs Stackweaver 5.189.0 or later, which limits how late an occurrence may start. " +
+	"This one would ignore the value, so the provider sends nothing. Upgrade Stackweaver, or remove misfire_grace."
+
+// scheduleMisfireGraceError returns why Stackweaver would refuse a known misfire_grace, or "".
+func scheduleMisfireGraceError(v types.Int64) string {
+	if n := v.ValueInt64(); v.IsNull() || v.IsUnknown() || n == 0 || (n >= 60 && n <= 604800) {
+		return ""
+	}
+	return fmt.Sprintf("misfire_grace must be 0, or 60 to 604800 seconds (one minute to seven days), got %d: 0 launches an occurrence however late the scheduler reaches it.", v.ValueInt64())
+}
+
+// misfireGraceRange holds misfire_grace to the values Stackweaver accepts.
+type misfireGraceRange struct{}
+
+func (misfireGraceRange) Description(context.Context) string { return "must be 0, or 60 to 604800" }
+
+func (v misfireGraceRange) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (misfireGraceRange) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if msg := scheduleMisfireGraceError(req.ConfigValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid misfire_grace", msg)
+	}
+}
+
+// scheduleMisfireGraceRemoved reports whether a configuration leaves misfire_grace out.
+func scheduleMisfireGraceRemoved(ctx context.Context, config tfsdk.Config) (bool, diag.Diagnostics) {
+	if config.Raw.IsNull() {
+		return false, nil
+	}
+	var v types.Int64
+	diags := config.GetAttribute(ctx, path.Root("misfire_grace"), &v)
+	return v.IsNull() && !diags.HasError(), diags
+}
+
+// planMisfireGraceDefault plans the default limit for a schedule that holds another one while the
+// configuration has none. A static schema default would also plan it against an API without the
+// attribute, whose reads never settle it. The framework marks computed attributes unknown before this
+// runs, so the ones the update reads again are marked here.
+func planMisfireGraceDefault(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	removed, diags := scheduleMisfireGraceRemoved(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	var stored types.Int64
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("misfire_grace"), &stored)...)
+	if resp.Diagnostics.HasError() || !removed || stored.IsNull() {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("misfire_grace"), types.Int64Value(scheduleMisfireGraceDefault))...)
+	if stored.ValueInt64() == scheduleMisfireGraceDefault {
+		return
+	}
+	for _, name := range []string{
+		"status", "next_run_at", "last_run_at", "last_run_status", "last_job_id",
+		"last_work_item_id", "last_run_error", "last_skipped_at", "last_skip_reason",
+	} {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), types.StringUnknown())...)
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("run_count"), types.Int64Unknown())...)
+}
+
+// ModifyPlan plans the default limit on lateness once a configuration leaves misfire_grace out
+// (planMisfireGraceDefault). It refuses an existing schedule whose type (scheduleUnknownTypeError) or own target
 // (scheduleUnknownTargetError) is unknown at plan, and a replacement while the stored config holds
 // values Terraform cannot manage (replacementRefusals, and replacedConfigRefusal for a replacement
 // Terraform selects outside the provider's plan).
@@ -784,6 +851,7 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 		}
 		return
 	}
+	planMisfireGraceDefault(ctx, req, resp)
 	var typ types.String
 	var targets scheduleTargets
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
@@ -853,6 +921,9 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	}
 	if msg := timezoneNotEmpty.errorFor(plan.Timezone); msg != "" {
 		diags.AddAttributeError(path.Root("timezone"), "Invalid timezone", msg)
+	}
+	if msg := scheduleMisfireGraceError(plan.MisfireGrace); msg != "" {
+		diags.AddAttributeError(path.Root("misfire_grace"), "Invalid misfire_grace", msg)
 	}
 	if msg := scheduleLaunchValuesConfigError(plan.Type, plan.launchValues().any()); msg != "" {
 		diags.AddError("Invalid launch values", msg)
@@ -1104,13 +1175,22 @@ func scheduleSchema(version int64) schema.Schema {
 		Description: "Why the last occurrence of an inventory_sync schedule requested no work, such as an inventory that is no longer eligible; empty when it requested work and for other schedule types. Needs Stackweaver 5.143.0 or later.",
 		Computed:    true,
 	}
+	sch.Attributes["misfire_grace"] = schema.Int64Attribute{
+		Description: "How many seconds after its time an occurrence may still start work: 60 to 604800, or 0 for no limit. An occurrence " +
+			"the scheduler reaches later is skipped. Left out, the schedule has Stackweaver's default of 3600; removing the " +
+			"argument returns it to that default. Needs Stackweaver 5.189.0 or later.",
+		Optional:   true,
+		Computed:   true,
+		Validators: []validator.Int64{misfireGraceRange{}},
+	}
 	sch.Attributes["last_skipped_at"] = schema.StringAttribute{
-		Description: "When the timer last skipped an occurrence of a workflow schedule. A skipped occurrence starts no run and leaves the last run as it was. Null when none was skipped, for other schedule types, when the token may not read the workflow's runs, and before Stackweaver 5.188.0.",
+		Description: "When the schedule last skipped an occurrence. A skipped occurrence starts nothing and leaves the last run as it was. Null when none was skipped, and for a workflow schedule when the token may not read the workflow's runs. Before Stackweaver 5.189.0 only a workflow schedule has it.",
 		Computed:    true,
 	}
 	sch.Attributes["last_skip_reason"] = schema.StringAttribute{
-		Description: "Why that occurrence was skipped: previous_occurrence_queued when the run of the previous one was still queued, or queue_full when the workflow's queue was full. Null when last_skipped_at is.",
-		Computed:    true,
+		Description: "Why that occurrence was skipped: \"late\", past misfire_grace; \"previous_occurrence_queued\", work of an earlier " +
+			"occurrence had not started; or \"queue_full\", the workflow already had as many waiting runs as it may.",
+		Computed: true,
 	}
 	return sch
 }
@@ -1186,7 +1266,7 @@ func (r *resourceStackweaverAnsibleSchedule) UpgradeState(_ context.Context) map
 					Status: old.Status, NextRunAt: old.NextRunAt, LastRunAt: old.LastRunAt,
 					LastRunStatus: old.LastRunStatus, LastJobID: old.LastJobID,
 					LastWorkItemID: types.StringNull(), LastRunError: types.StringNull(),
-					LastSkippedAt: types.StringNull(), LastSkipReason: types.StringNull(),
+					LastSkippedAt: types.StringNull(), LastSkipReason: types.StringNull(), MisfireGrace: types.Int64Null(),
 					RunCount: old.RunCount, Enabled: types.BoolValue(old.Status.ValueString() != "disabled"),
 				})...)
 			},
@@ -1264,15 +1344,23 @@ func (r *resourceStackweaverAnsibleSchedule) Create(ctx context.Context, req res
 	}
 
 	svc := stackweaver.NewAnsibleSchedulesService(client)
-	// A schedule meant to start disabled is created disabled in one request, never created and then
-	// disabled, which would let it run in between (#60). An API that predates status would ignore it
-	// and create the schedule enabled, so the create stops first.
-	if !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool() {
-		attrs, err := svc.CreateAttributes(ctx, r.config.Organization)
-		if err != nil {
+	disabled := !plan.Enabled.IsUnknown() && !plan.Enabled.IsNull() && !plan.Enabled.ValueBool()
+	options.MisfireGrace = int64PtrFromPlan(plan.MisfireGrace)
+	var attrs []string
+	if disabled || options.MisfireGrace != nil {
+		if attrs, err = svc.CreateAttributes(ctx, r.config.Organization); err != nil {
 			resp.Diagnostics.AddError("Error reading the schedule create attributes", err.Error())
 			return
 		}
+	}
+	if options.MisfireGrace != nil && !slices.Contains(attrs, "misfire-grace") {
+		resp.Diagnostics.AddAttributeError(path.Root("misfire_grace"), "Stackweaver has no limit on lateness", scheduleMisfireGraceRefusal)
+		return
+	}
+	// A schedule meant to start disabled is created disabled in one request, never created and then
+	// disabled, which would let it run in between (#60). An API that predates status would ignore it
+	// and create the schedule enabled, so the create stops first.
+	if disabled {
 		if !slices.Contains(attrs, "status") {
 			resp.Diagnostics.AddAttributeError(path.Root("enabled"), "Stackweaver cannot create a disabled schedule",
 				"enabled = false needs "+scheduleCreateStatusMinimum+", which stores a schedule disabled in its create. "+
@@ -1341,6 +1429,23 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 	resp.Diagnostics.Append(scheduleSetPrivate(ctx, resp.Private, schedule.ID)...)
 }
 
+// misfireGraceUpdate checks a changed limit on lateness before it is written and reports whether the
+// configuration removed it. State without a limit means the last read returned none, so the API is
+// asked whether it has the attribute.
+func (r *resourceStackweaverAnsibleSchedule) misfireGraceUpdate(ctx context.Context, svc *stackweaver.AnsibleSchedulesService, config tfsdk.Config, stored types.Int64) (bool, diag.Diagnostics) {
+	removed, diags := scheduleMisfireGraceRemoved(ctx, config)
+	if diags.HasError() || !stored.IsNull() {
+		return removed, diags
+	}
+	attrs, err := svc.CreateAttributes(ctx, r.config.Organization)
+	if err != nil {
+		diags.AddError("Error reading the schedule attributes", err.Error())
+	} else if !slices.Contains(attrs, "misfire-grace") {
+		diags.AddAttributeError(path.Root("misfire_grace"), "Stackweaver has no limit on lateness", scheduleMisfireGraceRefusal)
+	}
+	return removed, diags
+}
+
 func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan modelStackweaverAnsibleSchedule
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -1388,17 +1493,28 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 		}
 	}
 
+	graceChanged := !plan.MisfireGrace.IsUnknown() && !plan.MisfireGrace.IsNull() && !plan.MisfireGrace.Equal(state.MisfireGrace)
+	graceRemoved := false
+	if graceChanged {
+		var d diag.Diagnostics
+		graceRemoved, d = r.misfireGraceUpdate(ctx, svc, req.Config, state.MisfireGrace)
+		resp.Diagnostics.Append(d...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
 	// An unknown planned value is no change: it is never sent, and the response fills it, so an
 	// unconfigured description, which a plan leaves unknown, is not cleared by an edit of another
 	// attribute (R-10 F-01). With nothing known to send, the update reads the schedule instead.
 	var schedule *stackweaver.AnsibleSchedule
-	if config != nil || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
+	if config != nil || graceChanged || scheduleStringChanged(plan.Name, state.Name) || scheduleStringChanged(plan.Description, state.Description) ||
 		scheduleStringChanged(plan.CronExpression, state.CronExpression) || scheduleStringChanged(plan.Timezone, state.Timezone) ||
 		scheduleDateChanged(plan.StartDateTime, state.StartDateTime) || scheduleDateChanged(plan.EndDateTime, state.EndDateTime) {
 		tflog.Debug(ctx, fmt.Sprintf("Update ansible schedule %s", id))
 		// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
 		// included, so a value another writer stored since the plan stays (#83).
-		schedule, err = svc.Update(ctx, id, stackweaver.AnsibleScheduleUpdateOptions{
+		update := stackweaver.AnsibleScheduleUpdateOptions{
 			Name:           changedStringPtr(plan.Name, state.Name),
 			Description:    changedStringPtr(plan.Description, state.Description),
 			CronExpression: changedStringPtr(plan.CronExpression, state.CronExpression),
@@ -1406,7 +1522,13 @@ func (r *resourceStackweaverAnsibleSchedule) Update(ctx context.Context, req res
 			Config:         config,
 			StartDateTime:  changedDatePtr(plan.StartDateTime, state.StartDateTime),
 			EndDateTime:    changedDatePtr(plan.EndDateTime, state.EndDateTime),
-		})
+		}
+		if graceChanged {
+			// A removed limit is sent as null, so the schedule takes Stackweaver's default.
+			update.ResetMisfireGrace = graceRemoved
+			update.MisfireGrace = int64PtrFromPlan(plan.MisfireGrace)
+		}
+		schedule, err = svc.Update(ctx, id, update)
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating ansible schedule", err.Error())
 			return
@@ -1481,9 +1603,10 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		LastJobID:      stringOrNull(s.LastJobID),
 		LastWorkItemID: stringOrNull(s.LastWorkItemID),
 		LastRunError:   stringOrNull(s.LastRunError),
+		RunCount:       types.Int64Value(int64(s.RunCount)),
+		MisfireGrace:   types.Int64Null(),
 		LastSkippedAt:  stringOrNull(s.LastSkippedAt),
 		LastSkipReason: stringOrNull(s.LastSkipReason),
-		RunCount:       types.Int64Value(int64(s.RunCount)),
 		// Target ids and the dates start from the configured values: after a write they echo the
 		// plan, and a refresh below reads each one the API returns (refreshTarget, refreshDate).
 		JobTemplateID:     prior.JobTemplateID,
@@ -1493,6 +1616,9 @@ func (r *resourceStackweaverAnsibleSchedule) stateFromSchedule(s *stackweaver.An
 		InventoryID:       prior.InventoryID,
 		StartDateTime:     prior.StartDateTime,
 		EndDateTime:       prior.EndDateTime,
+	}
+	if s.MisfireGrace != nil {
+		m.MisfireGrace = types.Int64Value(int64(*s.MisfireGrace))
 	}
 	if echoPlan {
 		scheduleKeepPlanned(&m, prior)
@@ -1633,6 +1759,9 @@ func scheduleKeepPlanned(m *modelStackweaverAnsibleSchedule, planned modelStackw
 	}
 	if !planned.Enabled.IsUnknown() && !planned.Enabled.IsNull() {
 		m.Enabled = planned.Enabled
+	}
+	if !planned.MisfireGrace.IsUnknown() && !planned.MisfireGrace.IsNull() {
+		m.MisfireGrace = planned.MisfireGrace
 	}
 }
 

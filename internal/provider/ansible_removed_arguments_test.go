@@ -46,6 +46,14 @@ var keptWhenRemoved = map[string]map[string]string{
 	"stackweaver_ansible_schedule": {"description": "documented: left out, the provider does not manage it"},
 }
 
+// resetByPlan are the optional arguments without a schema default whose removal the resource plans itself,
+// each with the reason a schema default does not serve. TestScheduleMisfireGracePlan proves the plan.
+var resetByPlan = map[string]map[string]string{
+	"stackweaver_ansible_schedule": {
+		"misfire_grace": "a schema default would plan a change on every run against an API that does not return the attribute",
+	},
+}
+
 const branchKept = "the platform stores the repository's default branch, and the provider cannot tell that name from a chosen one"
 
 const hostGroupKept = "hosts and groups are shared with inventory syncs, and the registry page documents that an argument left out is left alone"
@@ -75,7 +83,8 @@ func TestAnsibleRemovedArgumentsHaveDefaults(t *testing.T) {
 			for argument, attribute := range resp.Schema.Attributes {
 				needsDefault := attribute.IsOptional() && attribute.IsComputed() && !hasDefault(attribute)
 				_, listed := kept[argument]
-				if needsDefault && !listed {
+				_, planned := resetByPlan[name][argument]
+				if needsDefault && !listed && !planned {
 					t.Errorf("%s is optional and computed without a default, so removing it from the configuration changes nothing", argument)
 				}
 				if listed && !needsDefault {

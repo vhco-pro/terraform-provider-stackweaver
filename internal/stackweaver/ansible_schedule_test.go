@@ -374,3 +374,57 @@ func TestScheduleTargetOrganizationWorkflow(t *testing.T) {
 	}
 	assertRequest(t, got, http.MethodGet, "/api/v2/ansible/workflows/wf-1", "")
 }
+
+// TestAnsibleScheduleMisfireGrace pins the limit on lateness at the client: a create and an update send
+// a set limit, 0 included, a reset sends null, and an unset one is left out. A read decodes the limit and
+// the last skip, and an API without the attribute reads as no limit known.
+func TestAnsibleScheduleMisfireGrace(t *testing.T) {
+	const doc = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
+	  "name":"n","schedule-type":"job_template","misfire-grace":0,
+	  "last-skipped-at":"2026-12-26T02:00:00Z","last-skip-reason":"late"}}}`
+	zero, half := 0, 1800
+	for _, tt := range []struct {
+		name string
+		opts AnsibleScheduleUpdateOptions
+		want string
+	}{
+		{"a limit", AnsibleScheduleUpdateOptions{MisfireGrace: &half}, `{"misfire-grace":1800}`},
+		{"no limit", AnsibleScheduleUpdateOptions{MisfireGrace: &zero}, `{"misfire-grace":0}`},
+		{"the default again", AnsibleScheduleUpdateOptions{ResetMisfireGrace: true}, `{"misfire-grace":null}`},
+		{"unchanged", AnsibleScheduleUpdateOptions{}, `{}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, got := newRecordingClient(t, http.StatusOK, doc)
+			s, err := NewAnsibleSchedulesService(c).Update(t.Context(), testScheduleID, tt.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRequest(t, got, http.MethodPatch, "/api/v2/ansible/schedules/"+testScheduleID,
+				`{"data":{"type":"schedules","attributes":`+tt.want+`}}`)
+			if s.MisfireGrace == nil || *s.MisfireGrace != 0 || s.LastSkippedAt != "2026-12-26T02:00:00Z" || s.LastSkipReason != "late" {
+				t.Errorf("decoded limit %v, skip %q %q", s.MisfireGrace, s.LastSkippedAt, s.LastSkipReason)
+			}
+		})
+	}
+
+	c, cs := newCaptureClient(t, `{"data":{"id":"s1","type":"schedules","attributes":{"name":"n"}}}`)
+	svc := NewAnsibleSchedulesService(c)
+	opts := AnsibleScheduleCreateOptions{Organization: "org", Name: "n", Type: "job_template", JobTemplateID: "jt", MisfireGrace: &zero}
+	s, err := svc.Create(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cs.last(t)["misfire-grace"]; !ok || got != float64(0) {
+		t.Errorf("create sent misfire-grace %v, want 0", got)
+	}
+	if s.MisfireGrace != nil {
+		t.Errorf("an API without the attribute read as a limit of %d", *s.MisfireGrace)
+	}
+	opts.MisfireGrace = nil
+	if _, err := svc.Create(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cs.last(t)["misfire-grace"]; ok {
+		t.Errorf("create sent misfire-grace %v for no limit set", got)
+	}
+}

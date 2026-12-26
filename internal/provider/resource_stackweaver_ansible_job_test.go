@@ -59,7 +59,36 @@ func TestPlatformAnsibleJobPlacementSchema(t *testing.T) {
 // state holding the launch inputs.
 func platformAnsibleJobTestRead(t *testing.T, placement string) tfsdk.State {
 	t.Helper()
-	return platformAnsibleJobTestReadWith(t, placement, "")
+	return platformAnsibleJobTestReadWith(t, placement, "", "")
+}
+
+// platformAnsibleJobTestReadWith reads a job that also holds attributes and relationships, JSON
+// members with a leading comma.
+func platformAnsibleJobTestReadWith(t *testing.T, placement, attributes, relationships string) tfsdk.State {
+	t.Helper()
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"source-commit":"abc123","placement":` + placement + attributes + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}` + relationships + `}}}`
+	})
+	r, ok := NewAnsibleJobResource().(*resourceStackweaverAnsibleJob)
+	if !ok {
+		t.Fatal("NewAnsibleJobResource does not return *resourceStackweaverAnsibleJob")
+	}
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
+	s := platformAnsibleJobTestSchema(t)
+	prior := platformAdminTestValue(t, s, map[string]tftypes.Value{
+		"id":                  tftypes.NewValue(tftypes.String, "j-1"),
+		"job_template_id":     tftypes.NewValue(tftypes.String, "jt-1"),
+		"wait_for_completion": tftypes.NewValue(tftypes.Bool, true),
+	})
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: prior}}
+	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: prior}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read: %v", resp.Diagnostics)
+	}
+	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/ansible/jobs/j-1" {
+		t.Fatalf("requests = %v", got)
+	}
+	return resp.State
 }
 
 func TestPlatformAnsibleJobPlacement(t *testing.T) {
@@ -92,6 +121,29 @@ func TestPlatformAnsibleJobPlacement(t *testing.T) {
 	}
 	if v := platformStateValue[types.Int64](t, st, p.AtName("queue_cap")); v.IsNull() || v.ValueInt64() != 0 {
 		t.Errorf("placement.queue_cap = %s, want 0 (unlimited)", v)
+	}
+}
+
+// How a job was launched and the workflow run it belongs to are read from the job.
+func TestPlatformAnsibleJobLaunch(t *testing.T) {
+	for _, tt := range []struct {
+		name, attributes, relationships string
+		launchType, workflowJobID       types.String
+	}{
+		{"a workflow's job", `,"launch-type":"workflow"`, `,"workflow-job":{"data":{"id":"wj-1","type":"ansible-workflow-jobs"}}`,
+			types.StringValue("workflow"), types.StringValue("wj-1")},
+		{"a schedule's job", `,"launch-type":"scheduled"`, "", types.StringValue("scheduled"), types.StringNull()},
+		{"an API without them", "", "", types.StringNull(), types.StringNull()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st := platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, tt.attributes, tt.relationships)
+			if v := platformStateValue[types.String](t, st, path.Root("launch_type")); !v.Equal(tt.launchType) {
+				t.Errorf("launch_type = %s, want %s", v, tt.launchType)
+			}
+			if v := platformStateValue[types.String](t, st, path.Root("workflow_job_id")); !v.Equal(tt.workflowJobID) {
+				t.Errorf("workflow_job_id = %s, want %s", v, tt.workflowJobID)
+			}
+		})
 	}
 }
 
@@ -267,38 +319,9 @@ resource "stackweaver_ansible_job" "test" {
 	})
 }
 
-// platformAnsibleJobTestReadWith reads a job whose attributes also hold extra, JSON members with a
-// leading comma.
-func platformAnsibleJobTestReadWith(t *testing.T, placement, extra string) tfsdk.State {
-	t.Helper()
-	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
-		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"source-commit":"abc123","placement":` + placement + extra + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
-	})
-	r, ok := NewAnsibleJobResource().(*resourceStackweaverAnsibleJob)
-	if !ok {
-		t.Fatal("NewAnsibleJobResource does not return *resourceStackweaverAnsibleJob")
-	}
-	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
-	s := platformAnsibleJobTestSchema(t)
-	prior := platformAdminTestValue(t, s, map[string]tftypes.Value{
-		"id":                  tftypes.NewValue(tftypes.String, "j-1"),
-		"job_template_id":     tftypes.NewValue(tftypes.String, "jt-1"),
-		"wait_for_completion": tftypes.NewValue(tftypes.Bool, true),
-	})
-	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: prior}}
-	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: prior}}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("read: %v", resp.Diagnostics)
-	}
-	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/ansible/jobs/j-1" {
-		t.Fatalf("requests = %v", got)
-	}
-	return resp.State
-}
-
 // A job's time limit, where it was set and whether it stopped the job are read from the job.
 func TestPlatformAnsibleJobTimeLimit(t *testing.T) {
-	st := platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":true,"timeout-phase":"play"`)
+	st := platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":true,"timeout-phase":"play"`, "")
 	if v := platformStateValue[types.Int64](t, st, path.Root("timeout_seconds")); v.ValueInt64() != 60 {
 		t.Errorf("timeout_seconds = %s, want 60", v)
 	}
@@ -312,7 +335,7 @@ func TestPlatformAnsibleJobTimeLimit(t *testing.T) {
 		t.Errorf("timeout_phase = %s, want play", v)
 	}
 
-	st = platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":false,"timeout-phase":""`)
+	st = platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":false,"timeout-phase":""`, "")
 	if v := platformStateValue[types.Bool](t, st, path.Root("timed_out")); v.IsNull() || v.ValueBool() {
 		t.Errorf("timed_out = %s, want false", v)
 	}
@@ -455,4 +478,105 @@ resource "stackweaver_ansible_job" "test" {
 			},
 		},
 	})
+}
+
+// TestAccStackweaverAnsibleJob_launchType imports a job that a schedule's tick created and one that
+// a workflow's step created. The playbook has no repository, so neither job needs a launcher that
+// can run it: how a job was launched is stored when the job is created.
+func TestAccStackweaverAnsibleJob_launchType(t *testing.T) {
+	org := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION")[0]
+	name := testAccName("job-launch")
+	addr := "stackweaver_ansible_job.test"
+	related := func(jsonapiType, id string) map[string]any {
+		return map[string]any{"data": map[string]any{"type": jsonapiType, "id": id}}
+	}
+
+	project := testAccCreate(t, "/organizations/"+org+"/projects", "projects", map[string]any{"name": name}, nil, "/projects/%s")
+	inProject := related("projects", project)
+	playbook := testAccCreate(t, "/organizations/"+org+"/ansible/playbooks", "ansible-playbooks",
+		map[string]any{"name": name, "playbook-path": "site.yml"}, map[string]any{"project": inProject}, "/ansible/playbooks/%s")
+	inventory := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": name, "inventory-type": "static"}, map[string]any{"project": inProject}, "/ansible/inventories/%s")
+	template := testAccCreate(t, "/organizations/"+org+"/ansible/job-templates", "ansible-job-templates",
+		map[string]any{"name": name}, map[string]any{
+			"project": inProject, "playbook": related("ansible-playbooks", playbook), "inventory": related("ansible-inventories", inventory),
+		}, "/ansible/job-templates/%s")
+
+	// wait returns the first non-empty answer of read.
+	wait := func(what string, read func() string) string {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+			if got := read(); got != "" {
+				return got
+			}
+		}
+		t.Fatalf("%s: nothing after two minutes", what)
+		return ""
+	}
+	// imported imports the job, checks it and deletes it with the state.
+	imported := func(job string, check tfresource.TestCheckFunc) {
+		t.Helper()
+		config := fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_job" "test" {
+  job_template_id = %q
+}
+`, org, template)
+		tfresource.Test(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: testAccStackweaverProviders(),
+			Steps: []tfresource.TestStep{
+				{Config: config, ResourceName: addr, ImportState: true, ImportStateId: job, ImportStatePersist: true},
+				{RefreshState: true, Check: check},
+			},
+		})
+	}
+
+	schedule := testAccCreate(t, "/organizations/"+org+"/ansible/schedules", "schedules",
+		map[string]any{"name": name, "schedule-type": "job_template", "job-template-id": template, "cron-expression": "* * * * *", "timezone": "UTC"},
+		nil, "/ansible/schedules/%s")
+	scheduled := wait("a job of the schedule", func() string {
+		return testAccFirstID(testAccAPI(t, http.MethodGet, "/projects/"+project+"/ansible/jobs", nil))
+	})
+	testAccAPI(t, http.MethodDelete, "/ansible/schedules/"+schedule, nil)
+	imported(scheduled, tfresource.ComposeAggregateTestCheckFunc(
+		tfresource.TestCheckResourceAttr(addr, "launch_type", "scheduled"),
+		tfresource.TestCheckNoResourceAttr(addr, "workflow_job_id"),
+	))
+
+	workflow := testAccCreate(t, "/organizations/"+org+"/ansible/workflows", "ansible-workflows",
+		map[string]any{"name": name}, map[string]any{"project": inProject}, "/ansible/workflows/%s")
+	testAccAPI(t, http.MethodPost, "/ansible/workflows/"+workflow+"/nodes", map[string]any{"data": map[string]any{
+		"type": "ansible-workflow-nodes", "attributes": map[string]any{"node-type": "job_template", "identifier": "only"},
+		"relationships": map[string]any{"job-template": related("ansible-job-templates", template)},
+	}})
+	run := testAccDataString(testAccAPI(t, http.MethodPost, "/ansible/workflows/"+workflow+"/launch", nil), "id")
+	job := wait("the run's job", func() string {
+		return testAccFirstID(testAccAPI(t, http.MethodGet, "/projects/"+project+"/ansible/jobs", nil))
+	})
+	// A workflow is deleted once its run has ended.
+	wait("the end of the run", func() string {
+		status, _ := testAccAttribute(testAccAPI(t, http.MethodGet, "/ansible/workflow-jobs/"+run, nil), "status").(string)
+		if status == "pending" || status == "running" {
+			return ""
+		}
+		return status
+	})
+	imported(job, tfresource.ComposeAggregateTestCheckFunc(
+		tfresource.TestCheckResourceAttr(addr, "launch_type", "workflow"),
+		tfresource.TestCheckResourceAttr(addr, "workflow_job_id", run),
+	))
+}
+
+// testAccFirstID is the ID of a collection's first resource, or "" when it is empty.
+func testAccFirstID(doc map[string]any) string {
+	data, _ := doc["data"].([]any)
+	if len(data) == 0 {
+		return ""
+	}
+	first, _ := data[0].(map[string]any)
+	id, _ := first["id"].(string)
+	return id
 }

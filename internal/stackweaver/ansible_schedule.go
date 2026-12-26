@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // scheduleResourceType is the JSON:API `type` member the backend requires on a
@@ -28,8 +29,8 @@ const scheduleResourceType = "schedules"
 //     and the date window.
 //   - Update sends a "schedules" document whose attributes are the in-place
 //     updatable ones (name, description, cron-expression, timezone, config,
-//     start-date-time, end-date-time). Each is optional and an omitted one is left
-//     as it is, a null date is cleared; the type and target cannot change in
+//     start-date-time, end-date-time, misfire-grace). Each is optional and an omitted one
+//     is left as it is, a null date is cleared, a null misfire-grace is the default again; the type and target cannot change in
 //     place (they are ForceNew).
 //   - Create, Read and Update all answer a "schedules" resource object
 //     (formatScheduleResponse), decoded into the one AnsibleSchedule model.
@@ -79,9 +80,9 @@ type AnsibleSchedule struct {
 	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
 	LastWorkItemID string
 	LastRunError   string
-	// LastSkippedAt is when the timer last skipped an occurrence of a workflow schedule, and
-	// LastSkipReason why: previous_occurrence_queued or queue_full. Both are empty when it skipped none
-	// and when the caller may not read the workflow's runs.
+	// LastSkippedAt is when the schedule last skipped an occurrence, and LastSkipReason why: late,
+	// previous_occurrence_queued or queue_full. Both are empty when it skipped none and, for a workflow
+	// schedule, when the caller may not read the workflow's runs.
 	LastSkippedAt  string
 	LastSkipReason string
 	// RelatesWorkflow is whether the read carried last-run-followed, which every schedule read from
@@ -89,6 +90,9 @@ type AnsibleSchedule struct {
 	// tell a deleted workflow from an API that never names one. The run attributes cannot tell: they are
 	// left out once the workflow is deleted, or when the caller may not read its runs.
 	RelatesWorkflow bool
+	// MisfireGrace is how many seconds late the scheduler may reach an occurrence and still launch
+	// it, 0 for no limit; nil from an API that does not return it.
+	MisfireGrace *int
 }
 
 // AnsibleScheduleCreateOptions are the fields accepted on create. Organization is
@@ -113,6 +117,9 @@ type AnsibleScheduleCreateOptions struct {
 	// API applies its default (enabled). An API whose list meta does not name status in
 	// schedule-create-attributes ignores it (CreateAttributes).
 	Status string
+	// MisfireGrace is the limit on lateness in seconds, 0 for none; nil leaves it out, so the API
+	// applies its default. An older API ignores it, as it does Status.
+	MisfireGrace *int
 }
 
 // AnsibleScheduleUpdateOptions are the in-place-updatable fields (a nil pointer /
@@ -127,6 +134,10 @@ type AnsibleScheduleUpdateOptions struct {
 	// sent as null. A nil pointer leaves the date as it is.
 	StartDateTime *string
 	EndDateTime   *string
+	// MisfireGrace sets the limit on lateness; ResetMisfireGrace sends null instead, which returns the
+	// schedule to the API's default.
+	MisfireGrace      *int
+	ResetMisfireGrace bool
 }
 
 // scheduleCreateRequest is the JSON:API create envelope.
@@ -154,6 +165,7 @@ type scheduleCreateAttributes struct {
 	EndDateTime       string                 `json:"end-date-time,omitempty"`
 	Config            map[string]interface{} `json:"config,omitempty"`
 	Status            string                 `json:"status,omitempty"`
+	MisfireGrace      *int                   `json:"misfire-grace,omitempty"`
 }
 
 // scheduleUpdateAttributes are the attributes of the update document
@@ -167,6 +179,8 @@ type scheduleUpdateAttributes struct {
 	Config         *map[string]interface{} `json:"config,omitempty"`
 	StartDateTime  *scheduleDate           `json:"start-date-time,omitempty"`
 	EndDateTime    *scheduleDate           `json:"end-date-time,omitempty"`
+	// MisfireGrace holds the number to store, or null for the default again.
+	MisfireGrace json.RawMessage `json:"misfire-grace,omitempty"`
 }
 
 // scheduleDate is a date in an update document: an empty value is sent as null, which clears the
@@ -202,6 +216,12 @@ func newScheduleUpdateAttributes(o AnsibleScheduleUpdateOptions) scheduleUpdateA
 		d := scheduleDate(*o.EndDateTime)
 		a.EndDateTime = &d
 	}
+	switch {
+	case o.ResetMisfireGrace:
+		a.MisfireGrace = json.RawMessage("null")
+	case o.MisfireGrace != nil:
+		a.MisfireGrace = strconv.AppendInt(nil, int64(*o.MisfireGrace), 10)
+	}
 	return a
 }
 
@@ -231,6 +251,7 @@ type scheduleJSONAPIResource struct {
 		InventoryID    string         `json:"inventory-id"`
 		// LastRunFollowed is read for its presence alone (AnsibleSchedule.RelatesWorkflow).
 		LastRunFollowed *bool `json:"last-run-followed"`
+		MisfireGrace    *int  `json:"misfire-grace"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -280,6 +301,7 @@ func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 		LastSkipReason:  r.Attributes.LastSkipReason,
 		InventoryID:     r.Attributes.InventoryID,
 		RelatesWorkflow: r.Attributes.LastRunFollowed != nil,
+		MisfireGrace:    r.Attributes.MisfireGrace,
 	}
 	if r.Relationships.Workflow.Data != nil {
 		s.WorkflowID = r.Relationships.Workflow.Data.ID
@@ -329,6 +351,7 @@ func (s *AnsibleSchedulesService) Create(ctx context.Context, options AnsibleSch
 				EndDateTime:       options.EndDateTime,
 				Config:            options.Config,
 				Status:            options.Status,
+				MisfireGrace:      options.MisfireGrace,
 			},
 		},
 	})

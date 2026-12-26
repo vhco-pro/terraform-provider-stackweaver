@@ -69,6 +69,8 @@ type modelStackweaverAnsibleJob struct {
 	TimeoutLevel      types.String `tfsdk:"timeout_level"`
 	TimedOut          types.Bool   `tfsdk:"timed_out"`
 	TimeoutPhase      types.String `tfsdk:"timeout_phase"`
+	LaunchType        types.String `tfsdk:"launch_type"`
+	WorkflowJobID     types.String `tfsdk:"workflow_job_id"`
 	Placement         types.Object `tfsdk:"placement"`
 	WaitingFor        types.List   `tfsdk:"waiting_for"`
 }
@@ -186,6 +188,14 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 			},
 			"timeout_phase": schema.StringAttribute{
 				Description: "What had run for the whole time limit when the job was stopped: job or play. Null unless timed_out is true.",
+				Computed:    true,
+			},
+			"launch_type": schema.StringAttribute{
+				Description: "How the job was launched: manual, relaunch, scheduled, workflow, webhook or callback. A job this resource launches is manual. Null when Stackweaver does not say.",
+				Computed:    true,
+			},
+			"workflow_job_id": schema.StringAttribute{
+				Description: "ID of the workflow run the job belongs to. Null for a job that no workflow launched.",
 				Computed:    true,
 			},
 			"placement": schema.SingleNestedAttribute{
@@ -406,6 +416,8 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		TimeoutLevel:      stringOrNull(job.TimeoutLevel),
 		TimedOut:          types.BoolPointerValue(job.TimedOut),
 		TimeoutPhase:      stringOrNull(job.TimeoutPhase),
+		LaunchType:        stringOrNull(job.LaunchType),
+		WorkflowJobID:     stringOrNull(job.WorkflowJobID),
 		Placement:         placement,
 		WaitingFor:        waitingFor,
 	}
