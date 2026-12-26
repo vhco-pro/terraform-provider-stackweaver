@@ -93,8 +93,10 @@ The following arguments are supported:
   inventory.
 * `vcs_repository` - (Optional) Full name of the repository, in `"owner/repo"`
   form, for a `vcs` inventory.
-* `vcs_branch` - (Optional) Branch to pull for a `vcs` inventory. Defaults to
-  `main`.
+* `vcs_branch` - (Optional) Branch to pull for a `vcs` inventory. Left out,
+  Stackweaver stores the repository's default branch when the inventory is
+  created and when `vcs_repository` changes. Removing it later keeps the stored
+  branch.
 * `inventory_path` - (Optional) Path to the inventory file within the repository
   for a `vcs` inventory.
 * `identity_binding_id` - (Optional) ID of the identity binding the inventory's

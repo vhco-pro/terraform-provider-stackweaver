@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-provider-tfe/internal/provider/planmodifiers"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -150,10 +151,12 @@ func (r *resourceStackweaverAnsiblePlaybook) Schema(_ context.Context, _ resourc
 				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_branch": schema.StringAttribute{
-				Description: "Branch to pull. Defaults to \"main\".",
+				Description: "Branch to pull. Left out, the default branch of the repository, read when the resource is created and when vcs_repository changes.",
 				Optional:    true,
 				Computed:    true,
-				Default:     stringdefault.StaticString("main"),
+				PlanModifiers: []planmodifier.String{
+					planmodifiers.KeepStateWhileUnchanged("vcs_repository"),
+				},
 			},
 			"playbook_path": schema.StringAttribute{
 				Description: "Path to the playbook file within the repository. Defaults to \"site.yml\".",

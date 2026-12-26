@@ -50,7 +50,7 @@ marshalling; confirm exact keys against the handler at implement time.
 | `source` | string | Optional | no | `""` | no | deprecated for VCS inventories; plugin config / legacy VCS URL |
 | `vcs_connection_id` | string (uuid) | Optional | no | - | no | `relationships.vcs_connection`; GitHub-App VCS connection |
 | `vcs_repository` | string | Optional | no | `""` | no | `"owner/repo"` (type `vcs`) |
-| `vcs_branch` | string | Optional+Computed | no | `main` | no | |
+| `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes |
 | `inventory_path` | string | Optional | no | `""` | no | path to inventory file within the repo |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the binding the inventory's file syncs run as. Only `type = vcs` accepts it: setting it with another type is a plan-time error that opens with the API's exact sentence ("identity-binding-id is set only on an inventory of type vcs; every file sync, of any inventory type, inherits the binding of its project or organization") and then names `identity_binding_id`. Null inherits from the project or organization An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `source_vars` | string | Optional | no | `""` | no | constructed: YAML compose/groups/keyed_groups rules |
@@ -98,8 +98,9 @@ schedule may target the inventory; null when the API does not report it. Also on
 1. `apply` of `{organization, name, type="static"}` creates the inventory; `id`, `organization`,
    `name`, `type`, `variables` round-trip into state.
 2. Re-`plan` after apply shows **no drift** - the computed sync fields (`last_sync_*`) and
-   `created_at`/`updated_at` must not produce a perpetual diff; `variables`/`vcs_branch`/`type`/
-   `constructed_cache_timeout` settle to their defaults (`{}`/`main`/`static`/`0`) when omitted.
+   `created_at`/`updated_at` must not produce a perpetual diff; `variables`/`type`/
+   `constructed_cache_timeout` settle to their defaults (`{}`/`static`/`0`) when omitted; an omitted
+   `vcs_branch` reads what the platform stored.
 3. Updating `name`/`description`/`variables`/`vcs_*`/`inventory_path`/`source_vars`/
    `constructed_limit`/`constructed_cache_timeout` applies **in place**.
 4. Changing `type` or `organization`, or setting `project_id` to a different project, forces
