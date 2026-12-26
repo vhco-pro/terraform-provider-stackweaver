@@ -27,11 +27,9 @@ Model: `core/models/ansible_inventory.go` (`AnsibleInventory`, ~line 47).
 
 **Envelope is a JSON:API-style wrapper, not the plain model JSON of `stackweaver_ansible_playbook`.**
 Requests wrap attributes as `{"data":{"type":"...","attributes":{...},"relationships":{...}}}` and the
-attribute keys are **mixed-case** (verified in `handlers/ansible/inventories.go`
-`CreateInventoryRequest`/`UpdateInventoryRequest`): snake_case for most fields
-(`name`, `description`, `source`, `variables`, `vcs_repository`, `vcs_branch`, `inventory_path`) but
-**kebab-case** for the type/constructed group (`inventory-type`, `source-vars`, `constructed-limit`,
-`constructed-cache-timeout`, `input-inventory-ids`). The model's `type` field is keyed `inventory-type`
+attribute keys are **kebab-case** (`inventory-type`, `vcs-repository`, `vcs-branch`, `inventory-path`,
+`source-vars`, `constructed-limit`, `constructed-cache-timeout`, `input-inventory-ids`); the API refuses a
+member it does not know. The model's `type` field is keyed `inventory-type`
 in the attributes object (to avoid clashing with the JSON:API `data.type`). `project_id` and
 `vcs_connection_id` are passed as **relationships**, not attributes. The native client owns this
 marshalling; confirm exact keys against the handler at implement time.
@@ -71,9 +69,9 @@ marshalling; confirm exact keys against the handler at implement time.
 ## Wire contract
 
 - **Create:** `POST /organizations/:name/ansible/inventories` - envelope
-  `{"data":{"attributes":{"name","description","inventory-type","source","variables","vcs_repository",
-  "vcs_branch","inventory_path","source-vars","constructed-limit","constructed-cache-timeout",
-  "input-inventory-ids"},"relationships":{"project":{"data":{"id"}},"vcs_connection":{"data":{"id"}}}}}`.
+  `{"data":{"attributes":{"name","description","inventory-type","source","variables","vcs-repository",
+  "vcs-branch","inventory-path","source-vars","constructed-limit","constructed-cache-timeout",
+  "input-inventory-ids"},"relationships":{"project":{"data":{"id"}},"vcs-connection":{"data":{"type","id"}}}}}`.
   `name` is `binding:"required"`. Org taken from the `:name` path segment. `identity-binding-id` is
   added only when the inventory's type is `vcs` and a binding is set; the API refuses the key on any
   other type, even as null.
@@ -88,7 +86,7 @@ marshalling; confirm exact keys against the handler at implement time.
   inventory. Optional resource action, not a lifecycle requirement.
 - **Exports (read-only, not resource state):** `GET /ansible/inventories/:id/ini`,
   `GET /ansible/inventories/:id/json` - rendered inventory formats (data-source / import aid only).
-- **Envelope:** JSON:API-style wrapper with mixed snake/kebab attribute keys (see Client approach).
+- **Envelope:** JSON:API-style wrapper with kebab-case attribute keys (see Client approach).
   Response envelope is `{"data":{...},"meta":{"pagination":{...}}}` for List. Native client owns marshalling.
 
 **Update rule (#63, #83).** An update sends only the attributes whose planned value differs from prior state, a configured, unchanged one included. After the PATCH, every attribute the plan knew keeps its planned value in state and the response supplies only planned-unknown ones, so the apply matches the plan; the next refresh shows a concurrent change to an unsent attribute as drift (`keepKnownPlanned`, `stackweaver_changed_only.go`). Proven by `TestJobTemplateUpdateSendsOnlyChanged`, `TestInventoryUpdateSendsOnlyChanged`, `TestScheduleUpdateSendsOnlyChanged` and the saved-plan acceptance tests `TestAccStackweaverAnsibleColumnScoped_*`.
@@ -113,6 +111,24 @@ such setting: it reads as null, and an apply that sets the argument fails with "
 Stackweaver approves a credential for the repository the inventory names: a create or update that attaches one,
 or changes the source of an inventory that keeps one, answers 422 when the VCS connection cannot read that
 repository, and the apply fails with that message.
+
+**Older names (michielvha/stackweaver#1459).** An API before the kebab-case names answers `vcs_repository`,
+`vcs_branch`, `inventory_path` and `vcs_connection_id` and ignores the current names. Both leave out an empty
+member, so a missing current name proves nothing. An old name in the answer does: an older API answers
+`vcs_branch` even for an inventory without a repository. A read of a VCS inventory with an old name, or of any
+inventory whose repository, path or connection has one, is an error (`ErrInventoryNames`), so nothing is planned
+from it (`TestInventoryReadRefusesOlderNames`).
+
+**Source as sent.** A create or update compares the connection, repository, branch and path it sent with the
+answer, before the plan reaches the state. An answer with an old name, or without a value that was sent, fails
+with "The source of the inventory was not stored". An answer with another value fails with "The source of the
+inventory was not stored as sent". An empty branch is not compared, because Stackweaver answers it with the
+default branch (`TestInventoryUpdateChecksTheSource`).
+
+**Removing the connection.** Leaving `vcs_connection_id` out keeps the connection. An explicit `""` on a `vcs`
+inventory that has one fails at plan, or at apply before any request when the value was unknown at plan, because
+the API refuses a null `vcs-connection` there. On an inventory of another type `""` sends `{"data": null}`,
+which detaches it (`TestInventoryEmptyConnection`, `TestInventoryUpdateDetachesConnection`).
 
 **Branch with a new repository.** Stackweaver reads the default branch when an update names a new repository and
 no branch. An update that changes `vcs_repository` therefore sends a configured `vcs_branch` also when it did
@@ -151,6 +167,10 @@ not change (`branchForUpdate`, `TestBranchForUpdate`).
     plan (`TestAccStackweaverAnsibleInventory_credential`, `TestInventoryCredential`,
     `TestInventoryCredentialIgnored`). An apply that keeps it for a repository Stackweaver cannot read fails and
     leaves the inventory as it was (`TestAccStackweaverAnsibleInventory_credentialRepository`).
+12. State that provider 0.23.0 wrote for a `vcs` inventory with a connection, repository, branch and path plans no
+    change after the upgrade of both Stackweaver and the provider (`TestInventoryUpgradeFromV0230`).
+13. `vcs_connection_id = ""` on a `vcs` inventory with a connection fails at plan and leaves the connection
+    (`TestAccStackweaverAnsibleInventory_emptyConnection`).
 
 ## Runtime criterion
 

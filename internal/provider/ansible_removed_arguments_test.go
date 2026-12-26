@@ -38,6 +38,7 @@ var keptWhenRemoved = map[string]map[string]string{
 		"retention_days":          "left out, the provider never writes it (ansible-resources-api-parity, R-18 F-01)",
 		"ask_variables_on_launch": launchPromptKept, "ask_limit_on_launch": launchPromptKept,
 		"ask_tags_on_launch": launchPromptKept, "ask_skip_tags_on_launch": launchPromptKept,
+		"ask_source_mode_on_launch": "left out, it keeps the value Stackweaver holds, as the other launch prompts do",
 	},
 	"stackweaver_ansible_job_template_variable": {
 		"description": "the API ignores an empty description on an update, so it cannot be cleared",

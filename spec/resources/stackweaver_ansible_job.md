@@ -67,6 +67,7 @@ that server change.
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
 | `hosts_ok` / `hosts_changed` / `hosts_failed` / `hosts_unreachable` | int | Computed | - | - | no | recap stats (optional to surface) |
 | `source_commit` | string | Computed | - | - | no | from `source-commit`: the commit of the playbook snapshot the job is bound to; empty until the job is bound, which can be after launch when the job waits for a capture, and for ad hoc jobs; a job canceled or refused before its play started names it too (michielvha/stackweaver#1616) |
+| `callback_address` | string | Computed | - | - | no | from `callback-address`: the address of the provisioning callback that started the job; empty for any other job, null from an API without it |
 | `timeout_seconds` | int | Computed | - | - | no | from `timeout-seconds`: the time limit fixed at launch; null from an API without it |
 | `timeout_level` | string | Computed | - | - | no | from `timeout-level`: `job-template`, `project`, `organization`, `deployment` or `maximum`; null when the API answers it empty or not at all |
 | `timed_out` | bool | Computed | - | - | no | from `timed-out`: the limit stopped the job; null from an API without it, never `false` |
@@ -75,6 +76,8 @@ that server change.
 | `workflow_job_id` | string | Computed | - | - | no | from the `workflow-job` relationship: the workflow run the job belongs to; null for any other job |
 | `placement` | object | Computed | - | - | no | where the job was placed: the placement record `attempt`, `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`, `queue_cap`, `queue_in_flight`, `queue_position` (the queue fields null off a hosted pool; a null `queue_cap` never reads as 0). From the job's `placement` attribute. `queue_reason` exists only inside `placement`, with no top-level copy |
 | `waiting_for` | list(string) | Computed | - | - | no | from `waiting-for`: `inventory-refresh`, `playbook-capture`, `template-job`, `template-disabled`, `launcher`; empty when the job waits for nothing and on an API that does not report it. Only the read of one job reports it, so a create without the wait reads the job once |
+| `artifacts` | string (JSON) | Computed | - | - | yes | from `artifacts`: what the play published with `set_stats`, compacted and otherwise as the API answers it, so a number keeps every digit; `{}` whenever `artifacts-hidden` is true, whatever the answer holds; null from an API without it |
+| `artifacts_hidden` / `artifacts_dropped` | bool | Computed | - | - | no | from `artifacts-hidden` and `artifacts-dropped`; null from an API without them, never `false` |
 
 Everything that defines the launch is **ForceNew**: a job is immutable, so changing any input means a
 new launch (a new resource), never an in-place mutation.
@@ -157,6 +160,12 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
 13. **Launch type:** an imported job that a schedule's tick created reads `launch_type` `scheduled` and
     no `workflow_job_id`; the job of a workflow's step reads `workflow` and the ID of its run
     (`TestAccStackweaverAnsibleJob_launchType`).
+14. **Artifacts:** a job whose play published one value reads it in `artifacts`; one whose play marked it as
+    not to be logged reads `{}` and `artifacts_hidden` true (`TestAccStackweaverAnsibleJob_artifacts`). An
+    answer that is hidden and still holds values is stored as `{}` (`TestPlatformAnsibleJobArtifacts`), and
+    `artifacts` is sensitive (`TestArtifactsAreSensitive`).
+15. **Callback address:** an imported job that a provisioning callback started reads the caller's
+    address (`TestAccStackweaverAnsibleJob_callbackAddress`).
 
 ## Runtime criterion
 

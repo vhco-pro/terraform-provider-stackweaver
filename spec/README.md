@@ -240,6 +240,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_vcs_playbook_files` | playbook discovery in a repo |
 | `stackweaver_ansible_inventory` | one inventory by id, with `sync_schedulable` ([spec](./data-sources/stackweaver_ansible_inventory.md)) |
 | `stackweaver_ansible_inventory_syncs` | inventory sync history |
+| `stackweaver_ansible_workflow_job` | one run of a workflow with its steps and the names of the values each was given ([spec](./data-sources/stackweaver_ansible_workflow_job.md)) |
 | `stackweaver_ansible_collections` | pre-installed Galaxy collections (search is a backend stub) |
 | `stackweaver_ansible_adhoc_modules` | effective org ad-hoc allowlist |
 | `stackweaver_webhook_events` | VCS webhook delivery log |

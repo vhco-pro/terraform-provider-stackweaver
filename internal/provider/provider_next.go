@@ -169,6 +169,7 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewVCSYamlFilesDataSource,
 		NewAnsibleVCSPlaybookFilesDataSource,
 		NewAnsibleInventorySyncsDataSource,
+		NewAnsibleWorkflowJobDataSource,
 		NewAnsibleCollectionsDataSource,
 		NewAnsibleAdHocModulesDataSource,
 		NewWebhookEventsDataSource,

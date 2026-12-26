@@ -48,43 +48,44 @@ type resourceStackweaverAnsibleJobTemplate struct {
 
 // modelStackweaverAnsibleJobTemplate maps the resource schema to a struct.
 type modelStackweaverAnsibleJobTemplate struct {
-	ID                   types.String  `tfsdk:"id"`
-	Organization         types.String  `tfsdk:"organization"`
-	ProjectID            types.String  `tfsdk:"project_id"`
-	PlaybookID           types.String  `tfsdk:"playbook_id"`
-	InventoryID          types.String  `tfsdk:"inventory_id"`
-	AgentPoolID          types.String  `tfsdk:"agent_pool_id"`
-	Name                 types.String  `tfsdk:"name"`
-	Description          types.String  `tfsdk:"description"`
-	ExtraVars            types.Dynamic `tfsdk:"extra_vars"`
-	Limit                types.String  `tfsdk:"limit"`
-	Tags                 types.String  `tfsdk:"tags"`
-	SkipTags             types.String  `tfsdk:"skip_tags"`
-	Verbosity            types.Int64   `tfsdk:"verbosity"`
-	Forks                types.Int64   `tfsdk:"forks"`
-	BecomeEnabled        types.Bool    `tfsdk:"become_enabled"`
-	DiffMode             types.Bool    `tfsdk:"diff_mode"`
-	JobType              types.String  `tfsdk:"job_type"`
-	AskJobTypeOnLaunch   types.Bool    `tfsdk:"ask_job_type_on_launch"`
-	AskDiffModeOnLaunch  types.Bool    `tfsdk:"ask_diff_mode_on_launch"`
-	AskVariablesOnLaunch types.Bool    `tfsdk:"ask_variables_on_launch"`
-	AskLimitOnLaunch     types.Bool    `tfsdk:"ask_limit_on_launch"`
-	AskTagsOnLaunch      types.Bool    `tfsdk:"ask_tags_on_launch"`
-	AskSkipTagsOnLaunch  types.Bool    `tfsdk:"ask_skip_tags_on_launch"`
-	Enabled              types.Bool    `tfsdk:"enabled"`
-	TimeoutSeconds       types.Int64   `tfsdk:"timeout_seconds"`
-	AllowSimultaneous    types.Bool    `tfsdk:"allow_simultaneous"`
-	RetentionDays        types.Int64   `tfsdk:"retention_days"`
-	JobSliceCount        types.Int64   `tfsdk:"job_slice_count"`
-	ScheduleEnabled      types.Bool    `tfsdk:"schedule_enabled"`
-	ScheduleCron         types.String  `tfsdk:"schedule_cron"`
-	AllowCallbacks       types.Bool    `tfsdk:"allow_callbacks"`
-	LaunchOnWebhook      types.Bool    `tfsdk:"launch_on_webhook"`
-	HostConfigKey        types.String  `tfsdk:"host_config_key"`
-	CreatedAt            types.String  `tfsdk:"created_at"`
-	UpdatedAt            types.String  `tfsdk:"updated_at"`
-	RunImageID           types.String  `tfsdk:"run_image_id"`
-	IdentityBindingID    types.String  `tfsdk:"identity_binding_id"`
+	ID                    types.String  `tfsdk:"id"`
+	Organization          types.String  `tfsdk:"organization"`
+	ProjectID             types.String  `tfsdk:"project_id"`
+	PlaybookID            types.String  `tfsdk:"playbook_id"`
+	InventoryID           types.String  `tfsdk:"inventory_id"`
+	AgentPoolID           types.String  `tfsdk:"agent_pool_id"`
+	Name                  types.String  `tfsdk:"name"`
+	Description           types.String  `tfsdk:"description"`
+	ExtraVars             types.Dynamic `tfsdk:"extra_vars"`
+	Limit                 types.String  `tfsdk:"limit"`
+	Tags                  types.String  `tfsdk:"tags"`
+	SkipTags              types.String  `tfsdk:"skip_tags"`
+	Verbosity             types.Int64   `tfsdk:"verbosity"`
+	Forks                 types.Int64   `tfsdk:"forks"`
+	BecomeEnabled         types.Bool    `tfsdk:"become_enabled"`
+	DiffMode              types.Bool    `tfsdk:"diff_mode"`
+	JobType               types.String  `tfsdk:"job_type"`
+	AskJobTypeOnLaunch    types.Bool    `tfsdk:"ask_job_type_on_launch"`
+	AskDiffModeOnLaunch   types.Bool    `tfsdk:"ask_diff_mode_on_launch"`
+	AskVariablesOnLaunch  types.Bool    `tfsdk:"ask_variables_on_launch"`
+	AskLimitOnLaunch      types.Bool    `tfsdk:"ask_limit_on_launch"`
+	AskTagsOnLaunch       types.Bool    `tfsdk:"ask_tags_on_launch"`
+	AskSkipTagsOnLaunch   types.Bool    `tfsdk:"ask_skip_tags_on_launch"`
+	AskSourceModeOnLaunch types.Bool    `tfsdk:"ask_source_mode_on_launch"`
+	Enabled               types.Bool    `tfsdk:"enabled"`
+	TimeoutSeconds        types.Int64   `tfsdk:"timeout_seconds"`
+	AllowSimultaneous     types.Bool    `tfsdk:"allow_simultaneous"`
+	RetentionDays         types.Int64   `tfsdk:"retention_days"`
+	JobSliceCount         types.Int64   `tfsdk:"job_slice_count"`
+	ScheduleEnabled       types.Bool    `tfsdk:"schedule_enabled"`
+	ScheduleCron          types.String  `tfsdk:"schedule_cron"`
+	AllowCallbacks        types.Bool    `tfsdk:"allow_callbacks"`
+	LaunchOnWebhook       types.Bool    `tfsdk:"launch_on_webhook"`
+	HostConfigKey         types.String  `tfsdk:"host_config_key"`
+	CreatedAt             types.String  `tfsdk:"created_at"`
+	UpdatedAt             types.String  `tfsdk:"updated_at"`
+	RunImageID            types.String  `tfsdk:"run_image_id"`
+	IdentityBindingID     types.String  `tfsdk:"identity_binding_id"`
 }
 
 // modelFromJobTemplate maps a native job template into the resource model. The
@@ -97,39 +98,40 @@ func modelFromJobTemplate(t *stackweaver.AnsibleJobTemplate, organization string
 	}
 
 	m := modelStackweaverAnsibleJobTemplate{
-		ID:                   types.StringValue(t.ID),
-		Organization:         types.StringValue(organization),
-		ProjectID:            types.StringValue(t.ProjectID),
-		PlaybookID:           types.StringValue(t.PlaybookID),
-		InventoryID:          types.StringValue(t.InventoryID),
-		Name:                 types.StringValue(t.Name),
-		Description:          types.StringValue(t.Description),
-		ExtraVars:            extraVars,
-		Limit:                types.StringValue(t.Limit),
-		Tags:                 types.StringValue(t.Tags),
-		SkipTags:             types.StringValue(t.SkipTags),
-		Verbosity:            types.Int64Value(int64(t.Verbosity)),
-		Forks:                types.Int64Value(int64(t.Forks)),
-		BecomeEnabled:        types.BoolValue(t.BecomeEnabled),
-		DiffMode:             types.BoolValue(t.DiffMode),
-		JobType:              types.StringValue(jobTypeOf(t)),
-		AskJobTypeOnLaunch:   types.BoolValue(t.AskJobTypeOnLaunch),
-		AskDiffModeOnLaunch:  types.BoolValue(t.AskDiffModeOnLaunch),
-		AskVariablesOnLaunch: types.BoolValue(t.AskVariablesOnLaunch),
-		AskLimitOnLaunch:     types.BoolValue(t.AskLimitOnLaunch),
-		AskTagsOnLaunch:      types.BoolValue(t.AskTagsOnLaunch),
-		AskSkipTagsOnLaunch:  types.BoolValue(t.AskSkipTagsOnLaunch),
-		Enabled:              types.BoolValue(t.Enabled),
-		TimeoutSeconds:       types.Int64Value(int64(t.TimeoutSeconds)),
-		AllowSimultaneous:    types.BoolValue(t.AllowSimultaneous),
-		JobSliceCount:        types.Int64Value(int64(t.JobSliceCount)),
-		ScheduleEnabled:      types.BoolValue(t.ScheduleEnabled),
-		ScheduleCron:         types.StringValue(t.ScheduleCron),
-		AllowCallbacks:       types.BoolValue(t.AllowCallbacks),
-		LaunchOnWebhook:      types.BoolValue(t.LaunchOnWebhook),
-		HostConfigKey:        types.StringValue(t.HostConfigKey),
-		CreatedAt:            types.StringValue(t.CreatedAt),
-		UpdatedAt:            types.StringValue(t.UpdatedAt),
+		ID:                    types.StringValue(t.ID),
+		Organization:          types.StringValue(organization),
+		ProjectID:             types.StringValue(t.ProjectID),
+		PlaybookID:            types.StringValue(t.PlaybookID),
+		InventoryID:           types.StringValue(t.InventoryID),
+		Name:                  types.StringValue(t.Name),
+		Description:           types.StringValue(t.Description),
+		ExtraVars:             extraVars,
+		Limit:                 types.StringValue(t.Limit),
+		Tags:                  types.StringValue(t.Tags),
+		SkipTags:              types.StringValue(t.SkipTags),
+		Verbosity:             types.Int64Value(int64(t.Verbosity)),
+		Forks:                 types.Int64Value(int64(t.Forks)),
+		BecomeEnabled:         types.BoolValue(t.BecomeEnabled),
+		DiffMode:              types.BoolValue(t.DiffMode),
+		JobType:               types.StringValue(jobTypeOf(t)),
+		AskJobTypeOnLaunch:    types.BoolValue(t.AskJobTypeOnLaunch),
+		AskDiffModeOnLaunch:   types.BoolValue(t.AskDiffModeOnLaunch),
+		AskVariablesOnLaunch:  types.BoolValue(t.AskVariablesOnLaunch),
+		AskLimitOnLaunch:      types.BoolValue(t.AskLimitOnLaunch),
+		AskTagsOnLaunch:       types.BoolValue(t.AskTagsOnLaunch),
+		AskSkipTagsOnLaunch:   types.BoolValue(t.AskSkipTagsOnLaunch),
+		AskSourceModeOnLaunch: types.BoolPointerValue(t.AskSourceModeOnLaunch),
+		Enabled:               types.BoolValue(t.Enabled),
+		TimeoutSeconds:        types.Int64Value(int64(t.TimeoutSeconds)),
+		AllowSimultaneous:     types.BoolValue(t.AllowSimultaneous),
+		JobSliceCount:         types.Int64Value(int64(t.JobSliceCount)),
+		ScheduleEnabled:       types.BoolValue(t.ScheduleEnabled),
+		ScheduleCron:          types.StringValue(t.ScheduleCron),
+		AllowCallbacks:        types.BoolValue(t.AllowCallbacks),
+		LaunchOnWebhook:       types.BoolValue(t.LaunchOnWebhook),
+		HostConfigKey:         types.StringValue(t.HostConfigKey),
+		CreatedAt:             types.StringValue(t.CreatedAt),
+		UpdatedAt:             types.StringValue(t.UpdatedAt),
 	}
 
 	// agent_pool_id is an optional relationship; keep it null
@@ -328,6 +330,15 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 			"ask_limit_on_launch":     launchPromptAttribute("the limit"),
 			"ask_tags_on_launch":      launchPromptAttribute("the tags"),
 			"ask_skip_tags_on_launch": launchPromptAttribute("the skip tags"),
+			"ask_source_mode_on_launch": schema.BoolAttribute{
+				Description: "Whether a launch may choose, for its one job, another playbook source than the playbook's own. " +
+					"Schedules and workflow nodes always use the playbook's own. " +
+					"Left out, it keeps the value Stackweaver holds. A new template, also one that replaces another, starts with it off. " +
+					"Null on a Stackweaver that does not support it.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the template is enabled. Defaults to true. (API projection of the inverted model field Disabled.)",
 				Optional:    true,
@@ -477,37 +488,38 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	}
 
 	options := stackweaver.AnsibleJobTemplateCreateOptions{
-		Organization:         plan.Organization.ValueString(),
-		ProjectID:            plan.ProjectID.ValueString(),
-		PlaybookID:           plan.PlaybookID.ValueString(),
-		InventoryID:          plan.InventoryID.ValueString(),
-		AgentPoolID:          plan.AgentPoolID.ValueString(),
-		Name:                 plan.Name.ValueString(),
-		Description:          plan.Description.ValueString(),
-		ExtraVars:            extraVars,
-		Limit:                plan.Limit.ValueString(),
-		Tags:                 plan.Tags.ValueString(),
-		SkipTags:             plan.SkipTags.ValueString(),
-		Verbosity:            int(plan.Verbosity.ValueInt64()),
-		Forks:                int64PtrFromPlan(plan.Forks),
-		BecomeEnabled:        plan.BecomeEnabled.ValueBool(),
-		DiffMode:             plan.DiffMode.ValueBool(),
-		JobType:              plannedJobType(plan.JobType),
-		AskJobTypeOnLaunch:   trueOnly(plan.AskJobTypeOnLaunch),
-		AskDiffModeOnLaunch:  trueOnly(plan.AskDiffModeOnLaunch),
-		AskVariablesOnLaunch: boolPtrFromPlan(plan.AskVariablesOnLaunch),
-		AskLimitOnLaunch:     boolPtrFromPlan(plan.AskLimitOnLaunch),
-		AskTagsOnLaunch:      boolPtrFromPlan(plan.AskTagsOnLaunch),
-		AskSkipTagsOnLaunch:  boolPtrFromPlan(plan.AskSkipTagsOnLaunch),
-		ScheduleEnabled:      plan.ScheduleEnabled.ValueBool(),
-		ScheduleCron:         plan.ScheduleCron.ValueString(),
-		Enabled:              boolPtrFromPlan(plan.Enabled),
-		TimeoutSeconds:       int(plan.TimeoutSeconds.ValueInt64()),
-		AllowSimultaneous:    plan.AllowSimultaneous.ValueBool(),
-		RetentionDays:        retentionForCreate(plan.RetentionDays),
-		JobSliceCount:        int64PtrFromPlan(plan.JobSliceCount),
-		RunImageID:           plan.RunImageID.ValueString(),
-		IdentityBindingID:    plan.IdentityBindingID.ValueString(),
+		Organization:          plan.Organization.ValueString(),
+		ProjectID:             plan.ProjectID.ValueString(),
+		PlaybookID:            plan.PlaybookID.ValueString(),
+		InventoryID:           plan.InventoryID.ValueString(),
+		AgentPoolID:           plan.AgentPoolID.ValueString(),
+		Name:                  plan.Name.ValueString(),
+		Description:           plan.Description.ValueString(),
+		ExtraVars:             extraVars,
+		Limit:                 plan.Limit.ValueString(),
+		Tags:                  plan.Tags.ValueString(),
+		SkipTags:              plan.SkipTags.ValueString(),
+		Verbosity:             int(plan.Verbosity.ValueInt64()),
+		Forks:                 int64PtrFromPlan(plan.Forks),
+		BecomeEnabled:         plan.BecomeEnabled.ValueBool(),
+		DiffMode:              plan.DiffMode.ValueBool(),
+		JobType:               plannedJobType(plan.JobType),
+		AskJobTypeOnLaunch:    trueOnly(plan.AskJobTypeOnLaunch),
+		AskDiffModeOnLaunch:   trueOnly(plan.AskDiffModeOnLaunch),
+		AskVariablesOnLaunch:  boolPtrFromPlan(plan.AskVariablesOnLaunch),
+		AskLimitOnLaunch:      boolPtrFromPlan(plan.AskLimitOnLaunch),
+		AskTagsOnLaunch:       boolPtrFromPlan(plan.AskTagsOnLaunch),
+		AskSkipTagsOnLaunch:   boolPtrFromPlan(plan.AskSkipTagsOnLaunch),
+		AskSourceModeOnLaunch: boolPtrFromPlan(plan.AskSourceModeOnLaunch),
+		ScheduleEnabled:       plan.ScheduleEnabled.ValueBool(),
+		ScheduleCron:          plan.ScheduleCron.ValueString(),
+		Enabled:               boolPtrFromPlan(plan.Enabled),
+		TimeoutSeconds:        int(plan.TimeoutSeconds.ValueInt64()),
+		AllowSimultaneous:     plan.AllowSimultaneous.ValueBool(),
+		RetentionDays:         retentionForCreate(plan.RetentionDays),
+		JobSliceCount:         int64PtrFromPlan(plan.JobSliceCount),
+		RunImageID:            plan.RunImageID.ValueString(),
+		IdentityBindingID:     plan.IdentityBindingID.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible job template %s", options.Name))
@@ -547,6 +559,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
 	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(jobTemplateSourceModeIgnored(plan, options.AskSourceModeOnLaunch, template)...)
 }
 
 // Read implements resource.Resource.
@@ -635,30 +648,31 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	// Only an attribute whose planned value differs from state is sent, a configured, unchanged one
 	// included, so a value another writer stored since the plan stays (#63).
 	options := stackweaver.AnsibleJobTemplateUpdateOptions{
-		Name:                 changedStringPtr(plan.Name, state.Name),
-		Description:          changedStringPtr(plan.Description, state.Description),
-		Limit:                changedStringPtr(plan.Limit, state.Limit),
-		Tags:                 changedStringPtr(plan.Tags, state.Tags),
-		SkipTags:             changedStringPtr(plan.SkipTags, state.SkipTags),
-		Verbosity:            changedIntPtr(plan.Verbosity, state.Verbosity),
-		Forks:                changedIntPtr(plan.Forks, state.Forks),
-		BecomeEnabled:        changedBoolPtr(plan.BecomeEnabled, state.BecomeEnabled),
-		DiffMode:             changedBoolPtr(plan.DiffMode, state.DiffMode),
-		JobType:              changedStringPtr(plan.JobType, state.JobType),
-		AskJobTypeOnLaunch:   changedBoolPtr(plan.AskJobTypeOnLaunch, state.AskJobTypeOnLaunch),
-		AskDiffModeOnLaunch:  changedBoolPtr(plan.AskDiffModeOnLaunch, state.AskDiffModeOnLaunch),
-		AskVariablesOnLaunch: changedBoolPtr(plan.AskVariablesOnLaunch, state.AskVariablesOnLaunch),
-		AskLimitOnLaunch:     changedBoolPtr(plan.AskLimitOnLaunch, state.AskLimitOnLaunch),
-		AskTagsOnLaunch:      changedBoolPtr(plan.AskTagsOnLaunch, state.AskTagsOnLaunch),
-		AskSkipTagsOnLaunch:  changedBoolPtr(plan.AskSkipTagsOnLaunch, state.AskSkipTagsOnLaunch),
-		ScheduleEnabled:      changedBoolPtr(plan.ScheduleEnabled, state.ScheduleEnabled),
-		ScheduleCron:         changedStringPtr(plan.ScheduleCron, state.ScheduleCron),
-		Enabled:              changedBoolPtr(plan.Enabled, state.Enabled),
-		TimeoutSeconds:       changedIntPtr(plan.TimeoutSeconds, state.TimeoutSeconds),
-		AllowSimultaneous:    changedBoolPtr(plan.AllowSimultaneous, state.AllowSimultaneous),
-		JobSliceCount:        changedIntPtr(plan.JobSliceCount, state.JobSliceCount),
-		AllowCallbacks:       changedBoolPtr(plan.AllowCallbacks, state.AllowCallbacks),
-		LaunchOnWebhook:      changedBoolPtr(plan.LaunchOnWebhook, state.LaunchOnWebhook),
+		Name:                  changedStringPtr(plan.Name, state.Name),
+		Description:           changedStringPtr(plan.Description, state.Description),
+		Limit:                 changedStringPtr(plan.Limit, state.Limit),
+		Tags:                  changedStringPtr(plan.Tags, state.Tags),
+		SkipTags:              changedStringPtr(plan.SkipTags, state.SkipTags),
+		Verbosity:             changedIntPtr(plan.Verbosity, state.Verbosity),
+		Forks:                 changedIntPtr(plan.Forks, state.Forks),
+		BecomeEnabled:         changedBoolPtr(plan.BecomeEnabled, state.BecomeEnabled),
+		DiffMode:              changedBoolPtr(plan.DiffMode, state.DiffMode),
+		JobType:               changedStringPtr(plan.JobType, state.JobType),
+		AskJobTypeOnLaunch:    changedBoolPtr(plan.AskJobTypeOnLaunch, state.AskJobTypeOnLaunch),
+		AskDiffModeOnLaunch:   changedBoolPtr(plan.AskDiffModeOnLaunch, state.AskDiffModeOnLaunch),
+		AskVariablesOnLaunch:  changedBoolPtr(plan.AskVariablesOnLaunch, state.AskVariablesOnLaunch),
+		AskLimitOnLaunch:      changedBoolPtr(plan.AskLimitOnLaunch, state.AskLimitOnLaunch),
+		AskTagsOnLaunch:       changedBoolPtr(plan.AskTagsOnLaunch, state.AskTagsOnLaunch),
+		AskSkipTagsOnLaunch:   changedBoolPtr(plan.AskSkipTagsOnLaunch, state.AskSkipTagsOnLaunch),
+		AskSourceModeOnLaunch: changedBoolPtr(plan.AskSourceModeOnLaunch, state.AskSourceModeOnLaunch),
+		ScheduleEnabled:       changedBoolPtr(plan.ScheduleEnabled, state.ScheduleEnabled),
+		ScheduleCron:          changedStringPtr(plan.ScheduleCron, state.ScheduleCron),
+		Enabled:               changedBoolPtr(plan.Enabled, state.Enabled),
+		TimeoutSeconds:        changedIntPtr(plan.TimeoutSeconds, state.TimeoutSeconds),
+		AllowSimultaneous:     changedBoolPtr(plan.AllowSimultaneous, state.AllowSimultaneous),
+		JobSliceCount:         changedIntPtr(plan.JobSliceCount, state.JobSliceCount),
+		AllowCallbacks:        changedBoolPtr(plan.AllowCallbacks, state.AllowCallbacks),
+		LaunchOnWebhook:       changedBoolPtr(plan.LaunchOnWebhook, state.LaunchOnWebhook),
 	}
 	if idChanged(plan.PlaybookID, state.PlaybookID) {
 		options.PlaybookID = plan.PlaybookID.ValueString()
@@ -691,6 +705,10 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 	template, err := svc.Update(ctx, id, options)
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating ansible job template", err.Error())
+		return
+	}
+	if d := jobTemplateSourceModeIgnored(plan, options.AskSourceModeOnLaunch, template); d.HasError() {
+		resp.Diagnostics.Append(d...)
 		return
 	}
 

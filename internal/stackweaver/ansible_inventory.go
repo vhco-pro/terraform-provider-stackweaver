@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,6 +16,12 @@ import (
 // inventoryResourceType is the JSON:API `type` member for an inventory, matching
 // the backend handler (handlers/ansible/inventories.go formatInventoryResponse).
 const inventoryResourceType = "ansible-inventories"
+
+// ErrInventoryNames is returned for a read of a VCS inventory from an API that names its repository,
+// branch, path and connection in snake_case. The client reads only the kebab-case names, so without the
+// error the inventory would look like one without a repository.
+var ErrInventoryNames = errors.New("this Stackweaver is older than the provider needs to read the repository of a VCS inventory. " +
+	"Upgrade Stackweaver, or go back to the provider version you used with it")
 
 // AnsibleInventoriesService is the native service for Ansible inventories. Unlike
 // the reference AnsiblePlaybooksService it is self-contained (constructed via
@@ -29,9 +36,9 @@ const inventoryResourceType = "ansible-inventories"
 //	Sync:   POST   /ansible/inventories/:id/actions/sync
 //	List:   GET    /organizations/:org/ansible/inventories
 //
-// The envelope is JSON:API-style with mixed snake/kebab attribute keys
-// (inventory-type, source-vars, constructed-*, input-inventory-ids); project and
-// vcs_connection are relationships.
+// The envelope is JSON:API with kebab-case members (inventory-type, vcs-repository,
+// input-inventory-ids); project and vcs-connection are relationships. The API refuses a member
+// it does not know.
 type AnsibleInventoriesService struct {
 	client *Client
 }
@@ -92,6 +99,13 @@ type AnsibleInventory struct {
 	// then the cloud credential a VCS inventory's file sync uses, or empty for none.
 	CredentialReported bool
 	CredentialID       string
+	// OlderNames is true when the response names a repository, branch, path or connection as an older API
+	// does. Such an API ignores the names this client sends. Every API leaves empty members out, so a
+	// response without any of them says nothing about its age.
+	OlderNames bool
+	// olderSource is true when one of those is more than the branch, which an older API answers for an
+	// inventory of every type.
+	olderSource bool
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -130,10 +144,12 @@ type AnsibleInventoryCreateOptions struct {
 // inventory-type is intentionally absent - the backend has no update path for it,
 // so type is ForceNew.
 type AnsibleInventoryUpdateOptions struct {
-	Name                    *string
-	Description             *string
-	Source                  *string
-	Variables               map[string]any
+	Name        *string
+	Description *string
+	Source      *string
+	Variables   map[string]any
+	// VCSConnectionID replaces the connection when non-nil; "" detaches it, which the API refuses for a
+	// vcs inventory.
 	VCSConnectionID         *string
 	VCSRepository           *string
 	VCSBranch               *string
@@ -164,10 +180,10 @@ type inventoryResource struct {
 		Type                    string        `json:"inventory-type"`
 		Source                  string        `json:"source"`
 		Variables               jsonVariables `json:"variables"`
-		VCSConnectionID         string        `json:"vcs_connection_id"`
-		VCSRepository           string        `json:"vcs_repository"`
-		VCSBranch               string        `json:"vcs_branch"`
-		InventoryPath           string        `json:"inventory_path"`
+		VCSConnectionID         string        `json:"vcs-connection-id"`
+		VCSRepository           string        `json:"vcs-repository"`
+		VCSBranch               string        `json:"vcs-branch"`
+		InventoryPath           string        `json:"inventory-path"`
 		SourceVars              string        `json:"source-vars"`
 		ConstructedLimit        string        `json:"constructed-limit"`
 		ConstructedCacheTimeout int64         `json:"constructed-cache-timeout"`
@@ -183,7 +199,12 @@ type inventoryResource struct {
 		RequireRefresh          *bool         `json:"require-refresh"`
 		CreatedAt               string        `json:"created-at"`
 		UpdatedAt               string        `json:"updated-at"`
-		InputInventories        []struct {
+		// The names of an older API, read only to recognise it.
+		OldVCSConnectionID *string `json:"vcs_connection_id"`
+		OldVCSRepository   *string `json:"vcs_repository"`
+		OldVCSBranch       *string `json:"vcs_branch"`
+		OldInventoryPath   *string `json:"inventory_path"`
+		InputInventories   []struct {
 			ID string `json:"id"`
 		} `json:"input-inventories"`
 	} `json:"attributes"`
@@ -225,7 +246,9 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		UpdateOnLaunch:          r.Attributes.UpdateOnLaunch,
 		UpdateCacheTimeout:      r.Attributes.UpdateCacheTimeout,
 		RequireRefresh:          r.Attributes.RequireRefresh,
+		olderSource:             r.Attributes.OldVCSConnectionID != nil || r.Attributes.OldVCSRepository != nil || r.Attributes.OldInventoryPath != nil,
 	}
+	inv.OlderNames = inv.olderSource || r.Attributes.OldVCSBranch != nil
 	if p := r.Relationships.Project; p != nil {
 		inv.ProjectReported = true
 		if p.Data != nil {
@@ -275,12 +298,12 @@ func setUpdateOnLaunch(attributes map[string]any, enabled *bool, timeout *int64)
 	}
 }
 
-// inventoryCredentialRelationship names the credential id, or none (null data) for "".
-func inventoryCredentialRelationship(id string) jsonAPIRelationship {
+// inventoryRelationship names the resource id of the given type, or none (null data) for "".
+func inventoryRelationship(resourceType, id string) jsonAPIRelationship {
 	if id == "" {
 		return jsonAPIRelationship{}
 	}
-	return jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "ansible-credentials", ID: id}}
+	return jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: resourceType, ID: id}}
 }
 
 // Create creates a new inventory under options.Organization.
@@ -305,13 +328,13 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 		attributes["variables"] = options.Variables
 	}
 	if options.VCSRepository != "" {
-		attributes["vcs_repository"] = options.VCSRepository
+		attributes["vcs-repository"] = options.VCSRepository
 	}
 	if options.VCSBranch != "" {
-		attributes["vcs_branch"] = options.VCSBranch
+		attributes["vcs-branch"] = options.VCSBranch
 	}
 	if options.InventoryPath != "" {
-		attributes["inventory_path"] = options.InventoryPath
+		attributes["inventory-path"] = options.InventoryPath
 	}
 	if options.SourceVars != "" {
 		attributes["source-vars"] = options.SourceVars
@@ -340,12 +363,12 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 		}
 	}
 	if options.VCSConnectionID != "" {
-		relationships["vcs_connection"] = jsonAPIRelationship{
+		relationships["vcs-connection"] = jsonAPIRelationship{
 			Data: &jsonAPIResourceRef{Type: "vcs-connections", ID: options.VCSConnectionID},
 		}
 	}
 	if options.CredentialID != "" {
-		relationships["credential"] = inventoryCredentialRelationship(options.CredentialID)
+		relationships["credential"] = inventoryRelationship("ansible-credentials", options.CredentialID)
 	}
 
 	reqBody, err := s.client.plain.Marshal(inventoryRequest{
@@ -381,7 +404,14 @@ func (s *AnsibleInventoriesService) Read(ctx context.Context, id string) (*Ansib
 		return nil, err
 	}
 
-	return s.decode(body)
+	inv, err := s.decode(body)
+	if err != nil {
+		return nil, err
+	}
+	if inv.olderSource || inv.OlderNames && inv.Type == "vcs" {
+		return nil, ErrInventoryNames
+	}
+	return inv, nil
 }
 
 // Update updates the inventory identified by id.
@@ -404,13 +434,13 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 		attributes["variables"] = options.Variables
 	}
 	if options.VCSRepository != nil {
-		attributes["vcs_repository"] = *options.VCSRepository
+		attributes["vcs-repository"] = *options.VCSRepository
 	}
 	if options.VCSBranch != nil {
-		attributes["vcs_branch"] = *options.VCSBranch
+		attributes["vcs-branch"] = *options.VCSBranch
 	}
 	if options.InventoryPath != nil {
-		attributes["inventory_path"] = *options.InventoryPath
+		attributes["inventory-path"] = *options.InventoryPath
 	}
 	if options.SourceVars != nil {
 		attributes["source-vars"] = *options.SourceVars
@@ -439,11 +469,11 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 		Attributes: attributes,
 	}
 	relationships := map[string]jsonAPIRelationship{}
-	if options.VCSConnectionID != nil && *options.VCSConnectionID != "" {
-		relationships["vcs_connection"] = jsonAPIRelationship{Data: &jsonAPIResourceRef{Type: "vcs-connections", ID: *options.VCSConnectionID}}
+	if options.VCSConnectionID != nil {
+		relationships["vcs-connection"] = inventoryRelationship("vcs-connections", *options.VCSConnectionID)
 	}
 	if options.CredentialID != nil {
-		relationships["credential"] = inventoryCredentialRelationship(*options.CredentialID)
+		relationships["credential"] = inventoryRelationship("ansible-credentials", *options.CredentialID)
 	}
 	data.Relationships = relationships
 

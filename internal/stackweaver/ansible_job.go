@@ -4,7 +4,9 @@
 package stackweaver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -64,6 +66,9 @@ type AnsibleJob struct {
 	// SourceCommit is the commit of the playbook snapshot the job ran; empty for ad hoc jobs and
 	// until the job's snapshot is fixed.
 	SourceCommit string
+	// CallbackAddress is the address of the provisioning callback that started the job, empty for any
+	// other job. Nil from an API without it.
+	CallbackAddress *string
 	// TimeoutSeconds is the time limit the job got at launch. Nil from an API without it.
 	TimeoutSeconds *int64
 	// TimeoutLevel is where the limit was set: job-template, project, organization, deployment, or
@@ -83,6 +88,16 @@ type AnsibleJob struct {
 	// WaitingFor is what keeps the job from starting. Only Read reports it, and an API that predates it
 	// reports nothing; both read as empty.
 	WaitingFor []string
+	// Artifacts is what the job's play published with set_stats, the JSON object as the API answers
+	// it, so that a number keeps every digit. An empty object when ArtifactsHidden is true, and an empty
+	// string from an API without it.
+	Artifacts string
+	// ArtifactsHidden reports that the play marked what it published as not to be logged. Nil from an
+	// API without it.
+	ArtifactsHidden *bool
+	// ArtifactsDropped reports that the play published data that was not kept. Nil from an API
+	// without it.
+	ArtifactsDropped *bool
 }
 
 // terminalJobStatuses are the statuses at which a job has stopped executing.
@@ -131,6 +146,7 @@ type jobResource struct {
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
 		SourceCommit     string                 `json:"source-commit"`
+		CallbackAddress  *string                `json:"callback-address"`
 		TimeoutSeconds   *int64                 `json:"timeout-seconds"`
 		TimeoutLevel     string                 `json:"timeout-level"`
 		TimedOut         *bool                  `json:"timed-out"`
@@ -138,6 +154,9 @@ type jobResource struct {
 		LaunchType       string                 `json:"launch-type"`
 		Placement        PlacementRecord        `json:"placement"`
 		WaitingFor       []string               `json:"waiting-for"`
+		Artifacts        json.RawMessage        `json:"artifacts"`
+		ArtifactsHidden  *bool                  `json:"artifacts-hidden"`
+		ArtifactsDropped *bool                  `json:"artifacts-dropped"`
 	} `json:"attributes"`
 	Relationships struct {
 		Template    jsonAPIRelationship `json:"template"`
@@ -159,6 +178,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
 		SourceCommit:     r.Attributes.SourceCommit,
+		CallbackAddress:  r.Attributes.CallbackAddress,
 		TimeoutSeconds:   r.Attributes.TimeoutSeconds,
 		TimeoutLevel:     r.Attributes.TimeoutLevel,
 		TimedOut:         r.Attributes.TimedOut,
@@ -166,6 +186,16 @@ func (r *jobResource) toModel() *AnsibleJob {
 		LaunchType:       r.Attributes.LaunchType,
 		Placement:        r.Attributes.Placement,
 		WaitingFor:       r.Attributes.WaitingFor,
+		ArtifactsHidden:  r.Attributes.ArtifactsHidden,
+		ArtifactsDropped: r.Attributes.ArtifactsDropped,
+	}
+	var artifacts bytes.Buffer
+	if len(r.Attributes.Artifacts) > 0 && json.Compact(&artifacts, r.Attributes.Artifacts) == nil && artifacts.String() != "null" {
+		j.Artifacts = artifacts.String()
+	}
+	// What the play marked as not to be logged never reaches the state, whatever the answer holds.
+	if j.ArtifactsHidden != nil && *j.ArtifactsHidden {
+		j.Artifacts = "{}"
 	}
 	if r.Attributes.StartedAt != nil {
 		j.StartedAt = *r.Attributes.StartedAt

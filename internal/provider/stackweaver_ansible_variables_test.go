@@ -1054,11 +1054,13 @@ func testAccVarsOld(version string, vars map[string]string) map[string]string {
 }
 
 // testAccVarsPromptStep creates testAccVarsConfig's objects with a published provider and then turns the
-// template's prompts on through the API, so a later step's schedule may hold values of its own.
-func testAccVarsPromptStep(org, name string, vcs []string, version string) resource.TestStep {
+// template's prompts on through the API, so a later step's schedule may hold values of its own. The
+// inventory gets its variables here: providers before 0.10.0 send inventory_path with every update of an
+// inventory, which the API refuses, so no later step may change it with one of them.
+func testAccVarsPromptStep(org, name string, vcs []string, version, inventoryVars string) resource.TestStep {
 	return resource.TestStep{
 		ExternalProviders: testAccOldProvider(version),
-		Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", nil, ""),
+		Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", map[string]string{"inventory": inventoryVars}, ""),
 		Check:             testAccTurnOnTemplatePrompts,
 	}
 }
@@ -1141,7 +1143,7 @@ func testAccVarsUpgradeMatching(t *testing.T, org string, vcs []string, version 
 		after["schedule"] = `{ user = "deploy", big = "9007199254740993" }`
 	}
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
-		testAccVarsPromptStep(org, name, vcs, version),
+		testAccVarsPromptStep(org, name, vcs, version, before["inventory"]),
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", testAccVarsOld(version, before), ""),
@@ -1212,7 +1214,7 @@ func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version s
 	name := testAccName("vars-up-round")
 	const addr = "stackweaver_ansible_schedule.s"
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
-		testAccVarsPromptStep(org, name, vcs, version),
+		testAccVarsPromptStep(org, name, vcs, version, ""),
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "",
@@ -1253,7 +1255,7 @@ func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 		map[string]string{"schedule_config": `jsonencode({ extra_vars = { a = "x" } })`}, "")
 	var id string
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
-		testAccVarsPromptStep(org, name, vcs, "0.4.0"),
+		testAccVarsPromptStep(org, name, vcs, "0.4.0", ""),
 		{
 			ExternalProviders: testAccOldProvider("0.4.0"),
 			Config:            config,
@@ -1293,50 +1295,38 @@ func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 }
 
 // testAccVarsUpgradeVCSHost: a host of a VCS inventory, its variables written as a file sync would, imported
-// by the old version, keeps the file's number and string after the switch with no change planned.
+// by the old version, keeps the file's number and string after the switch with no change planned. The API
+// creates the inventory, because it refuses the repository names an old version sends.
 func testAccVarsUpgradeVCSHost(t *testing.T, org string, vcs []string, version string) {
 	name := testAccName("vars-up-vcs")
 	const hostAddr = "stackweaver_ansible_host.h"
-	inventory := fmt.Sprintf(`
+	inventoryID := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "inventories",
+		map[string]any{"name": name, "inventory-type": "vcs", "vcs-repository": vcs[1]},
+		map[string]any{"vcs-connection": map[string]any{"data": map[string]any{"type": "vcs-connections", "id": vcs[0]}}},
+		"/ansible/inventories/%s")
+	host := func(vars string) string {
+		return fmt.Sprintf(`
 provider "stackweaver" {
-  organization = %[1]q
+  organization = %q
 }
 
-resource "stackweaver_ansible_inventory" "inv" {
-  organization      = %[1]q
-  name              = %[2]q
-  type              = "vcs"
-  vcs_connection_id = %[3]q
-  vcs_repository    = %[4]q
-}
-`, org, name, vcs[0], vcs[1])
-	host := func(vars string) string {
-		return inventory + fmt.Sprintf(`
 resource "stackweaver_ansible_host" "h" {
-  inventory_id = stackweaver_ansible_inventory.inv.id
+  inventory_id = %q
   name         = "file-host"
   variables    = %s
 }
-`, vars)
+`, org, inventoryID, vars)
 	}
 	// The host row is written as a file sync would, under an id chosen here, so the old version can import
 	// it through an import block in an ordinary configuration step.
 	hostID := uuid.NewString()
 	t.Cleanup(func() { testAccSlotSQL(t, `DELETE FROM ansible_inventory_hosts WHERE id = '`+hostID+`'`) })
+	testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (id, inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
+VALUES ('`+hostID+`', '`+inventoryID+`', 'file-host', '', '', NULL, '{"n":3,"s":"3"}', true, now(), now())`)
 	imported := func(vars string) string {
 		return host(vars) + fmt.Sprintf("\nimport {\n  to = %s\n  id = %q\n}\n", hostAddr, hostID)
 	}
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
-		{
-			ExternalProviders: testAccOldProvider(version),
-			Config:            inventory,
-			Check: func(s *terraform.State) error {
-				inventoryID := s.RootModule().Resources["stackweaver_ansible_inventory.inv"].Primary.ID
-				testAccSlotSQL(t, `INSERT INTO ansible_inventory_hosts (id, inventory_id, name, description, hostname, port, variables, enabled, created_at, updated_at)
-VALUES ('`+hostID+`', '`+inventoryID+`', 'file-host', '', '', NULL, '{"n":3,"s":"3"}', true, now(), now())`)
-				return nil
-			},
-		},
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config:            imported(`{ n = "3", s = "3" }`),

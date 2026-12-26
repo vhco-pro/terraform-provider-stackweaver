@@ -54,6 +54,26 @@ resource "stackweaver_ansible_job" "deploy" {
 }
 ```
 
+### Use a value the play published
+
+`artifacts` is sensitive, so Terraform hides it in its output, and an output that uses it must say so too:
+
+```hcl
+output "release" {
+  value     = jsondecode(stackweaver_ansible_job.deploy.artifacts)["release"]
+  sensitive = true
+}
+```
+
+`terraform output -raw release` prints the value. To show one that is no secret in every plan and apply, wrap
+that value alone in `nonsensitive()`:
+
+```hcl
+output "release" {
+  value = nonsensitive(jsondecode(stackweaver_ansible_job.deploy.artifacts)["release"])
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -93,6 +113,19 @@ In addition to all arguments above, the following attributes are exported:
 * `waiting_for` - What keeps the job from starting: `inventory-refresh`, `playbook-capture`, `template-job`
   (an earlier job of the same template), `template-disabled` or `launcher`. Empty once a launcher has
   claimed the job and after it ended. Useful with `wait_for_completion = false`.
+* `artifacts` - What the job's play published with `set_stats` for the whole run, as a JSON object string. Use
+  `jsondecode` to read a value. It is `{}` until the job ended, when the play published nothing, when
+  `artifacts_hidden` is `true`, and when nothing of it was kept. It is sensitive: Terraform hides it in its
+  output. The state still holds it in plain text, so protect the state. To keep a published secret out of both,
+  add `_ansible_no_log: true` to the `data` of the `set_stats` task, which makes `artifacts_hidden` `true`. Null
+  on a Stackweaver that does not report it, like the next two.
+* `artifacts_hidden` - Whether what the play published is not to be logged, because the play marked it so or it
+  holds a secret value of the job. Stackweaver can pass it to later nodes of a workflow and never returns it.
+* `artifacts_dropped` - Whether the play published data that was not kept, for example because it is too large.
+  `artifacts` then holds the part that was kept, if any. The job's output says why.
+* `callback_address` - Address of the host whose provisioning callback started the job. Empty for any
+  other job, and null when Stackweaver does not say. Such a job is imported: this resource launches its
+  own jobs from the template.
 * `timeout_seconds` - The job's time limit in seconds, from the moment a launcher starts it. It is
   fixed at launch.
 * `timeout_level` - Where the limit was set: `job-template`, `project`, `organization` or
