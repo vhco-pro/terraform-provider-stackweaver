@@ -124,6 +124,10 @@ the difference again, and a workflow schedule cannot be imported. `stackweaver_a
 no longer has `sync_schedule`, which never started a sync: remove it from your configuration and
 sync the source with a `stackweaver_ansible_schedule` of `type = "inventory_source"`.
 
+`enabled_var` and `enabled_value` on `stackweaver_ansible_inventory_source` need the Stackweaver release
+that adds the enabled variable of an inventory source. An older API ignores them, and an apply that sets
+them fails because the answer lacks the value.
+
 ### Temporary API errors
 
 This applies to the resources and data sources that only Stackweaver has. It also applies to the

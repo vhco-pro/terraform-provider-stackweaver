@@ -28,9 +28,10 @@ import (
 // internal/stackweaver client and registered only under its primary
 // "stackweaver_ansible_inventory_source" name (no tfe_ alias).
 var (
-	_ resource.Resource                = &resourceStackweaverAnsibleInventorySource{}
-	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleInventorySource{}
-	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleInventorySource{}
+	_ resource.Resource                   = &resourceStackweaverAnsibleInventorySource{}
+	_ resource.ResourceWithConfigure      = &resourceStackweaverAnsibleInventorySource{}
+	_ resource.ResourceWithImportState    = &resourceStackweaverAnsibleInventorySource{}
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleInventorySource{}
 )
 
 // NewAnsibleInventorySourceResource is the factory registered in
@@ -72,6 +73,8 @@ type modelStackweaverAnsibleInventorySource struct {
 	SyncTimeout             types.Int64  `tfsdk:"sync_timeout"`
 	RunImageID              types.String `tfsdk:"run_image_id"`
 	IdentityBindingID       types.String `tfsdk:"identity_binding_id"`
+	EnabledVar              types.String `tfsdk:"enabled_var"`
+	EnabledValue            types.String `tfsdk:"enabled_value"`
 }
 
 // applyServer overlays every server-returned field onto the model. config is
@@ -111,6 +114,8 @@ func (m *modelStackweaverAnsibleInventorySource) applyServer(s *stackweaver.Ansi
 	m.SyncTimeout = types.Int64Value(s.SyncTimeout)
 	m.RunImageID = keepIDSpelling(m.RunImageID, levelRefValue(s.RunImageID))
 	m.IdentityBindingID = keepIDSpelling(m.IdentityBindingID, levelRefValue(s.IdentityBindingID))
+	m.EnabledVar = types.StringValue(s.EnabledVar)
+	m.EnabledValue = types.StringValue(s.EnabledValue)
 }
 
 // Configure implements resource.ResourceWithConfigure.
@@ -271,6 +276,20 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Optional:    true,
 				Validators:  []validator.String{levelReference{}},
 			},
+			"enabled_var": schema.StringAttribute{
+				Description: "Host variable that decides at each sync whether a host is enabled, for example \"state.name\" on AWS. " +
+					"A host without the variable is left as it is. Removing it clears it, and hosts keep their enabled state.",
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString(""),
+			},
+			"enabled_value": schema.StringAttribute{
+				Description: "Value of enabled_var that enables a host; any other value disables it. " +
+					"Without it, a host is enabled unless its variable is false, zero, empty or null. Needs enabled_var. Removing it clears it.",
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString(""),
+			},
 			"status": schema.StringAttribute{
 				Description: "Sync status: never_synced, syncing, successful, or failed.",
 				Computed:    true,
@@ -293,6 +312,26 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 			},
 		},
 	}
+}
+
+// ValidateConfig implements resource.ResourceWithValidateConfig: a value without a variable is
+// refused at plan when both are known.
+func (r *resourceStackweaverAnsibleInventorySource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var variable, value types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("enabled_var"), &variable)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("enabled_value"), &value)...)
+	if msg := enabledValueError(variable, value); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("enabled_value"), "Invalid enabled_value", msg)
+	}
+}
+
+// enabledValueError refuses an enabled_value without an enabled_var, or returns "". Stackweaver
+// clears the value with the variable, so such a configuration would plan the same change forever.
+func enabledValueError(variable, value types.String) string {
+	if variable.IsUnknown() || variable.ValueString() != "" || value.ValueString() == "" {
+		return ""
+	}
+	return "enabled_value needs enabled_var, the host variable it is compared with. Set enabled_var or remove enabled_value."
 }
 
 // service returns the native inventory-sources service, or an error diagnostic
@@ -344,6 +383,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		resp.Diagnostics.Append(d...)
 		return
 	}
+	if msg := enabledValueError(plan.EnabledVar, plan.EnabledValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("enabled_value"), "Invalid enabled_value", msg)
+		return
+	}
 
 	svc, err := r.service()
 	if err != nil {
@@ -373,6 +416,8 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		SyncTimeout:             syncTimeoutPtr(plan.SyncTimeout),
 		RunImageID:              plan.RunImageID.ValueString(),
 		IdentityBindingID:       plan.IdentityBindingID.ValueString(),
+		EnabledVar:              plan.EnabledVar.ValueString(),
+		EnabledValue:            plan.EnabledValue.ValueString(),
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible inventory source %s", options.Name))
@@ -438,6 +483,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		resp.Diagnostics.Append(d...)
 		return
 	}
+	if msg := enabledValueError(plan.EnabledVar, plan.EnabledValue); msg != "" {
+		resp.Diagnostics.AddAttributeError(path.Root("enabled_value"), "Invalid enabled_value", msg)
+		return
+	}
 
 	var state modelStackweaverAnsibleInventorySource
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -470,6 +519,8 @@ func (r *resourceStackweaverAnsibleInventorySource) Update(ctx context.Context, 
 		GroupByAvailabilityZone: changedBoolPtr(plan.GroupByAvailabilityZone, state.GroupByAvailabilityZone),
 		Enabled:                 changedBoolPtr(plan.Enabled, state.Enabled),
 		SyncTimeout:             changedIntPtr(plan.SyncTimeout, state.SyncTimeout),
+		EnabledVar:              changedStringPtr(plan.EnabledVar, state.EnabledVar),
+		EnabledValue:            changedStringPtr(plan.EnabledValue, state.EnabledValue),
 	}
 	if idChanged(plan.RunImageID, state.RunImageID) {
 		options.RunImageID = levelRefForUpdate(plan.RunImageID, state.RunImageID)

@@ -72,6 +72,10 @@ type AnsibleInventorySource struct {
 	// empty means they are inherited.
 	RunImageID        string
 	IdentityBindingID string
+	// EnabledVar names the host variable that enables and disables hosts at each sync, and
+	// EnabledValue the value that enables one; without a value, any but false, zero, empty and null does.
+	EnabledVar   string
+	EnabledValue string
 }
 
 // AnsibleInventorySourceCreateOptions are the fields accepted when creating a
@@ -97,11 +101,13 @@ type AnsibleInventorySourceCreateOptions struct {
 	GroupByRegion           *bool
 	GroupByAvailabilityZone *bool
 	Enabled                 *bool
-	// SyncTimeout is sent when non-nil. RunImageID and IdentityBindingID are sent only when
-	// non-empty.
+	// SyncTimeout is sent when non-nil. RunImageID, IdentityBindingID, EnabledVar and EnabledValue
+	// are sent only when non-empty.
 	SyncTimeout       *int
 	RunImageID        string
 	IdentityBindingID string
+	EnabledVar        string
+	EnabledValue      string
 }
 
 // AnsibleInventorySourceUpdateOptions are the fields accepted when updating a
@@ -133,6 +139,9 @@ type AnsibleInventorySourceUpdateOptions struct {
 	SyncTimeout       *int
 	RunImageID        *string
 	IdentityBindingID *string
+	// EnabledVar and EnabledValue: "" clears. Stackweaver clears the value with the variable.
+	EnabledVar   *string
+	EnabledValue *string
 }
 
 // inventorySourceResource mirrors the JSON:API resource object the backend
@@ -165,6 +174,8 @@ type inventorySourceResource struct {
 		SyncTimeout             int64           `json:"sync-timeout"`
 		RunImageID              *string         `json:"run-image-id"`
 		IdentityBindingID       *string         `json:"identity-binding-id"`
+		EnabledVar              string          `json:"enabled-var"`
+		EnabledValue            string          `json:"enabled-value"`
 	} `json:"attributes"`
 	Relationships struct {
 		Inventory  jsonAPIRelationship `json:"inventory"`
@@ -201,6 +212,8 @@ func (r *inventorySourceResource) toModel() *AnsibleInventorySource {
 		SyncTimeout:             r.Attributes.SyncTimeout,
 		RunImageID:              derefString(r.Attributes.RunImageID),
 		IdentityBindingID:       derefString(r.Attributes.IdentityBindingID),
+		EnabledVar:              r.Attributes.EnabledVar,
+		EnabledValue:            r.Attributes.EnabledValue,
 	}
 	if r.Attributes.LastSyncAt != nil {
 		src.LastSyncAt = *r.Attributes.LastSyncAt
@@ -264,6 +277,8 @@ func (s *AnsibleInventorySourcesService) Create(ctx context.Context, options Ans
 	}
 	setIfNotEmpty(attributes, "run-image-id", options.RunImageID)
 	setIfNotEmpty(attributes, "identity-binding-id", options.IdentityBindingID)
+	setIfNotEmpty(attributes, "enabled-var", options.EnabledVar)
+	setIfNotEmpty(attributes, "enabled-value", options.EnabledValue)
 
 	reqBody, err := s.client.plain.Marshal(jsonAPIRequest{
 		Data: jsonAPIRequestData{
@@ -314,6 +329,8 @@ func (s *AnsibleInventorySourcesService) Update(ctx context.Context, id string, 
 		"hostname-var":     options.HostnameVar,
 		"instance-filters": options.InstanceFilters,
 		"credential-id":    options.CredentialID,
+		"enabled-var":      options.EnabledVar,
+		"enabled-value":    options.EnabledValue,
 	} {
 		if value != nil {
 			attributes[key] = *value

@@ -349,3 +349,97 @@ resource "stackweaver_ansible_inventory_source" "src" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleInventorySource_enabledVariable proves the enabled variable of a source
+// (#120): both arguments set, the value removed alone, then the
+// variable. After each step the API and the refreshed state hold what the configuration states and
+// the next plan is empty.
+func TestAccStackweaverAnsibleInventorySource_enabledVariable(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_inventory_source.src"
+	config := func(arguments string) string {
+		return testAccRunNames(fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %q
+  name         = "tf-acc-src-enabled-variable"
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "tf-acc-src-enabled-variable"
+  source_type  = "aws"
+%s}
+`, org, arguments))
+	}
+	const variable = "  enabled_var   = \"state.name\"\n"
+	const value = "  enabled_value = \"running\"\n"
+
+	steps := []resource.TestStep{{
+		Config:      config(value),
+		PlanOnly:    true,
+		ExpectError: regexp.MustCompile(`enabled_value\s+needs\s+enabled_var`),
+	}}
+	for _, want := range []struct{ arguments, variable, value string }{
+		{variable + value, "state.name", "running"},
+		{variable, "state.name", ""},
+		{variable + value, "state.name", "running"},
+		{"", "", ""},
+	} {
+		inState := []statecheck.StateCheck{
+			statecheck.ExpectKnownValue(addr, tfjsonpath.New("enabled_var"), knownvalue.StringExact(want.variable)),
+			statecheck.ExpectKnownValue(addr, tfjsonpath.New("enabled_value"), knownvalue.StringExact(want.value)),
+		}
+		inAPI := func(s *terraform.State) error {
+			id := s.RootModule().Resources[addr].Primary.ID
+			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+id, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil {
+				return fmt.Errorf("reading the source: %w", err)
+			}
+			if status != http.StatusOK {
+				return fmt.Errorf("reading the source: status %d", status)
+			}
+			if gotVar, gotValue := testAccAttribute(doc, "enabled-var"), testAccAttribute(doc, "enabled-value"); gotVar != want.variable || gotValue != want.value {
+				return fmt.Errorf("API enabled-var, enabled-value = %v, %v, want %q, %q", gotVar, gotValue, want.variable, want.value)
+			}
+			return nil
+		}
+		steps = append(steps,
+			resource.TestStep{Config: config(want.arguments), ConfigStateChecks: inState, Check: inAPI},
+			resource.TestStep{RefreshState: true},
+			resource.TestStep{
+				Config:            config(want.arguments),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigStateChecks: inState,
+			},
+		)
+	}
+
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccStackweaverProviders(), Steps: steps})
+}
+
+// TestInventorySourceEnabledValueNeedsVariable pins the plan-time refusal: Stackweaver clears the
+// value with the variable, so a value alone would never settle. An unknown variable is left to the
+// API.
+func TestInventorySourceEnabledValueNeedsVariable(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		variable, value types.String
+		refused         bool
+	}{
+		{"both", types.StringValue("state.name"), types.StringValue("running"), false},
+		{"neither", types.StringNull(), types.StringNull(), false},
+		{"an empty value alone", types.StringNull(), types.StringValue(""), false},
+		{"a value alone", types.StringNull(), types.StringValue("running"), true},
+		{"a value with an empty variable", types.StringValue(""), types.StringValue("running"), true},
+		{"a value with an unknown variable", types.StringUnknown(), types.StringValue("running"), false},
+		{"an unknown value alone", types.StringNull(), types.StringUnknown(), false},
+	} {
+		if got := enabledValueError(tc.variable, tc.value) != ""; got != tc.refused {
+			t.Errorf("%s: refused = %v, want %v", tc.name, got, tc.refused)
+		}
+	}
+}
