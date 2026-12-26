@@ -1375,7 +1375,7 @@ var workspaceNativeSettings = []struct {
 
 // workspaceNativeSchema returns the schema of the native settings.
 func workspaceNativeSchema() map[string]*schema.Schema {
-	return map[string]*schema.Schema{
+	m := map[string]*schema.Schema{
 		"run_timeout": {
 			Type:         schema.TypeInt,
 			Optional:     true,
@@ -1393,6 +1393,10 @@ func workspaceNativeSchema() map[string]*schema.Schema {
 			Computed: true,
 		},
 	}
+	for k, v := range workspacePlanScanSchema() {
+		m[k] = v
+	}
+	return m
 }
 
 // resourceTFEWorkspaceCreateContext creates the workspace with the upstream create, unchanged,
@@ -1449,6 +1453,7 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 		changed[s.wire] = v
 		keys = append(keys, s.key)
 	}
+	keys = append(keys, workspacePlanScanChanges(d, create, changed)...)
 	return changed, keys
 }
 
@@ -1674,7 +1679,7 @@ func workspaceNativeRead(ctx context.Context, d *schema.ResourceData, config Con
 			return err
 		}
 	}
-	return nil
+	return setWorkspacePlanScan(d, attrs)
 }
 
 // workspaceNativeCustomizeDiff plans a configured "" for a native string setting whose state is

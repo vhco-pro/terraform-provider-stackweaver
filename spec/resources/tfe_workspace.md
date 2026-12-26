@@ -77,6 +77,20 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `run_image_id` | string | `run-image-id` | `""`, inherit | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
 
+Plan security scan settings, in the same native PATCH and read; they need a Stackweaver release with
+plan security scanning. A new workspace starts with the API's defaults, so they have no reset value:
+
+| Attribute | Type | Wire key | API default | Read mapping |
+|-----------|------|----------|-------------|--------------|
+| `plan_scan_mode` | string: `off`, `advisory`, `mandatory` (plan-time check) | `plan-scan-mode` | `advisory` | as read; absent is `""` |
+| `plan_scan_scanners` | set(string): `trivy`, `checkov`, at least one | `plan-scan-scanners` (array) | `["trivy"]` | as read; absent is empty |
+| `plan_scan_severity_threshold` | string: `low`, `medium`, `high`, `critical` | `plan-scan-severity-threshold` | `high` | as read; absent is `""` |
+| `plan_scan_checkov_severity` | string: `low`, `medium`, `high`, `critical` | `plan-scan-checkov-severity` | `high` | as read; absent is `""` |
+| `plan_scan_ignored_rules` | set(string), up to 200, each `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` | `plan-scan-ignored-rules` (array) | `[]` | as read; absent is empty |
+
+A set is sent sorted, on create when configured and on update when its configured value differs
+from state; a configured `[]` clears the ignored rules.
+
 A `CustomizeDiff` step plans a configured `""` over a set string as an in-place update known after
 apply (the SDKv2 plugin drops it otherwise), and the update takes the `""` from the raw configuration.
 
@@ -234,6 +248,12 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
     with its own pool B binding in one apply, resolves both at its own level, and the next plan is empty
     (`TestWorkspaceCreateWithOwnBindingUnderAnotherPoolsBinding`,
     `TestAccStackweaverWorkspace_createOwnBindingUnderAnotherPoolsBinding`, #59).
+
+12. Plan security scan settings (`TestAccStackweaverWorkspace_planScanSettings`): a workspace created
+    with all five set reads them back and the API holds them; the same configuration plans no change;
+    changing them, and clearing `plan_scan_ignored_rules` to `[]` as the only change, is an in-place
+    update; import verifies them; removing them from the configuration plans no change and the API
+    keeps its values. A configuration naming none sends no scan attribute and reads the API's defaults.
 
 ## Runtime criterion
 
