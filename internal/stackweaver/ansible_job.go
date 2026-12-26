@@ -73,6 +73,11 @@ type AnsibleJob struct {
 	TimedOut *bool
 	// TimeoutPhase is what had run for the whole limit when TimedOut: job or play.
 	TimeoutPhase string
+	// LaunchType is how the job was launched: manual, relaunch, scheduled, workflow, webhook or
+	// callback. Empty from an API without it.
+	LaunchType string
+	// WorkflowJobID is the workflow run the job belongs to; empty for a job of no workflow.
+	WorkflowJobID string
 	// Placement is where the job was placed, the record runs and work items carry.
 	Placement PlacementRecord
 	// WaitingFor is what keeps the job from starting. Only Read reports it, and an API that predates it
@@ -130,11 +135,13 @@ type jobResource struct {
 		TimeoutLevel     string                 `json:"timeout-level"`
 		TimedOut         *bool                  `json:"timed-out"`
 		TimeoutPhase     string                 `json:"timeout-phase"`
+		LaunchType       string                 `json:"launch-type"`
 		Placement        PlacementRecord        `json:"placement"`
 		WaitingFor       []string               `json:"waiting-for"`
 	} `json:"attributes"`
 	Relationships struct {
-		Template jsonAPIRelationship `json:"template"`
+		Template    jsonAPIRelationship `json:"template"`
+		WorkflowJob jsonAPIRelationship `json:"workflow-job"`
 	} `json:"relationships"`
 }
 
@@ -156,6 +163,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		TimeoutLevel:     r.Attributes.TimeoutLevel,
 		TimedOut:         r.Attributes.TimedOut,
 		TimeoutPhase:     r.Attributes.TimeoutPhase,
+		LaunchType:       r.Attributes.LaunchType,
 		Placement:        r.Attributes.Placement,
 		WaitingFor:       r.Attributes.WaitingFor,
 	}
@@ -167,6 +175,9 @@ func (r *jobResource) toModel() *AnsibleJob {
 	}
 	if r.Relationships.Template.Data != nil {
 		j.JobTemplateID = r.Relationships.Template.Data.ID
+	}
+	if r.Relationships.WorkflowJob.Data != nil {
+		j.WorkflowJobID = r.Relationships.WorkflowJob.Data.ID
 	}
 	return j
 }

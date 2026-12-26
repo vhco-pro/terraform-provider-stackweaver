@@ -71,6 +71,8 @@ that server change.
 | `timeout_level` | string | Computed | - | - | no | from `timeout-level`: `job-template`, `project`, `organization`, `deployment` or `maximum`; null when the API answers it empty or not at all |
 | `timed_out` | bool | Computed | - | - | no | from `timed-out`: the limit stopped the job; null from an API without it, never `false` |
 | `timeout_phase` | string | Computed | - | - | no | from `timeout-phase`: `job` or `play`; null unless `timed_out` |
+| `launch_type` | string | Computed | - | - | no | from `launch-type`: `manual`, `relaunch`, `scheduled`, `workflow`, `webhook` or `callback`; null from an API without it |
+| `workflow_job_id` | string | Computed | - | - | no | from the `workflow-job` relationship: the workflow run the job belongs to; null for any other job |
 | `placement` | object | Computed | - | - | no | where the job was placed: the placement record `attempt`, `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`, `queue_cap`, `queue_in_flight`, `queue_position` (the queue fields null off a hosted pool; a null `queue_cap` never reads as 0). From the job's `placement` attribute. `queue_reason` exists only inside `placement`, with no top-level copy |
 | `waiting_for` | list(string) | Computed | - | - | no | from `waiting-for`: `inventory-refresh`, `playbook-capture`, `template-job`, `template-disabled`, `launcher`; empty when the job waits for nothing and on an API that does not report it. Only the read of one job reports it, so a create without the wait reads the job once |
 
@@ -152,6 +154,9 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
     (`TestAccStackweaverAnsibleJob_timeLimit`).
 12. **Check mode:** an imported ad hoc command launched in check mode reads `check_mode` true, and one
     launched without it false (`TestAccStackweaverAnsibleJob_checkMode`).
+13. **Launch type:** an imported job that a schedule's tick created reads `launch_type` `scheduled` and
+    no `workflow_job_id`; the job of a workflow's step reads `workflow` and the ID of its run
+    (`TestAccStackweaverAnsibleJob_launchType`).
 
 ## Runtime criterion
 

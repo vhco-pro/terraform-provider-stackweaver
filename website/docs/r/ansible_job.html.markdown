@@ -101,6 +101,10 @@ In addition to all arguments above, the following attributes are exported:
   hosts may be partly changed.
 * `timeout_phase` - What had run for the whole time limit when the job was stopped: `job` or `play`. Null
   unless `timed_out` is `true`.
+* `launch_type` - How the job was launched: `manual`, `relaunch`, `scheduled`, `workflow`, `webhook` or
+  `callback`. A job this resource launches is `manual`. Null before Stackweaver 5.189.0.
+* `workflow_job_id` - ID of the workflow run the job belongs to. Null for a job that no workflow
+  launched, and before Stackweaver 5.189.0.
 * `placement` - Where the job was placed:
   * `attempt` - Attempt number of the placement.
   * `driver` - Driver that placed the work: in-process, container or Kubernetes.
