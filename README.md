@@ -340,6 +340,16 @@ stores `auto` for a new AWS, Azure or GCP source. Earlier providers from 0.11.0 
 to change a source that had another address. Existing sources keep the address they have and plan no change.
 Set `hostname_var = "public_ip"` on a new source whose hosts you reach at their public address.
 
+### Upgrading from 0.23.x and earlier: the source of a VCS inventory
+
+If you manage VCS inventories, provider 0.24.0 and the Stackweaver release whose API image is 0.17.271 need each
+other, because the API has new names for an inventory's repository, branch, path and connection. Upgrade both
+together, Stackweaver first, and do not plan or apply in between. With an earlier provider and the new
+Stackweaver, a write of a VCS inventory fails with `422 Unprocessable Entity`, and a plan shows its repository as
+unset. Providers 0.9.x and earlier also fail that way when they change an inventory of any other type. With this
+provider and an earlier Stackweaver, a plan stops at an existing VCS inventory, and an apply that creates one
+fails after Stackweaver stored it without its repository. The arguments in your configuration keep their names.
+
 ### Upgrading from 0.21.x and earlier: the port of a host and the credential of a VCS inventory
 
 `port` on `stackweaver_ansible_host` has no default. Left out, the host names no port, and jobs use the port

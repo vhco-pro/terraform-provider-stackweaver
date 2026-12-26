@@ -536,6 +536,7 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+	resp.Diagnostics.Append(inventoryRepositoryIgnored(plan, inventory)...)
 	resp.Diagnostics.Append(inventoryUpdateOnLaunchIgnored(plan, inventory)...)
 	resp.Diagnostics.Append(inventoryRequireRefreshIgnored(plan, inventory)...)
 	resp.Diagnostics.Append(inventoryCredentialIgnored(plan, inventory)...)
@@ -688,6 +689,10 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
 	// one does not fail the apply; the next refresh shows it (#63).
 	if d := append(inventoryUpdateOnLaunchIgnored(plan, inventory), inventoryCredentialIgnored(plan, inventory)...); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if d := inventoryRepositoryIgnored(plan, inventory); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	}

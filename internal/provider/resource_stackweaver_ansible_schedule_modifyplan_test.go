@@ -166,8 +166,8 @@ func TestSchedulePlanRefusesIneligibleInventory(t *testing.T) {
 		return `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"b","inventory-type":"vcs",` + attrs + `},` + testTargetRelationships + `}}`
 	}
 	for name, attrs := range map[string]string{
-		"never synced":  `"vcs_connection_id":"c-1","vcs_repository":"r","inventory_path":"p","last-sync-at":null,"last-sync-status":"syncing"`,
-		"no connection": `"vcs_repository":"r","inventory_path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"successful"`,
+		"never synced":  `"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":null,"last-sync-status":"syncing"`,
+		"no connection": `"vcs-repository":"r","inventory-path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"successful"`,
 	} {
 		api := &modifyPlanAPI{config: "{}", bodies: map[string]string{"/ansible/inventories/" + inv: doc(attrs)}}
 		resp := scheduleModifyPlan(t, api, state, plan)
@@ -176,7 +176,7 @@ func TestSchedulePlanRefusesIneligibleInventory(t *testing.T) {
 		}
 	}
 	api := &modifyPlanAPI{config: "{}", bodies: map[string]string{"/ansible/inventories/" + inv: doc(
-		`"vcs_connection_id":"c-1","vcs_repository":"r","inventory_path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"failed"`)}}
+		`"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":"2026-12-01T00:00:00Z","last-sync-status":"failed"`)}}
 	if resp := scheduleModifyPlan(t, api, state, plan); resp.Diagnostics.HasError() {
 		t.Errorf("an inventory with an applied sync: %v, want the replacement allowed", resp.Diagnostics)
 	}

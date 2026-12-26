@@ -6,8 +6,10 @@ package stackweaver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -323,6 +325,68 @@ func TestInventoryCredential(t *testing.T) {
 		}
 		if inv.CredentialReported != reported || inv.CredentialID != "" {
 			t.Errorf("%s reads as %q, reported %t", body, inv.CredentialID, inv.CredentialReported)
+		}
+	}
+}
+
+// TestInventoryVCSMembersAreKebabCase pins the names of an inventory's VCS members in requests and
+// responses. The API refuses the snake_case ones.
+func TestInventoryVCSMembersAreKebabCase(t *testing.T) {
+	c, cs := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"vcs","inventory-type":"vcs",
+	  "vcs-connection-id":"conn-1","vcs-repository":"acme/inventory","vcs-branch":"main","inventory-path":"hosts.yml"}}}`)
+	svc := NewAnsibleInventoriesService(c)
+	check := func(what string, got *AnsibleInventory) {
+		t.Helper()
+		want := map[string]any{"vcs-repository": "acme/inventory", "vcs-branch": "main", "inventory-path": "hosts.yml"}
+		attrs := cs.last(t)
+		for name, value := range want {
+			if attrs[name] != value {
+				t.Errorf("%s sent %s = %v, want %v", what, name, attrs[name], value)
+			}
+		}
+		for name := range attrs {
+			if strings.Contains(name, "_") {
+				t.Errorf("%s sent the attribute %s", what, name)
+			}
+		}
+		connection := map[string]any{"data": map[string]any{"type": "vcs-connections", "id": "conn-1"}}
+		if !reflect.DeepEqual(cs.relationships, map[string]any{"vcs-connection": connection}) {
+			t.Errorf("%s sent relationships %v, want vcs-connection alone", what, cs.relationships)
+		}
+		if got.VCSConnectionID != "conn-1" || got.VCSRepository != "acme/inventory" || got.VCSBranch != "main" || got.InventoryPath != "hosts.yml" {
+			t.Errorf("%s decoded %+v", what, got)
+		}
+	}
+	created, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{
+		Organization: "org", Name: "vcs", Type: "vcs", VCSConnectionID: "conn-1", VCSRepository: "acme/inventory", VCSBranch: "main", InventoryPath: "hosts.yml",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("create", created)
+	updated, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{
+		VCSConnectionID: strPtr("conn-1"), VCSRepository: strPtr("acme/inventory"), VCSBranch: strPtr("main"), InventoryPath: strPtr("hosts.yml"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("update", updated)
+}
+
+// TestInventoryReadRefusesOlderNames reads a VCS inventory as an API answers it that names the members in
+// snake_case, and a static one, which has only the branch there.
+func TestInventoryReadRefusesOlderNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		attributes string
+		want       error
+	}{
+		"vcs":                {`"inventory-type":"vcs","vcs_connection_id":"conn-1","vcs_repository":"acme/inventory","vcs_branch":"main","inventory_path":"hosts.yml"`, ErrInventoryNames},
+		"vcs, no repository": {`"inventory-type":"vcs","vcs_connection_id":"conn-1","vcs_branch":"main"`, ErrInventoryNames},
+		"static":             {`"inventory-type":"static","vcs_branch":"main"`, nil},
+	} {
+		c, _ := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"i",`+tc.attributes+`}}}`)
+		if _, err := NewAnsibleInventoriesService(c).Read(t.Context(), "inv1"); !errors.Is(err, tc.want) {
+			t.Errorf("%s: read = %v, want %v", name, err, tc.want)
 		}
 	}
 }
