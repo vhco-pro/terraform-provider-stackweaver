@@ -206,7 +206,8 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
    returns a `vcs_repo` with the same `identifier`/`branch`/`github_app_installation_id` and
    `ingress_submodules = false`; the alternate form `vcs_repo { identifier, oauth_token_id }` round-trips
    its `oauth_token_id`. Supplying both `oauth_token_id` and `github_app_installation_id` fails at plan
-   (ConflictsWith); supplying neither fails (AtLeastOneOf).
+   (ConflictsWith); supplying neither fails (AtLeastOneOf). `ingress_submodules` set to `true`, set
+   back to `false` and left out are each an in-place update that the API reads back.
 4. Execution: `execution_mode = "agent"` requires `agent_pool_id` (plan-time
    `validateAgentExecution` error otherwise), and setting `agent_pool_id` with a configured
    `execution_mode` other than `agent` also fails at plan; with `execution_mode` left out, the API
