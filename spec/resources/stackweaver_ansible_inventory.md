@@ -110,6 +110,13 @@ reads as `false`, and an apply that turns it on fails with "The refresh requirem
 it only when it changed: the credential's linkage, or `{"data": null}` when the argument was removed. Read
 stores the linkage's id, or null. A response without the relationship comes from a Stackweaver that has no
 such setting: it reads as null, and an apply that sets the argument fails with "A credential is not available".
+Stackweaver approves a credential for the repository the inventory names: a create or update that attaches one,
+or changes the source of an inventory that keeps one, answers 422 when the VCS connection cannot read that
+repository, and the apply fails with that message.
+
+**Branch with a new repository.** Stackweaver reads the default branch when an update names a new repository and
+no branch. An update that changes `vcs_repository` therefore sends a configured `vcs_branch` also when it did
+not change (`branchForUpdate`, `TestBranchForUpdate`).
 
 ## Acceptance criteria (these ARE the test)
 
@@ -142,7 +149,8 @@ such setting: it reads as null, and an apply that sets the argument fails with "
 11. On a `vcs` inventory `credential_id` is set, read back, kept through an import into fresh state, replaced and
     removed, each confirmed by a read of the API; beside `identity_binding_id`, or on another type, it fails at
     plan (`TestAccStackweaverAnsibleInventory_credential`, `TestInventoryCredential`,
-    `TestInventoryCredentialIgnored`).
+    `TestInventoryCredentialIgnored`). An apply that keeps it for a repository Stackweaver cannot read fails and
+    leaves the inventory as it was (`TestAccStackweaverAnsibleInventory_credentialRepository`).
 
 ## Runtime criterion
 

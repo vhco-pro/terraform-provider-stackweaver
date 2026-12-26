@@ -127,6 +127,10 @@ The following arguments are supported:
   together with `identity_binding_id`; either fails at plan. Removing it removes the credential from the
   inventory. The plugin file in the repository decides what runs with the credential, so anyone who can push
   to the branch can use and read it: use one with read-only access to what the inventory lists.
+  Stackweaver approves the credential for the repository the inventory names, so an apply that attaches one,
+  or changes the source while keeping it, fails when the VCS connection cannot read that repository. If the
+  repository's name later stands for another repository, syncs fail until the credential is removed and set
+  again, in two applies. Needs Stackweaver 5.188.0 or later.
 * `update_on_launch` - (Optional) Whether a job launched on a `vcs` inventory first waits for a sync of
   its file. When that sync does not succeed, the job runs on the hosts the inventory holds and says so.
   Defaults to `false`. Turning it on for any other type fails at plan.

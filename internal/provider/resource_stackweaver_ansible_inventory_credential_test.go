@@ -139,3 +139,42 @@ func TestAccStackweaverAnsibleInventory_credential(t *testing.T) {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleInventory_credentialRepository proves that Stackweaver approves a credential for
+// a repository it can read: an inventory with a VCS connection is created with one, keeps it when its
+// repository changes to one that cannot be read, because that apply fails, and drops it for such a
+// repository in the same apply that removes the argument.
+func TestAccStackweaverAnsibleInventory_credentialRepository(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	name := testAccName("inv-cred-repo")
+	config := func(repository, credential string) string {
+		return testAccInvCredentialConfig(name, "vcs", fmt.Sprintf(`vcs_connection_id = %q
+  vcs_repository    = %q
+  vcs_branch        = "main"
+  inventory_path    = "inventory/production.aws_ec2.yml"
+  %s`, vcs[0], repository, credential))
+	}
+	const with = "credential_id = stackweaver_ansible_credential.reader[0].id"
+	missing := vcs[1] + "-does-not-exist"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{Config: config(vcs[1], with), Check: testAccInvCredentialStored(0)},
+			{Config: config(missing, with), ExpectError: regexpWS("could not be read from its VCS provider")},
+			{
+				Config: config(vcs[1], with), Check: testAccInvCredentialStored(0),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{
+				Config: config(missing, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccInvCredentialStored(-1), resource.TestCheckResourceAttr(testAccInvCredentialAddr, "vcs_repository", missing)),
+			},
+		},
+	})
+}
