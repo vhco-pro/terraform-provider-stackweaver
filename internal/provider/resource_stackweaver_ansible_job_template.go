@@ -559,7 +559,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Create(ctx context.Context, req 
 	model.IdentityBindingID = keepIDSpelling(plan.IdentityBindingID, model.IdentityBindingID)
 	model.RetentionDays = retentionState(plan.RetentionDays, model.RetentionDays)
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
-	resp.Diagnostics.Append(jobTemplateSourceModeIgnored(plan, template)...)
+	resp.Diagnostics.Append(jobTemplateSourceModeIgnored(plan, options.AskSourceModeOnLaunch, template)...)
 }
 
 // Read implements resource.Resource.
@@ -707,7 +707,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Update(ctx context.Context, req 
 		resp.Diagnostics.AddError("Error updating ansible job template", err.Error())
 		return
 	}
-	if d := jobTemplateSourceModeIgnored(plan, template); d.HasError() {
+	if d := jobTemplateSourceModeIgnored(plan, options.AskSourceModeOnLaunch, template); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	}

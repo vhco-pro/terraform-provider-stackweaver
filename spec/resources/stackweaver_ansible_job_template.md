@@ -66,7 +66,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `ask_limit_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-limit-on-launch`; lets a launch, schedule or workflow node set the limit; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
 | `ask_tags_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-tags-on-launch`; lets a launch, schedule or workflow node set the tags; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
 | `ask_skip_tags_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-skip-tags-on-launch`; lets a launch, schedule or workflow node set the skip tags; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
-| `ask_source_mode_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-source-mode-on-launch`; lets a launch run its one job with another playbook source than the playbook's own; schedules and workflow nodes always use the playbook's own; a new template starts with it off; null from an API without it, where a configured value is an error, never a repeated difference |
+| `ask_source_mode_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-source-mode-on-launch`; lets a launch run its one job with another playbook source than the playbook's own; schedules and workflow nodes always use the playbook's own; a new template starts with it off; null from an API without it, where a configured value is an error, never a repeated difference; an answer with another value than was sent is an error too |
 | `enabled` | bool | Optional+Computed | no | `true` | no | inverse of model `Disabled`; omit → stays enabled |
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = the next level's limit, never unlimited |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
@@ -138,6 +138,9 @@ request struct - it is **not** a manageable attribute today (flag below).
     out. A configured flag is set in place, imports and reads back, and leaving it out again changes
     nothing. A replaced template starts again with the flags that are left out off
     (`TestAccStackweaverAnsibleJobTemplate_launchPrompts`).
+12. `ask_source_mode_on_launch` set to `true`, `false` and `true` again and then left out reads back from the API
+    after each apply, and an answer that differs from what was sent fails the apply
+    (`TestAccStackweaverAnsibleJobTemplate_sourceMode`, `TestJobTemplateUpdateChecksTheSourceMode`).
 
 ## Runtime criterion
 
