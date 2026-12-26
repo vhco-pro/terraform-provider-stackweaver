@@ -328,14 +328,58 @@ func testAccDownload(t *testing.T, url string) []byte {
 	return b
 }
 
-// testAccProviderMirror builds a filesystem mirror holding the given released provider versions for this
-// platform, each zip checked against its release's SHA256SUMS, and points TF_CLI_CONFIG_FILE at a CLI
+// testAccTerraformPlatform is the platform the Terraform under test installs providers for. It differs
+// from this test binary's where the host runs an amd64 Terraform on arm64. The Terraform is the one
+// terraform-plugin-testing picks: TF_ACC_TERRAFORM_PATH, or the one on PATH unless
+// TF_ACC_TERRAFORM_VERSION names a version. One it downloads itself has this binary's platform.
+func testAccTerraformPlatform(t *testing.T) string {
+	t.Helper()
+	terraformPath := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	if terraformPath == "" && os.Getenv("TF_ACC_TERRAFORM_VERSION") == "" {
+		terraformPath, _ = exec.LookPath("terraform")
+	}
+	if terraformPath == "" {
+		return runtime.GOOS + "_" + runtime.GOARCH
+	}
+	out, err := exec.CommandContext(t.Context(), terraformPath, "version", "-json").Output()
+	if err != nil {
+		t.Fatalf("asking %s for its platform: %v", terraformPath, err)
+	}
+	var version struct {
+		Platform string `json:"platform"`
+	}
+	if err := json.Unmarshal(out, &version); err != nil || version.Platform == "" {
+		t.Fatalf("%s version -json names no platform: %v: %s", terraformPath, err, out)
+	}
+	return version.Platform
+}
+
+// TestTerraformPlatform pins that the mirror follows Terraform and not the test binary.
+func TestTerraformPlatform(t *testing.T) {
+	t.Setenv("TF_ACC_TERRAFORM_VERSION", "")
+	fake := filepath.Join(t.TempDir(), "terraform")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho '{\"platform\":\"plan9_mips\"}'\n"), 0o755); err != nil { //nolint:gosec // an executable
+		t.Fatal(err)
+	}
+	t.Setenv("TF_ACC_TERRAFORM_PATH", fake)
+	if got := testAccTerraformPlatform(t); got != "plan9_mips" {
+		t.Errorf("platform = %s, want the one Terraform reports", got)
+	}
+	t.Setenv("TF_ACC_TERRAFORM_PATH", "")
+	t.Setenv("TF_ACC_TERRAFORM_VERSION", "1.17.3")
+	if got, want := testAccTerraformPlatform(t), runtime.GOOS+"_"+runtime.GOARCH; got != want {
+		t.Errorf("platform of a downloaded Terraform = %s, want %s", got, want)
+	}
+}
+
+// testAccProviderMirror builds a filesystem mirror holding the given released provider versions for
+// Terraform's platform, each zip checked against its release's SHA256SUMS, and points TF_CLI_CONFIG_FILE at a CLI
 // configuration that installs vhco-pro/stackweaver from that mirror or, for a version not in it, from the
 // Registry, and every other provider from the Registry. A test needing an old provider calls it before
 // resource.Test, and names the version in ExternalProviders.
 func testAccProviderMirror(t *testing.T, versions ...string) {
 	t.Helper()
-	platform := runtime.GOOS + "_" + runtime.GOARCH
+	platform := testAccTerraformPlatform(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "registry.terraform.io", "vhco-pro", "stackweaver")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
