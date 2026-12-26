@@ -144,7 +144,9 @@ These work with the Stackweaver release whose API image is 0.17.271, and later:
 - `callback_address` on `stackweaver_ansible_job`, which reads as null on an older API.
 - `ask_source_mode_on_launch` on `stackweaver_ansible_job_template`, which reads as null on an older API. An
   apply that sets it fails there.
-- `ingress_submodules` on `stackweaver_workspace` takes effect. An older API stores it and fetches no submodules.
+
+`ingress_submodules` on `stackweaver_workspace` is sent, stored and read back on every release. What Stackweaver
+does with it is in the Stackweaver documentation.
 
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place

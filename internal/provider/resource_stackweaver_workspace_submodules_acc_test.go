@@ -16,8 +16,7 @@ import (
 // off, on, and off again by leaving the argument out, and reads each value back from the API. The
 // organization's connection is a fixture whose token nothing uses.
 func TestAccStackweaverWorkspace_ingressSubmodules(t *testing.T) {
-	testAccStackweaverPreCheck(t)
-	org, name := testAccOrganization(), testAccName("submodules")
+	org, name := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION")[0], testAccName("submodules")
 	const addr = "stackweaver_workspace.w"
 	connection := testAccCreate(t, "/organizations/"+org+"/vcs-connections", "vcs-connections", map[string]any{
 		"provider": "github", "access_token": "unused", "account_name": name, "account_type": "user",
@@ -69,4 +68,21 @@ resource "stackweaver_workspace" "w" {
 			step("", false, plancheck.ResourceActionUpdate),
 		},
 	})
+}
+
+// A plain go test with the connection variables set must not touch the Stackweaver they name. Nothing
+// listens on the address here, so a request fails the test.
+func TestWorkspaceSubmodulesTestNeedsTFACC(t *testing.T) {
+	t.Setenv("TF_ACC", "")
+	t.Setenv("TFE_HOSTNAME", "127.0.0.1:1")
+	t.Setenv("TFE_TOKEN", "unused")
+	t.Setenv("STACKWEAVER_ACC_ORGANIZATION", "unused")
+	skipped := false
+	t.Run("without TF_ACC", func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		TestAccStackweaverWorkspace_ingressSubmodules(t)
+	})
+	if !skipped {
+		t.Error("the acceptance test ran without TF_ACC")
+	}
 }
