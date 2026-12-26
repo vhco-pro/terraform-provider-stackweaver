@@ -50,10 +50,13 @@ type IdentityBinding struct {
 	AgentPoolName      string
 	Hosted             bool
 	DeploymentManaged  bool
+	// AzureSubscriptionID is empty for a binding without one.
+	AzureSubscriptionID string
 }
 
 // IdentityBindingOptions are the attributes a create or update sends; nil fields are omitted, and
-// an empty, non-nil Annotations map clears the annotations.
+// an empty, non-nil Annotations map clears the annotations, as an empty AzureSubscriptionID clears the
+// subscription.
 type IdentityBindingOptions struct {
 	Name           *string
 	Mechanism      *string
@@ -61,6 +64,8 @@ type IdentityBindingOptions struct {
 	Annotations    *map[string]string
 	PerJobSA       *bool
 	Reference      *bool
+
+	AzureSubscriptionID *string
 }
 
 type identityBindingResource struct {
@@ -78,6 +83,8 @@ type identityBindingResource struct {
 		AgentPoolName      string            `json:"agent-pool-name"`
 		Hosted             bool              `json:"hosted"`
 		DeploymentManaged  bool              `json:"deployment-managed"`
+
+		AzureSubscriptionID string `json:"azure-subscription-id"`
 	} `json:"attributes"`
 	Relationships struct {
 		AgentPool jsonAPIRelationship `json:"agent-pool"`
@@ -99,6 +106,8 @@ func (r *identityBindingResource) toModel() *IdentityBinding {
 		AgentPoolName:      r.Attributes.AgentPoolName,
 		Hosted:             r.Attributes.Hosted,
 		DeploymentManaged:  r.Attributes.DeploymentManaged,
+
+		AzureSubscriptionID: r.Attributes.AzureSubscriptionID,
 	}
 	if r.Relationships.AgentPool.Data != nil {
 		b.AgentPoolID = r.Relationships.AgentPool.Data.ID
@@ -125,6 +134,9 @@ func (o IdentityBindingOptions) attributes() map[string]any {
 	}
 	if o.Reference != nil {
 		a["reference"] = *o.Reference
+	}
+	if o.AzureSubscriptionID != nil {
+		a["azure-subscription-id"] = *o.AzureSubscriptionID
 	}
 	return a
 }

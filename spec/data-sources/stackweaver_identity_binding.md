@@ -41,6 +41,7 @@ filters the result.
 | `external_manager` | string | Computed | - | - | no | `""` reads as null |
 | `object_present` | bool | Computed | - | - | no | nullable |
 | `deployment_managed` | bool | Computed | - | - | no | |
+| `azure_subscription_id` | string | Computed | - | - | no | `""` reads as null |
 
 ## Wire contract
 

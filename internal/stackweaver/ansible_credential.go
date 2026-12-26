@@ -60,9 +60,11 @@ type AnsibleCredential struct {
 	AzureClientID       string
 	AzureSubscriptionID string
 	// SSHPort is 0, and SSHBecomeUser and BecomeMethod are empty, for a credential without one.
-	SSHPort           int64
-	SSHBecomeUser     string
-	BecomeMethod      string
+	SSHPort       int64
+	SSHBecomeUser string
+	BecomeMethod  string
+	// VaultID is empty for a credential without one.
+	VaultID           string
 	HasSSHPrivateKey  bool
 	HasSSHPassphrase  bool
 	HasPassword       bool
@@ -88,6 +90,7 @@ type AnsibleCredentialCreateOptions struct {
 	SSHPort             int64
 	SSHBecomeUser       string
 	BecomeMethod        string
+	VaultID             string
 	// Write-only secrets (accepted on write, never returned on read).
 	SSHPrivateKey      string
 	SSHPassphrase      string
@@ -105,7 +108,8 @@ type AnsibleCredentialCreateOptions struct {
 // and neither leaves the credential where it is; any other secret
 // is sent only when non-empty (an empty value leaves the stored secret
 // unchanged - the API cannot echo it, so it is config-driven). credential-type
-// is not accepted by the update handler and is therefore ForceNew.
+// is not accepted by the update handler and is therefore ForceNew, and so is vault-id,
+// which the API refuses to change.
 type AnsibleCredentialUpdateOptions struct {
 	Name                string
 	Description         string
@@ -145,6 +149,7 @@ type credentialResource struct {
 		SSHPort             int64  `json:"ssh-port"` // null decodes to 0
 		SSHBecomeUser       string `json:"ssh-become-user"`
 		BecomeMethod        string `json:"become-method"`
+		VaultID             string `json:"vault-id"`
 		HasSSHPrivateKey    bool   `json:"has-ssh-private-key"`
 		HasSSHPassphrase    bool   `json:"has-ssh-passphrase"`
 		HasPassword         bool   `json:"has-password"`
@@ -182,6 +187,7 @@ func (r *credentialResource) toModel() *AnsibleCredential {
 		SSHPort:             r.Attributes.SSHPort,
 		SSHBecomeUser:       r.Attributes.SSHBecomeUser,
 		BecomeMethod:        r.Attributes.BecomeMethod,
+		VaultID:             r.Attributes.VaultID,
 		HasSSHPrivateKey:    r.Attributes.HasSSHPrivateKey,
 		HasSSHPassphrase:    r.Attributes.HasSSHPassphrase,
 		HasPassword:         r.Attributes.HasPassword,
@@ -229,6 +235,7 @@ func (s *AnsibleCredentialsService) Create(ctx context.Context, options AnsibleC
 	}
 	setIfNotEmpty(attributes, "ssh-become-user", options.SSHBecomeUser)
 	setIfNotEmpty(attributes, "become-method", options.BecomeMethod)
+	setIfNotEmpty(attributes, "vault-id", options.VaultID)
 
 	data := jsonAPIRequestData{
 		Type:          credentialResourceType,

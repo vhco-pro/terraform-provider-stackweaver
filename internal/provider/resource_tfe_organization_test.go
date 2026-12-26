@@ -25,6 +25,7 @@ import (
 
 	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
+	fwattr "github.com/hashicorp/terraform-plugin-framework/attr"
 	fwdiag "github.com/hashicorp/terraform-plugin-framework/diag"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -1497,6 +1498,8 @@ func levelNewProjectNative() map[string]any {
 		"tofu-run-image-id":    nil,
 		"ansible-run-image-id": nil,
 		"identity-binding-id":  nil,
+
+		"ansible-image-collections": []any{},
 	}
 }
 
@@ -1977,7 +1980,7 @@ func levelProjectResource(meta ConfiguredClient) (*resourceTFEProject, fwschema.
 }
 
 // levelTFValue builds a tftypes value of type ty from v (nil for null, levelUnknown, a string, an
-// int, an int64, a bool or a map of strings).
+// int, an int64, a bool, a map of strings or, for a set, a list of strings).
 func levelTFValue(t *testing.T, ty tftypes.Type, v any) tftypes.Value {
 	t.Helper()
 	switch x := v.(type) {
@@ -1995,6 +1998,12 @@ func levelTFValue(t *testing.T, ty tftypes.Type, v any) tftypes.Value {
 		elems := map[string]tftypes.Value{}
 		for k, e := range x {
 			elems[k] = tftypes.NewValue(tftypes.String, e)
+		}
+		return tftypes.NewValue(ty, elems)
+	case []string:
+		elems := make([]tftypes.Value, 0, len(x))
+		for _, e := range x {
+			elems = append(elems, tftypes.NewValue(tftypes.String, e))
 		}
 		return tftypes.NewValue(ty, elems)
 	default:
@@ -2044,6 +2053,17 @@ func levelTFMap(t *testing.T, v tftypes.Value) map[string]any {
 			_ = a.As(&f)
 			n, _ := f.Int64()
 			out[name] = n
+		case a.Type().Is(tftypes.Set{ElementType: tftypes.String}):
+			var elems []tftypes.Value
+			_ = a.As(&elems)
+			l := make([]string, 0, len(elems))
+			for _, e := range elems {
+				var s string
+				_ = e.As(&s)
+				l = append(l, s)
+			}
+			sort.Strings(l)
+			out[name] = l
 		default:
 			var elems map[string]tftypes.Value
 			if err := a.As(&elems); err != nil {
@@ -2086,6 +2106,36 @@ func levelFrameworkInt64(v any) types.Int64 {
 	}
 }
 
+func levelFrameworkSet(v any) types.Set {
+	switch x := v.(type) {
+	case nil:
+		return types.SetNull(types.StringType)
+	case levelUnknownValue:
+		return types.SetUnknown(types.StringType)
+	default:
+		elems := make([]fwattr.Value, 0, len(x.([]string)))
+		for _, e := range x.([]string) {
+			elems = append(elems, types.StringValue(e))
+		}
+		return types.SetValueMust(types.StringType, elems)
+	}
+}
+
+func levelFromSet(v types.Set) any {
+	switch {
+	case v.IsUnknown():
+		return levelUnknown
+	case v.IsNull():
+		return nil
+	}
+	out := make([]string, 0, len(v.Elements()))
+	for _, e := range v.Elements() {
+		out = append(out, e.(types.String).ValueString())
+	}
+	sort.Strings(out)
+	return out
+}
+
 func levelFromString(v types.String) any {
 	switch {
 	case v.IsUnknown():
@@ -2110,8 +2160,8 @@ func levelFromInt64(v types.Int64) any {
 
 // levelProjectPlan plans config against prior (nil to create) the way the framework does: the
 // configuration, with prior values for unset Computed attributes (unknown on create); when that
-// differs from prior every unset Computed attribute becomes unknown; then the attributes' string
-// and int64 plan modifiers run.
+// differs from prior every unset Computed attribute becomes unknown; then the attributes' string,
+// int64 and set plan modifiers run.
 func levelProjectPlan(t *testing.T, sch fwschema.Schema, prior, config map[string]any) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -2155,6 +2205,13 @@ func levelProjectPlan(t *testing.T, sch fwschema.Schema, prior, config map[strin
 				resp := &planmodifier.Int64Response{PlanValue: req.PlanValue}
 				m.PlanModifyInt64(ctx, req, resp)
 				plan[name] = levelFromInt64(resp.PlanValue)
+			}
+		case fwschema.SetAttribute:
+			for _, m := range at.PlanModifiers {
+				req := planmodifier.SetRequest{ConfigValue: levelFrameworkSet(config[name]), StateValue: levelFrameworkSet(stateV), PlanValue: levelFrameworkSet(plan[name])}
+				resp := &planmodifier.SetResponse{PlanValue: req.PlanValue}
+				m.PlanModifySet(ctx, req, resp)
+				plan[name] = levelFromSet(resp.PlanValue)
 			}
 		}
 	}

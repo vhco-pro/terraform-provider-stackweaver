@@ -70,3 +70,4 @@ In addition to all arguments above, the following attributes are exported:
 * `external_manager` - The tool that declares the binding when it is declared outside Stackweaver. Null otherwise.
 * `object_present` - Whether the launcher reports the ServiceAccount present. Null until it reports.
 * `deployment_managed` - Whether the binding comes from the deployment's configuration.
+* `azure_subscription_id` - The Azure subscription that runs, jobs and syncs with the binding get. Null when the binding has none.

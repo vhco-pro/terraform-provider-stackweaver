@@ -39,7 +39,9 @@ wrapper. The upstream resource uses the plugin framework (`Schema()` at
 
 Every native attribute is Optional and Computed with no default and is never ForceNew. An attribute
 absent from configuration is never sent, so the server keeps its value and the read puts it in state;
-a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
+a TFE configuration plans no change. They need Stackweaver 5.130.0 or later, and
+`ansible_image_collections` 5.184.0. That one belongs to the project alone: nothing is inherited. The API
+returns it sorted and without duplicates, which a set does not notice, and a write sends it sorted.
 
 | Attribute | Type | Wire key | Reset value | Read mapping |
 |-----------|------|----------|-------------|--------------|
@@ -48,6 +50,7 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `tofu_run_image_id` | string | `tofu-run-image-id` | `""`, inherit | null is `""` |
 | `ansible_run_image_id` | string | `ansible-run-image-id` | `""`, inherit | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
+| `ansible_image_collections` | set(string), at most 50 names `namespace.name` (plan-time check) | `ansible-image-collections` | `[]`, none | as read; absent is `[]` |
 
 Each carries `UseStateForUnknown`, so an unconfigured setting keeps its state value when another
 attribute changes.
@@ -76,7 +79,9 @@ attribute changes.
 2. Re-`plan` after apply shows **no drift**.
 3. Setting `tags = {env = "dev"}` round-trips: the binding is present on read.
 4. Updating `description` in place applies without recreate; updating `organization` forces recreate.
-5. `destroy` removes it; a subsequent `Projects.Read(id)` returns 404.
+5. `ansible_image_collections` is created, changed, imported and cleared with `[]`; removing it from the
+   configuration plans no change; a name that is not `namespace.name` fails at plan.
+6. `destroy` removes it; a subsequent `Projects.Read(id)` returns 404.
 
 ## Runtime criterion
 

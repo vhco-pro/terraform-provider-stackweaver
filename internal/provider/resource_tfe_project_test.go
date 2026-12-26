@@ -371,6 +371,7 @@ func TestResourceTFEProjectRead_RemovedProjectBackfillsIdentity(t *testing.T) {
 		AutoDestroyActivityDuration: types.StringNull(),
 		Tags:                        types.MapNull(types.StringType),
 		IgnoreAdditionalTags:        types.BoolValue(false),
+		AnsibleImageCollections:     types.SetNull(types.StringType),
 	})
 
 	assertRemovedProjectRead(t, ctx, readResp, modelProjectIdentity{
@@ -398,6 +399,7 @@ func TestResourceTFEProjectRead_RemovedProjectPreservesExistingIdentity(t *testi
 		AutoDestroyActivityDuration: types.StringNull(),
 		Tags:                        types.MapNull(types.StringType),
 		IgnoreAdditionalTags:        types.BoolValue(false),
+		AnsibleImageCollections:     types.SetNull(types.StringType),
 	}, existingIdentity)
 
 	assertRemovedProjectRead(t, ctx, readResp, *existingIdentity)

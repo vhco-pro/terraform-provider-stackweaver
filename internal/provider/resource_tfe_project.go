@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"strings"
 
 	tfe "github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/jsonapi"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -23,6 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -62,6 +65,8 @@ type modelTFEProject struct {
 	TofuRunImageID    types.String `tfsdk:"tofu_run_image_id"`
 	AnsibleRunImageID types.String `tfsdk:"ansible_run_image_id"`
 	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
+
+	AnsibleImageCollections types.Set `tfsdk:"ansible_image_collections"`
 }
 
 type modelProjectIdentity struct {
@@ -79,6 +84,8 @@ func modelFromTFEProject(p *tfe.Project, tags []*tfe.TagBinding, ignoreAdditiona
 		Description:          types.StringValue(p.Description),
 		Organization:         types.StringValue(p.Organization.Name),
 		IgnoreAdditionalTags: ignoreAdditionalTags,
+
+		AnsibleImageCollections: types.SetNull(types.StringType), // Stackweaver delta: a set needs its element type
 	}
 
 	if p.AutoDestroyActivityDuration.IsSpecified() {
@@ -486,12 +493,16 @@ func (r *resourceTFEProject) ImportState(ctx context.Context, req resource.Impor
 // Stackweaver delta: native project settings
 // ---------------------------------------------------------------------------
 //
-// The five settings below are not part of the TFE API. They travel in one native
+// The six settings below are not part of the TFE API. They travel in one native
 // PATCH /projects/:id after the go-tfe create or update (nativePatch, native_seam.go) and are read
 // with a native GET after every read (nativeRead). They are Optional and Computed with no default,
 // so a configuration that does not name them, a TFE configuration included, plans no change;
 // removing one from the configuration keeps the server value. A configuration resets one to
-// inherit from the organization by setting "" or, for run_timeout, 0.
+// inherit from the organization by setting "" or, for run_timeout, 0. The image collections are the
+// project's own, and an empty set clears them.
+
+// collectionNameRegexp is a collection's full name as Stackweaver accepts it.
+var collectionNameRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$`)
 
 // projectNativeSchema returns the schema of the native settings. UseStateForUnknown keeps an
 // unconfigured setting at its state value when another attribute changes.
@@ -516,25 +527,90 @@ func projectNativeSchema() map[string]schema.Attribute {
 		"tofu_run_image_id":    str(`The run image of the project's OpenTofu runs; "" inherits from the organization.`),
 		"ansible_run_image_id": str(`The run image of the project's Ansible jobs; "" inherits from the organization.`),
 		"identity_binding_id":  str(`The identity binding the project's runs and jobs use; "" inherits from the organization.`),
+		"ansible_image_collections": schema.SetAttribute{
+			Description:   "The collections, each written namespace.name, that the project's Ansible jobs take from the job image instead of from the repository's requirements. At most 50; an empty set clears them.",
+			ElementType:   types.StringType,
+			Optional:      true,
+			Computed:      true,
+			PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+			Validators: []validator.Set{
+				setvalidator.SizeAtMost(50),
+				setvalidator.ValueStringsAre(stringvalidator.RegexMatches(collectionNameRegexp, "must be a collection name written namespace.name, such as azure.azcollection")),
+			},
+		},
 	}
 }
 
-// projectNativeValues returns the native settings of m by wire key.
-func projectNativeValues(m *modelTFEProject) []struct {
+// projectNativeSetting is one native setting of a model: its argument, its wire key, and the field that
+// holds it, of which exactly one is set.
+type projectNativeSetting struct {
 	key, wire string
 	str       *types.String
 	num       *types.Int64
-} {
-	return []struct {
-		key, wire string
-		str       *types.String
-		num       *types.Int64
-	}{
-		{"tofu_version", "tofu-version", &m.TofuVersion, nil},
-		{"run_timeout", "run-timeout", nil, &m.RunTimeout},
-		{"tofu_run_image_id", "tofu-run-image-id", &m.TofuRunImageID, nil},
-		{"ansible_run_image_id", "ansible-run-image-id", &m.AnsibleRunImageID, nil},
-		{"identity_binding_id", "identity-binding-id", &m.IdentityBindingID, nil},
+	set       *types.Set
+}
+
+func (s projectNativeSetting) value() attr.Value {
+	switch {
+	case s.str != nil:
+		return *s.str
+	case s.num != nil:
+		return *s.num
+	default:
+		return *s.set
+	}
+}
+
+// copyFrom gives the setting the value the same setting has in another model.
+func (s projectNativeSetting) copyFrom(from projectNativeSetting) {
+	switch {
+	case s.str != nil:
+		*s.str = *from.str
+	case s.num != nil:
+		*s.num = *from.num
+	default:
+		*s.set = *from.set
+	}
+}
+
+func (s projectNativeSetting) setNull() {
+	switch {
+	case s.str != nil:
+		*s.str = types.StringNull()
+	case s.num != nil:
+		*s.num = types.Int64Null()
+	default:
+		*s.set = types.SetNull(types.StringType)
+	}
+}
+
+// wireValue is the setting's known value as the API takes it.
+func (s projectNativeSetting) wireValue() any {
+	switch {
+	case s.str != nil:
+		return s.str.ValueString()
+	case s.num != nil:
+		return s.num.ValueInt64()
+	}
+	names := make([]string, 0, len(s.set.Elements()))
+	for _, e := range s.set.Elements() {
+		if name, ok := e.(types.String); ok {
+			names = append(names, name.ValueString())
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// projectNativeValues returns the native settings of m.
+func projectNativeValues(m *modelTFEProject) []projectNativeSetting {
+	return []projectNativeSetting{
+		{key: "tofu_version", wire: "tofu-version", str: &m.TofuVersion},
+		{key: "run_timeout", wire: "run-timeout", num: &m.RunTimeout},
+		{key: "tofu_run_image_id", wire: "tofu-run-image-id", str: &m.TofuRunImageID},
+		{key: "ansible_run_image_id", wire: "ansible-run-image-id", str: &m.AnsibleRunImageID},
+		{key: "identity_binding_id", wire: "identity-binding-id", str: &m.IdentityBindingID},
+		{key: "ansible_image_collections", wire: "ansible-image-collections", set: &m.AnsibleImageCollections},
 	}
 }
 
@@ -545,32 +621,16 @@ func projectNativeValues(m *modelTFEProject) []struct {
 func projectNativeChanges(plan modelTFEProject, prior *modelTFEProject) (map[string]any, []string) {
 	changed := map[string]any{}
 	var keys []string
-	planned := projectNativeValues(&plan)
-	var before []struct {
-		key, wire string
-		str       *types.String
-		num       *types.Int64
-	}
+	var before []projectNativeSetting
 	if prior != nil {
 		before = projectNativeValues(prior)
 	}
-	for i, s := range planned {
-		var v any
-		switch {
-		case s.str != nil && !s.str.IsUnknown() && !s.str.IsNull():
-			if prior != nil && before[i].str.Equal(*s.str) {
-				continue
-			}
-			v = s.str.ValueString()
-		case s.num != nil && !s.num.IsUnknown() && !s.num.IsNull():
-			if prior != nil && before[i].num.Equal(*s.num) {
-				continue
-			}
-			v = s.num.ValueInt64()
-		default:
+	for i, s := range projectNativeValues(&plan) {
+		v := s.value()
+		if v.IsUnknown() || v.IsNull() || (prior != nil && before[i].value().Equal(v)) {
 			continue
 		}
-		changed[s.wire] = v
+		changed[s.wire] = s.wireValue()
 		keys = append(keys, s.key)
 	}
 	return changed, keys
@@ -583,27 +643,18 @@ func (r *resourceTFEProject) projectNativeFill(ctx context.Context, plan modelTF
 	read := modelTFEProject{ID: result.ID}
 	var readErr error
 	planned, out := projectNativeValues(&plan), projectNativeValues(result)
-	for _, s := range planned {
-		if (s.str != nil && s.str.IsUnknown()) || (s.num != nil && s.num.IsUnknown()) {
-			readErr = r.projectNativeRead(ctx, &read)
-			break
-		}
+	if slices.ContainsFunc(planned, func(s projectNativeSetting) bool { return s.value().IsUnknown() }) {
+		readErr = r.projectNativeRead(ctx, &read)
 	}
 	got := projectNativeValues(&read)
 	for i, s := range planned {
 		switch {
-		case s.str != nil && !s.str.IsUnknown():
-			*out[i].str = *s.str
-		case s.num != nil && !s.num.IsUnknown():
-			*out[i].num = *s.num
-		case s.str != nil && readErr == nil:
-			*out[i].str = *got[i].str
-		case s.num != nil && readErr == nil:
-			*out[i].num = *got[i].num
-		case s.str != nil:
-			*out[i].str = types.StringNull()
+		case !s.value().IsUnknown():
+			out[i].copyFrom(s)
+		case readErr == nil:
+			out[i].copyFrom(got[i])
 		default:
-			*out[i].num = types.Int64Null()
+			out[i].setNull()
 		}
 	}
 	return readErr
@@ -636,13 +687,9 @@ func (r *resourceTFEProject) projectNativeCreate(ctx context.Context, plan model
 func (r *resourceTFEProject) projectNativeUpdate(ctx context.Context, plan, prior modelTFEProject, result *modelTFEProject) error {
 	changed, keys := projectNativeChanges(plan, &prior)
 	if err := r.config.nativePatch(ctx, "/projects/"+result.ID.ValueString(), "projects", changed); err != nil {
+		out := projectNativeValues(result)
 		for i, s := range projectNativeValues(&prior) {
-			out := projectNativeValues(result)[i]
-			if s.str != nil {
-				*out.str = *s.str
-			} else {
-				*out.num = *s.num
-			}
+			out[i].copyFrom(s)
 		}
 		return fmt.Errorf("updating the native settings %s of project %s: %w", strings.Join(keys, ", "), result.ID.ValueString(), err)
 	}
@@ -650,20 +697,28 @@ func (r *resourceTFEProject) projectNativeUpdate(ctx context.Context, plan, prio
 }
 
 // projectNativeRead reads the native settings of the project into m. A null run image or binding
-// id reads as "", an absent run timeout as 0.
+// id reads as "", an absent run timeout as 0, and absent image collections as an empty set.
 func (r *resourceTFEProject) projectNativeRead(ctx context.Context, m *modelTFEProject) error {
 	attrs, err := r.config.nativeRead(ctx, "/projects/"+m.ID.ValueString())
 	if err != nil {
 		return fmt.Errorf("reading the native settings of project %s: %w", m.ID.ValueString(), err)
 	}
 	for _, s := range projectNativeValues(m) {
-		if s.str != nil {
+		switch {
+		case s.str != nil:
 			v, _ := nativeString(attrs, s.wire)
 			*s.str = types.StringValue(v)
-			continue
+		case s.num != nil:
+			n, _ := nativeInt(attrs, s.wire)
+			*s.num = types.Int64Value(n)
+		default:
+			names, _ := nativeStrings(attrs, s.wire)
+			elems := make([]attr.Value, 0, len(names))
+			for _, name := range names {
+				elems = append(elems, types.StringValue(name))
+			}
+			*s.set = types.SetValueMust(types.StringType, elems)
 		}
-		n, _ := nativeInt(attrs, s.wire)
-		*s.num = types.Int64Value(n)
 	}
 	return nil
 }

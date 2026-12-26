@@ -77,3 +77,21 @@ func nativeInt(attrs map[string]any, key string) (int64, bool) {
 		return 0, false
 	}
 }
+
+// nativeStrings returns the attribute key of attrs as a list of strings, and whether it is present and
+// one.
+func nativeStrings(attrs map[string]any, key string) ([]string, bool) {
+	list, ok := attrs[key].([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		s, ok := e.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
