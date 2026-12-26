@@ -176,6 +176,9 @@ func TestAccStackweaverAgentPoolJITToken_basic(t *testing.T) {
 	logFile := filepath.Join(dir, "launcher.log")
 	pidFile := filepath.Join(dir, "launcher.pid")
 	address := "https://" + strings.TrimSpace(os.Getenv("TFE_HOSTNAME"))
+	// A name of its own: without one the launcher takes the host's name, which the launcher of an
+	// earlier run may still hold, and the API then refuses the registration.
+	launcherName := testAccName("jit")
 
 	config := fmt.Sprintf(`
 ephemeral "stackweaver_agent_pool_jit_token" "test" {
@@ -188,7 +191,7 @@ resource "terraform_data" "launch" {
     command = <<-EOT
       umask 077
       printf '%%s' "$TOKEN" > %[2]q
-      STACKWEAVER_TOKEN="$TOKEN" STACKWEAVER_SERVER=%[3]q RUNNER_AGENT_POOL_ID=%[1]q RUNNER_HEALTH_ADDR=off nohup timeout 120 %[4]q --single > %[5]q 2>&1 &
+      STACKWEAVER_TOKEN="$TOKEN" STACKWEAVER_SERVER=%[3]q RUNNER_AGENT_POOL_ID=%[1]q RUNNER_NAME=%[7]q RUNNER_HEALTH_ADDR=off nohup timeout 120 %[4]q --single > %[5]q 2>&1 &
       echo $! > %[6]q
     EOT
     environment = {
@@ -196,7 +199,7 @@ resource "terraform_data" "launch" {
     }
   }
 }
-`, pool, tokenFile, address, launcher, logFile, pidFile)
+`, pool, tokenFile, address, launcher, logFile, pidFile, launcherName)
 
 	// Stop only the launcher this test started, by the pid the provisioner recorded.
 	stopFirst := func() {
@@ -240,7 +243,7 @@ resource "terraform_data" "launch" {
 					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
 					second := exec.CommandContext(ctx, launcher, "--single")
-					second.Env = append(os.Environ(), "STACKWEAVER_TOKEN="+string(token), "STACKWEAVER_SERVER="+address, "RUNNER_AGENT_POOL_ID="+pool, "RUNNER_HEALTH_ADDR=off")
+					second.Env = append(os.Environ(), "STACKWEAVER_TOKEN="+string(token), "STACKWEAVER_SERVER="+address, "RUNNER_AGENT_POOL_ID="+pool, "RUNNER_NAME="+launcherName, "RUNNER_HEALTH_ADDR=off")
 					out := &syncBuffer{}
 					second.Stdout, second.Stderr = out, out
 					if err := second.Start(); err != nil {
