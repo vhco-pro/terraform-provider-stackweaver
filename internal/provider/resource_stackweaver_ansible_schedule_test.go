@@ -66,8 +66,9 @@ func TestAnsibleScheduleImportTarget(t *testing.T) {
 // testAccScheduleJobTemplateConfig is a job template schedule with the given launch-value lines,
 // on a playbook and inventory created alongside it. The provider block carries the organization
 // the schedule resource takes from the provider configuration. name is unique per test, so an
-// object a failed earlier run left behind does not collide.
-func testAccScheduleJobTemplateConfig(org, name, connection, repository, launch string) string {
+// object a failed earlier run left behind does not collide. template holds further lines of the job
+// template, such as testAccScheduleTemplatePrompts.
+func testAccScheduleJobTemplateConfig(org, name, connection, repository, template, launch string) string {
 	return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
@@ -98,7 +99,7 @@ resource "stackweaver_ansible_job_template" "jt" {
   playbook_id  = stackweaver_ansible_playbook.pb.id
   inventory_id = stackweaver_ansible_inventory.inv.id
   name         = %[5]q
-}
+%[6]s}
 
 resource "stackweaver_ansible_schedule" "s" {
   name            = %[5]q
@@ -106,7 +107,38 @@ resource "stackweaver_ansible_schedule" "s" {
   job_template_id = stackweaver_ansible_job_template.jt.id
   cron_expression = "0 3 * * *"
 %[4]s}
-`, org, connection, repository, launch, name)
+`, org, connection, repository, launch, name, template)
+}
+
+// testAccScheduleTemplatePrompts lets a schedule of the template set every launch value; Stackweaver
+// refuses a value the template does not prompt for.
+const testAccScheduleTemplatePrompts = `  ask_variables_on_launch = true
+  ask_limit_on_launch     = true
+  ask_tags_on_launch      = true
+  ask_skip_tags_on_launch = true
+`
+
+// testAccTurnOnTemplatePrompts turns the template's launch prompts on through the API, for a test
+// whose first step runs a published provider without the ask_*_on_launch arguments.
+func testAccTurnOnTemplatePrompts(s *terraform.State) error {
+	const addr = "stackweaver_ansible_job_template.jt"
+	rs, ok := s.RootModule().Resources[addr]
+	if !ok {
+		return fmt.Errorf("%s not in state", addr)
+	}
+	_, status, err := testAccAPIRaw(http.MethodPatch, "/ansible/job-templates/"+rs.Primary.ID, map[string]any{
+		"data": map[string]any{"type": "job-templates", "attributes": map[string]any{
+			"ask-variables-on-launch": true, "ask-limit-on-launch": true,
+			"ask-tags-on-launch": true, "ask-skip-tags-on-launch": true,
+		}},
+	}, os.Getenv("TFE_TOKEN"))
+	if err != nil {
+		return fmt.Errorf("turning on the template's prompts: %w", err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("turning on the template's prompts: status %d", status)
+	}
+	return nil
 }
 
 // testAccCheckScheduleConfig reads the schedule through the API and compares its config.
@@ -209,13 +241,13 @@ resource "stackweaver_ansible_schedule" "bad" {
 				ExpectError: regexp.MustCompile(scheduleLaunchRefusalPattern),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], all),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], testAccScheduleTemplatePrompts, all),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "false"}, "limit": "web", "tags": "deploy", "skip_tags": "slow",
 				}),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], changed),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], testAccScheduleTemplatePrompts, changed),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "true"}, "limit": "db", "tags": "patch", "skip_tags": "",
 				}),
@@ -223,13 +255,13 @@ resource "stackweaver_ansible_schedule" "bad" {
 			{
 				// Removing limit alone removes it on the server and keeps the other launch values
 				// (R-13 F-03).
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], withoutLimit),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], testAccScheduleTemplatePrompts, withoutLimit),
 				Check: testAccCheckScheduleConfig(addr, map[string]any{
 					"extra_vars": map[string]any{"reboot": "true"}, "tags": "patch", "skip_tags": "",
 				}),
 			},
 			{
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], ""),
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], testAccScheduleTemplatePrompts, ""),
 				Check:  testAccCheckScheduleConfig(addr, map[string]any{}),
 			},
 		},
@@ -254,13 +286,20 @@ func TestAccStackweaverAnsibleSchedule_upgradeFromConfig(t *testing.T) {
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
 				},
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", ""),
+				Check:  testAccTurnOnTemplatePrompts,
+			},
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "",
 					`  config = jsonencode({ limit = "web", extra_vars = { a = "1" } })
 `),
 			},
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  limit      = "web"
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", `  limit      = "web"
   extra_vars = { a = "1" }
 `),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
@@ -656,14 +695,21 @@ func TestAccStackweaverAnsibleSchedule_unrelatedUpdateKeepsValues(t *testing.T) 
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
 				},
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1],
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", ""),
+				Check:  testAccTurnOnTemplatePrompts,
+			},
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "",
 					`  config = jsonencode({ extra_vars = { retries = 3 } })
 `),
 				Check: testAccCheckScheduleConfig(addr, number),
 			},
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars  = { retries = 3 }
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", `  extra_vars  = { retries = 3 }
   description = "changed"
 `),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
@@ -689,9 +735,8 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 	name := testAccName("sched-merge")
 	addr := "stackweaver_ansible_schedule.s"
 	config := func(launch string) string {
-		return strings.Replace(testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], launch),
-			"  name         = "+fmt.Sprintf("%q", name)+"\n}\n\nresource \"stackweaver_ansible_schedule\"",
-			"  name         = "+fmt.Sprintf("%q", name)+"\n  extra_vars   = { tf_acc_keep = \"template\", tf_acc_over = \"template\" }\n}\n\nresource \"stackweaver_ansible_schedule\"", 1)
+		return testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], testAccScheduleTemplatePrompts+
+			"  extra_vars = { tf_acc_keep = \"template\", tf_acc_over = \"template\" }\n", launch)
 	}
 	launched := func(want map[string]string) resource.TestCheckFunc {
 		return func(s *terraform.State) error {
@@ -975,7 +1020,7 @@ func TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber(t *testing.T
 	org := testAccOrganization()
 	name := testAccName("sched-round")
 	addr := "stackweaver_ansible_schedule.s"
-	typed := testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  extra_vars = { big = "9007199254740993" }
+	typed := testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", `  extra_vars = { big = "9007199254740993" }
 `)
 	var id string
 
@@ -985,7 +1030,14 @@ func TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber(t *testing.T
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
 				},
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], `  config = "{\"extra_vars\":{\"big\":9007199254740993}}"
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", ""),
+				Check:  testAccTurnOnTemplatePrompts,
+			},
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", `  config = "{\"extra_vars\":{\"big\":9007199254740993}}"
 `),
 				Check: func(s *terraform.State) error {
 					id = s.RootModule().Resources[addr].Primary.ID

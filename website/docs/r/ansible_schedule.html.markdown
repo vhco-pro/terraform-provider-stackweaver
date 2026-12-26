@@ -112,6 +112,10 @@ The following arguments are supported:
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
 * `skip_tags` - (Optional) Tags the launched job skips, in place of the template's. `""` skips none.
 
+A schedule of a job template may set `extra_vars`, `limit`, `tags` and `skip_tags` only when the template has
+the matching `ask_variables_on_launch`, `ask_limit_on_launch`, `ask_tags_on_launch` or
+`ask_skip_tags_on_launch` turned on. Stackweaver refuses any other value that differs from the template's.
+
 Exactly one of `job_template_id`, `inventory_source_id`, `playbook_id`, `workflow_id`, or `inventory_id`
 must be set, and it must match `type`: a schedule without its type's target fails with Stackweaver's
 reason, such as "job-template-id is required for job_template schedules", at plan when the type is

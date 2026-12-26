@@ -97,6 +97,10 @@ The following arguments are supported:
 * `job_type` - (Optional) How the template's jobs run: `run`, or `check` for a dry run (`--check`) that changes no host. Defaults to `run`.
 * `ask_job_type_on_launch` - (Optional) Whether a launch may choose a job type other than `job_type`. Without it, a launch that asks for another job type is refused. Defaults to `false`.
 * `ask_diff_mode_on_launch` - (Optional) Whether a launch may choose a diff mode other than `diff_mode`. Without it, a launch that asks for another diff mode is refused. Defaults to `false`.
+* `ask_variables_on_launch` - (Optional) Whether a launch, schedule or workflow node may set extra variables. Without it, a value that differs from `extra_vars` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
+* `ask_limit_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own limit. Without it, a value that differs from `limit` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
+* `ask_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own tags. Without it, a value that differs from `tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
+* `ask_skip_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own skip tags. Without it, a value that differs from `skip_tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
 * `enabled` - (Optional) Whether the template is enabled. Defaults to `true`.
 * `timeout_seconds` - (Optional) Run timeout in seconds. `0` means no timeout. Defaults to `0`.
 * `allow_simultaneous` - (Optional) Allow simultaneous runs of this template (AWX concurrent-run semantics). Defaults to `false`.
@@ -116,6 +120,12 @@ The following arguments are supported:
 
 `run_image_id` and `identity_binding_id` read back as the template's own setting, not the inherited one.
 A value set outside Terraform shows as a change in the next plan.
+
+A new template lets a launch change none of its extra variables, limit, tags or skip tags. Set the
+matching `ask_*_on_launch` argument for each value that a `stackweaver_ansible_job`, a
+`stackweaver_ansible_schedule`, a workflow node or a person sets. A template that Terraform replaces is a
+new one, so configure the flags you need instead of relying on the value Stackweaver holds. These
+arguments need a Stackweaver release with launch prompts.
 
 An update sends only the arguments whose value changed, so a value set in Stackweaver after the plan,
 for another argument, is kept; the next plan shows it as a change.

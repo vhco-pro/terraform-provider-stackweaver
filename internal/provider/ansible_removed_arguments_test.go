@@ -34,8 +34,10 @@ var keptWhenRemoved = map[string]map[string]string{
 	"stackweaver_ansible_inventory_source": {},
 	"stackweaver_ansible_job":              {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
 	"stackweaver_ansible_job_template": {
-		"project_id":     "assigned by Stackweaver and immutable",
-		"retention_days": "left out, the provider never writes it (ansible-resources-api-parity, R-18 F-01)",
+		"project_id":              "assigned by Stackweaver and immutable",
+		"retention_days":          "left out, the provider never writes it (ansible-resources-api-parity, R-18 F-01)",
+		"ask_variables_on_launch": launchPromptKept, "ask_limit_on_launch": launchPromptKept,
+		"ask_tags_on_launch": launchPromptKept, "ask_skip_tags_on_launch": launchPromptKept,
 	},
 	"stackweaver_ansible_job_template_variable": {
 		"description": "the API ignores an empty description on an update, so it cannot be cleared",
@@ -47,6 +49,8 @@ var keptWhenRemoved = map[string]map[string]string{
 const branchKept = "the platform stores the repository's default branch, and the provider cannot tell that name from a chosen one"
 
 const hostGroupKept = "hosts and groups are shared with inventory syncs, and the registry page documents that an argument left out is left alone"
+
+const launchPromptKept = "the Stackweaver upgrade turns the flags on for existing templates, and a default would turn them off (#105)"
 
 // TestAnsibleRemovedArgumentsHaveDefaults pins the rule for every Ansible resource, and that each
 // exception still names an argument that needs one.
