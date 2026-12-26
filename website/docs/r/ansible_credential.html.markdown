@@ -41,7 +41,7 @@ The API accepts eight credential types. Which secret attributes apply depends on
 
 * `ssh` and `machine-ssh` - `ssh_private_key`, `ssh_passphrase`, `password`, `become_password`, plus
   `username`, `become_method`, `ssh_become_user`, and `ssh_port`.
-* `vault` - `vault_password`.
+* `vault` - `vault_password`, and optionally `vault_id`.
 * `aws` - `aws_access_key_id` and `aws_secret_access_key`.
 * `azure` - `azure_tenant_id`, `azure_client_id`, `azure_client_secret`, and optionally `azure_subscription_id`.
 * `gcp` - `gcp_service_account`.
@@ -113,6 +113,27 @@ resource "stackweaver_ansible_credential" "aws" {
 }
 ```
 
+One vault credential for each vault ID of a repository, attached to the same job template:
+
+```hcl
+resource "stackweaver_ansible_credential" "vault" {
+  for_each = { prod = var.prod_vault_password, dev = var.dev_vault_password }
+
+  organization    = "my-org-name"
+  name            = "vault-${each.key}"
+  credential_type = "vault"
+  vault_id        = each.key
+  vault_password  = each.value
+}
+
+resource "stackweaver_ansible_job_template_credential" "vault" {
+  for_each = stackweaver_ansible_credential.vault
+
+  job_template_id = stackweaver_ansible_job_template.site.id
+  credential_id   = each.value.id
+}
+```
+
 A registry credential for pulling run images from a private registry:
 
 ```hcl
@@ -177,6 +198,13 @@ The following arguments are supported:
 * `ssh_port` - (Optional) SSH port of the hosts that name no port of their own, from 1 to 65535.
 * `ssh_become_user` - (Optional) User that a play becomes when it escalates and names no user of its own.
 * `become_method` - (Optional) How a play becomes another user when it names no method of its own: one of `sudo`, `su`, `pbrun`, `pfexec`, `dzdo`, `pmrun`, `runas`, `enable`, `doas`, `ksu` or `machinectl`.
+* `vault_id` - (Optional) The label of the vault, as in Ansible's `--vault-id`, for a credential of type
+  `vault`. A job passes the vault password under this label, and a job template can hold several vault
+  credentials when their vault IDs differ. One without a vault ID counts as `default`, so a template cannot
+  hold it beside one with that vault ID. At most 100 ASCII characters, without `@`, a semicolon, control
+  characters or white space at either end. It is a label and not a secret: it is readable in Stackweaver, in
+  plans and in state. Changing or removing it forces a new credential; see
+  [Changing a vault ID](#changing-a-vault-id). It needs Stackweaver 5.184.0 or later.
 * `ssh_private_key` - (Optional, Sensitive) SSH private key. Terraform keeps it in state; Stackweaver stores it encrypted, and credential reads never return it.
 * `ssh_passphrase` - (Optional, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral/write-only)) Passphrase that opens the SSH private key. It is in no plan and no state; Stackweaver stores it encrypted.
 * `ssh_passphrase_version` - (Optional) A number to raise when `ssh_passphrase` changes without a new key. Every change of it sends the passphrase again.
@@ -223,6 +251,17 @@ credential.
 names its own value keeps it, and none of them switches become on. They need a Stackweaver version whose
 credentials have connection settings.
 
+## Changing a vault ID
+
+Stackweaver does not change the vault ID of a credential that exists, so a changed `vault_id` replaces the
+credential. The old one is deleted first. Its attachments to job templates go with it, and Stackweaver
+refuses the delete while a job still refers to the credential. To relabel a credential that is in use:
+
+1. Add a second `stackweaver_ansible_credential` with another name, the new `vault_id` and the same
+   `vault_password`.
+2. Attach it to the job templates and apply.
+3. Remove the first credential and its attachments from the configuration when no job refers to it.
+
 ## Attributes Reference
 
 In addition to all arguments above, the following attributes are exported:
@@ -252,7 +291,8 @@ provider "stackweaver" {
 
 Ansible credentials can be imported using their ID. Secret attributes cannot be imported (the API
 never returns them); set them in configuration after import. Also add the readable values you want to
-keep: the first plan after an import resets each one the configuration omits. For example:
+keep: the first plan after an import resets each one the configuration omits, and replaces a credential
+whose `vault_id` it omits. For example:
 
 ```shell
 terraform import stackweaver_ansible_credential.web_ssh 3f8c1e2a-9b4d-4f7a-8c1e-2a9b4d4f7a8c

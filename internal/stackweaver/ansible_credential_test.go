@@ -113,3 +113,48 @@ func TestAnsibleCredentialConnectionSettings(t *testing.T) {
 		t.Errorf("clearing sent %v", sent)
 	}
 }
+
+// A vault ID is sent when a credential is created with one, read back, and never part of an update, which
+// the API refuses to change it with.
+func TestAnsibleCredentialVaultID(t *testing.T) {
+	var sent map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding the request: %v", err)
+		}
+		sent = body.Data.Attributes
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_, _ = w.Write([]byte(`{"data":{"id":"cred-1","type":"ansible-credentials","attributes":{"credential-type":"vault","vault-id":"prod"}}}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(Config{BaseURL: server.URL, Token: "token", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewAnsibleCredentialsService(client)
+
+	created, err := svc.Create(context.Background(), AnsibleCredentialCreateOptions{Organization: "acme", Name: "c", Type: "vault", VaultID: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent["vault-id"] != "prod" || created.VaultID != "prod" {
+		t.Errorf("sent %v and read %q, want prod for both", sent["vault-id"], created.VaultID)
+	}
+	if _, err := svc.Create(context.Background(), AnsibleCredentialCreateOptions{Organization: "acme", Name: "c", Type: "vault"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := sent["vault-id"]; ok {
+		t.Errorf("a create without a vault ID sent %v", v)
+	}
+	if _, err := svc.Update(context.Background(), "cred-1", AnsibleCredentialUpdateOptions{Name: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := sent["vault-id"]; ok {
+		t.Errorf("an update sent the vault ID %v", v)
+	}
+}

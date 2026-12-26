@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -73,6 +74,7 @@ type modelStackweaverAnsibleCredential struct {
 	SSHPort             types.Int64  `tfsdk:"ssh_port"`
 	SSHBecomeUser       types.String `tfsdk:"ssh_become_user"`
 	BecomeMethod        types.String `tfsdk:"become_method"`
+	VaultID             types.String `tfsdk:"vault_id"`
 
 	// SSHPassphrase is write-only: only the configuration holds it, never a plan or state.
 	SSHPassphrase        types.String `tfsdk:"ssh_passphrase"`
@@ -114,6 +116,7 @@ func (m *modelStackweaverAnsibleCredential) applyReadable(c *stackweaver.Ansible
 	}
 	m.SSHBecomeUser = settingValue(c.SSHBecomeUser)
 	m.BecomeMethod = settingValue(c.BecomeMethod)
+	m.VaultID = settingValue(c.VaultID)
 	m.HasSSHPrivateKey = types.BoolValue(c.HasSSHPrivateKey)
 	m.HasSSHPassphrase = types.BoolValue(c.HasSSHPassphrase)
 	m.HasPassword = types.BoolValue(c.HasPassword)
@@ -121,7 +124,18 @@ func (m *modelStackweaverAnsibleCredential) applyReadable(c *stackweaver.Ansible
 	m.HasBecomePassword = types.BoolValue(c.HasBecomePassword)
 }
 
-// settingValue is a connection setting read from the API, whose empty value means that it is not set.
+// vaultIDValidators hold a vault ID to Stackweaver's rule. An @ ends the label in --vault-id, and a semicolon
+// ends it in the header of an encrypted file, which is ASCII text.
+func vaultIDValidators() []validator.String {
+	return []validator.String{
+		stringvalidator.LengthBetween(1, 100),
+		stringvalidator.RegexMatches(regexp.MustCompile(`^[^@;]*$`), "must not contain @ or a semicolon"),
+		stringvalidator.RegexMatches(regexp.MustCompile(`^[[:print:]]*$`), "must contain only ASCII characters and no control character"),
+		stringvalidator.RegexMatches(regexp.MustCompile(`^[^ ](.*[^ ])?$`), "must not start or end with white space"),
+	}
+}
+
+// settingValue is a connection setting or a vault ID read from the API, whose empty value means that it is not set.
 func settingValue(value string) types.String {
 	if value == "" {
 		return types.StringNull()
@@ -331,6 +345,14 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Optional:    true,
 				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
+			"vault_id": schema.StringAttribute{
+				Description: "The label of the vault, as in --vault-id, for a credential of type vault. A job template can hold several vault credentials when their vault IDs differ; one without a vault ID counts as default. Not a secret. Immutable: changing it, or removing it, forces a new credential.",
+				Optional:    true,
+				Validators:  vaultIDValidators(),
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
 			"ssh_private_key": schema.StringAttribute{
 				Description: "SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
 				Optional:    true,
@@ -424,11 +446,19 @@ func (r *resourceStackweaverAnsibleCredential) UpgradeState(_ context.Context) m
 	}}
 }
 
-// ValidateConfig refuses connection settings on a credential that no job connects with, before a plan.
+// ValidateConfig refuses, before a plan, connection settings on a credential that no job connects with and
+// a vault ID on one that opens no vault.
 func (r *resourceStackweaverAnsibleCredential) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config modelStackweaverAnsibleCredential
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() || config.CredentialType.IsUnknown() || isMachineCredential(config.CredentialType) {
+	if resp.Diagnostics.HasError() || config.CredentialType.IsUnknown() {
+		return
+	}
+	if config.VaultID.ValueString() != "" && config.CredentialType.ValueString() != "vault" {
+		resp.Diagnostics.AddAttributeError(path.Root("vault_id"), "Setting of a vault credential",
+			"vault_id applies only to a credential of type vault.")
+	}
+	if isMachineCredential(config.CredentialType) {
 		return
 	}
 	for _, setting := range []struct {
@@ -494,8 +524,8 @@ func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, r
 		resp.Diagnostics.Append(setCredentialScope(ctx, resp.Private, credentialScope{
 			Organization: prior.Organization.ValueString(), ProjectID: prior.ProjectID.ValueString(), OrganizationWide: prior.OrganizationWide.ValueBool(),
 		})...)
-		// Another organization or type makes a new credential, which the prior scope does not bind.
-		exists = config.Organization.Equal(prior.Organization) && config.CredentialType.Equal(prior.CredentialType)
+		// Another organization, type or vault ID makes a new credential, which the prior scope does not bind.
+		exists = config.Organization.Equal(prior.Organization) && config.CredentialType.Equal(prior.CredentialType) && config.VaultID.Equal(prior.VaultID)
 	} else if raw, diags := req.Private.GetKey(ctx, credentialScopePrivateKey); len(raw) > 0 {
 		resp.Diagnostics.Append(diags...)
 		if err := json.Unmarshal(raw, &replaced); err != nil {
@@ -611,6 +641,7 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 		SSHPort:             plan.SSHPort.ValueInt64(),
 		SSHBecomeUser:       plan.SSHBecomeUser.ValueString(),
 		BecomeMethod:        plan.BecomeMethod.ValueString(),
+		VaultID:             plan.VaultID.ValueString(),
 		SSHPrivateKey:       plan.SSHPrivateKey.ValueString(),
 		SSHPassphrase:       passphrase.ValueString(),
 		Password:            plan.Password.ValueString(),
