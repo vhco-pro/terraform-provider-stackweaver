@@ -62,6 +62,15 @@ type AnsibleJob struct {
 	// SourceCommit is the commit of the playbook snapshot the job ran; empty for ad hoc jobs and
 	// until the job's snapshot is fixed.
 	SourceCommit string
+	// TimeoutSeconds is the time limit the job got at launch. Nil from an API without it.
+	TimeoutSeconds *int64
+	// TimeoutLevel is where the limit was set: job-template, project, organization, deployment, or
+	// maximum when the operator's maximum reduced it. Empty when the API does not say.
+	TimeoutLevel string
+	// TimedOut reports that the job was stopped because its limit ran out. Nil from an API without it.
+	TimedOut *bool
+	// TimeoutPhase is what had run for the whole limit when TimedOut: job or play.
+	TimeoutPhase string
 	// Placement is where the job was placed, the record runs and work items carry.
 	Placement PlacementRecord
 	// WaitingFor is what keeps the job from starting. Only Read reports it, and an API that predates it
@@ -114,6 +123,10 @@ type jobResource struct {
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
 		SourceCommit     string                 `json:"source-commit"`
+		TimeoutSeconds   *int64                 `json:"timeout-seconds"`
+		TimeoutLevel     string                 `json:"timeout-level"`
+		TimedOut         *bool                  `json:"timed-out"`
+		TimeoutPhase     string                 `json:"timeout-phase"`
 		Placement        PlacementRecord        `json:"placement"`
 		WaitingFor       []string               `json:"waiting-for"`
 	} `json:"attributes"`
@@ -135,6 +148,10 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
 		SourceCommit:     r.Attributes.SourceCommit,
+		TimeoutSeconds:   r.Attributes.TimeoutSeconds,
+		TimeoutLevel:     r.Attributes.TimeoutLevel,
+		TimedOut:         r.Attributes.TimedOut,
+		TimeoutPhase:     r.Attributes.TimeoutPhase,
 		Placement:        r.Attributes.Placement,
 		WaitingFor:       r.Attributes.WaitingFor,
 	}

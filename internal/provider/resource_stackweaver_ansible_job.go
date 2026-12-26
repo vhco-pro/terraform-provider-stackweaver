@@ -64,6 +64,10 @@ type modelStackweaverAnsibleJob struct {
 	HostsFailed       types.Int64  `tfsdk:"hosts_failed"`
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
 	SourceCommit      types.String `tfsdk:"source_commit"`
+	TimeoutSeconds    types.Int64  `tfsdk:"timeout_seconds"`
+	TimeoutLevel      types.String `tfsdk:"timeout_level"`
+	TimedOut          types.Bool   `tfsdk:"timed_out"`
+	TimeoutPhase      types.String `tfsdk:"timeout_phase"`
 	Placement         types.Object `tfsdk:"placement"`
 	WaitingFor        types.List   `tfsdk:"waiting_for"`
 }
@@ -161,6 +165,22 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 			},
 			"source_commit": schema.StringAttribute{
 				Description: "Commit of the playbook snapshot the job ran. Empty until the job's snapshot is fixed, which can be after launch when it waits for a capture.",
+				Computed:    true,
+			},
+			"timeout_seconds": schema.Int64Attribute{
+				Description: "The job's time limit in seconds, from the moment a launcher starts it. Fixed at launch.",
+				Computed:    true,
+			},
+			"timeout_level": schema.StringAttribute{
+				Description: "Where the time limit was set: job-template, project, organization or deployment, or maximum when the operator's maximum reduced it. Null when Stackweaver does not say.",
+				Computed:    true,
+			},
+			"timed_out": schema.BoolAttribute{
+				Description: "Whether the job was stopped because its time limit ran out. Nothing is rolled back, so hosts may be partly changed.",
+				Computed:    true,
+			},
+			"timeout_phase": schema.StringAttribute{
+				Description: "What had run for the whole time limit when the job was stopped: job or play. Null unless timed_out is true.",
 				Computed:    true,
 			},
 			"placement": schema.SingleNestedAttribute{
@@ -376,6 +396,10 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsFailed:       types.Int64Value(int64(job.HostsFailed)),
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
 		SourceCommit:      types.StringValue(job.SourceCommit),
+		TimeoutSeconds:    types.Int64PointerValue(job.TimeoutSeconds),
+		TimeoutLevel:      stringOrNull(job.TimeoutLevel),
+		TimedOut:          types.BoolPointerValue(job.TimedOut),
+		TimeoutPhase:      stringOrNull(job.TimeoutPhase),
 		Placement:         placement,
 		WaitingFor:        waitingFor,
 	}

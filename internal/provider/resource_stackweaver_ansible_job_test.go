@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -58,29 +59,7 @@ func TestPlatformAnsibleJobPlacementSchema(t *testing.T) {
 // state holding the launch inputs.
 func platformAnsibleJobTestRead(t *testing.T, placement string) tfsdk.State {
 	t.Helper()
-	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
-		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"source-commit":"abc123","placement":` + placement + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
-	})
-	r, ok := NewAnsibleJobResource().(*resourceStackweaverAnsibleJob)
-	if !ok {
-		t.Fatal("NewAnsibleJobResource does not return *resourceStackweaverAnsibleJob")
-	}
-	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
-	s := platformAnsibleJobTestSchema(t)
-	prior := platformAdminTestValue(t, s, map[string]tftypes.Value{
-		"id":                  tftypes.NewValue(tftypes.String, "j-1"),
-		"job_template_id":     tftypes.NewValue(tftypes.String, "jt-1"),
-		"wait_for_completion": tftypes.NewValue(tftypes.Bool, true),
-	})
-	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: prior}}
-	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: prior}}, resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("read: %v", resp.Diagnostics)
-	}
-	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/ansible/jobs/j-1" {
-		t.Fatalf("requests = %v", got)
-	}
-	return resp.State
+	return platformAnsibleJobTestReadWith(t, placement, "")
 }
 
 func TestPlatformAnsibleJobPlacement(t *testing.T) {
@@ -282,6 +261,194 @@ resource "stackweaver_ansible_job" "test" {
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "status", "canceled"),
 					tfresource.TestCheckResourceAttr(addr, "waiting_for.#", "0"),
+				),
+			},
+		},
+	})
+}
+
+// platformAnsibleJobTestReadWith reads a job whose attributes also hold extra, JSON members with a
+// leading comma.
+func platformAnsibleJobTestReadWith(t *testing.T, placement, extra string) tfsdk.State {
+	t.Helper()
+	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+		return 200, `{"data":{"id":"j-1","type":"ansible-jobs","attributes":{"status":"successful","extra-vars":{},"started-at":"2026-12-01T10:00:00Z","finished-at":"2026-12-01T10:01:00Z","exit-code":0,"hosts-ok":1,"hosts-changed":0,"hosts-failed":0,"hosts-unreachable":0,"source-commit":"abc123","placement":` + placement + extra + `},"relationships":{"template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+	})
+	r, ok := NewAnsibleJobResource().(*resourceStackweaverAnsibleJob)
+	if !ok {
+		t.Fatal("NewAnsibleJobResource does not return *resourceStackweaverAnsibleJob")
+	}
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c}}, &resource.ConfigureResponse{})
+	s := platformAnsibleJobTestSchema(t)
+	prior := platformAdminTestValue(t, s, map[string]tftypes.Value{
+		"id":                  tftypes.NewValue(tftypes.String, "j-1"),
+		"job_template_id":     tftypes.NewValue(tftypes.String, "jt-1"),
+		"wait_for_completion": tftypes.NewValue(tftypes.Bool, true),
+	})
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: prior}}
+	r.Read(context.Background(), resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: prior}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read: %v", resp.Diagnostics)
+	}
+	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/ansible/jobs/j-1" {
+		t.Fatalf("requests = %v", got)
+	}
+	return resp.State
+}
+
+// A job's time limit, where it was set and whether it stopped the job are read from the job.
+func TestPlatformAnsibleJobTimeLimit(t *testing.T) {
+	st := platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":true,"timeout-phase":"play"`)
+	if v := platformStateValue[types.Int64](t, st, path.Root("timeout_seconds")); v.ValueInt64() != 60 {
+		t.Errorf("timeout_seconds = %s, want 60", v)
+	}
+	if v := platformStateValue[types.String](t, st, path.Root("timeout_level")); v.ValueString() != "job-template" {
+		t.Errorf("timeout_level = %s, want job-template", v)
+	}
+	if v := platformStateValue[types.Bool](t, st, path.Root("timed_out")); !v.ValueBool() {
+		t.Errorf("timed_out = %s, want true", v)
+	}
+	if v := platformStateValue[types.String](t, st, path.Root("timeout_phase")); v.ValueString() != "play" {
+		t.Errorf("timeout_phase = %s, want play", v)
+	}
+
+	st = platformAnsibleJobTestReadWith(t, workItemTestPlacementNulls, `,"timeout-seconds":60,"timeout-level":"job-template","timed-out":false,"timeout-phase":""`)
+	if v := platformStateValue[types.Bool](t, st, path.Root("timed_out")); v.IsNull() || v.ValueBool() {
+		t.Errorf("timed_out = %s, want false", v)
+	}
+	if v := platformStateValue[types.String](t, st, path.Root("timeout_phase")); !v.IsNull() {
+		t.Errorf("timeout_phase = %s, want null for a job the limit did not stop", v)
+	}
+}
+
+// An API without the members leaves them null: "not timed out" would be a guess.
+func TestPlatformAnsibleJobTimeLimitOlderAPI(t *testing.T) {
+	st := platformAnsibleJobTestRead(t, workItemTestPlacementNulls)
+	if v := platformStateValue[types.Int64](t, st, path.Root("timeout_seconds")); !v.IsNull() {
+		t.Errorf("timeout_seconds = %s, want null", v)
+	}
+	if v := platformStateValue[types.Bool](t, st, path.Root("timed_out")); !v.IsNull() {
+		t.Errorf("timed_out = %s, want null", v)
+	}
+	for _, name := range []string{"timeout_level", "timeout_phase"} {
+		if v := platformStateValue[types.String](t, st, path.Root(name)); !v.IsNull() {
+			t.Errorf("%s = %s, want null", name, v)
+		}
+	}
+}
+
+// TestAccStackweaverAnsibleJob_timeLimit reads one job while it runs and again after its limit
+// stopped it, on a slot with a launcher. The repository of STACKWEAVER_ACC_VCS_REPOSITORY holds
+// ansible-examples/playbooks/stream-check.yml, which pauses for stream_delay seconds: 300 here, over
+// a limit of 60.
+func TestAccStackweaverAnsibleJob_timeLimit(t *testing.T) {
+	v := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION", "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org, conn, repo := v[0], v[1], v[2]
+	name := testAccName("job-limit")
+	addr := "stackweaver_ansible_job.test"
+
+	var jobID string
+	// waitFor returns once the API reports the job in one of the statuses.
+	waitFor := func(statuses ...string) func() {
+		return func() {
+			deadline := time.Now().Add(4 * time.Minute)
+			var last any
+			for time.Now().Before(deadline) {
+				out, code, err := testAccAPIRaw(http.MethodGet, "/ansible/jobs/"+jobID, nil, os.Getenv("TFE_TOKEN"))
+				if err == nil && code == http.StatusOK {
+					last = testAccAttribute(out, "status")
+					if status, ok := last.(string); ok && slices.Contains(statuses, status) {
+						return
+					}
+				}
+				time.Sleep(time.Second)
+			}
+			t.Fatalf("job %s is %v after four minutes, want one of %v", jobID, last, statuses)
+		}
+	}
+	limit := func(checks ...tfresource.TestCheckFunc) tfresource.TestCheckFunc {
+		return tfresource.ComposeAggregateTestCheckFunc(append(checks,
+			tfresource.TestCheckResourceAttrPtr(addr, "id", &jobID),
+			tfresource.TestCheckResourceAttr(addr, "timeout_seconds", "60"),
+			tfresource.TestCheckResourceAttr(addr, "timeout_level", "job-template"),
+		)...)
+	}
+
+	tfresource.Test(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_project" "p" {
+  organization = %[1]q
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_playbook" "pb" {
+  project_id        = stackweaver_project.p.id
+  name              = %[4]q
+  vcs_connection_id = %[2]q
+  vcs_repository    = %[3]q
+  playbook_path     = "ansible-examples/playbooks/stream-check.yml"
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  project_id   = stackweaver_project.p.id
+  name         = %[4]q
+}
+
+resource "stackweaver_ansible_host" "h" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "limit-fixture-started"
+  variables    = { ansible_connection = "local" }
+}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization    = %[1]q
+  project_id      = stackweaver_project.p.id
+  playbook_id     = stackweaver_ansible_playbook.pb.id
+  inventory_id    = stackweaver_ansible_inventory.inv.id
+  name            = %[4]q
+  timeout_seconds = 60
+}
+
+resource "stackweaver_ansible_job" "test" {
+  job_template_id     = stackweaver_ansible_job_template.jt.id
+  extra_vars          = jsonencode({ stream_delay = 300 })
+  wait_for_completion = false
+  depends_on          = [stackweaver_ansible_host.h]
+}
+`, org, conn, repo, name),
+				Check: func(s *terraform.State) error {
+					rs, ok := s.RootModule().Resources[addr]
+					if !ok {
+						return fmt.Errorf("%s not in state", addr)
+					}
+					jobID = rs.Primary.ID
+					return nil
+				},
+			},
+			{
+				PreConfig:    waitFor("running"),
+				RefreshState: true,
+				Check: limit(
+					tfresource.TestCheckResourceAttr(addr, "status", "running"),
+					tfresource.TestCheckResourceAttr(addr, "timed_out", "false"),
+					tfresource.TestCheckNoResourceAttr(addr, "timeout_phase"),
+				),
+			},
+			{
+				PreConfig:    waitFor("successful", "failed", "canceled", "error"),
+				RefreshState: true,
+				Check: limit(
+					tfresource.TestCheckResourceAttr(addr, "status", "failed"),
+					tfresource.TestCheckResourceAttr(addr, "timed_out", "true"),
+					tfresource.TestCheckResourceAttr(addr, "timeout_phase", "job"),
 				),
 			},
 		},

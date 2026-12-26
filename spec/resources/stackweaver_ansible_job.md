@@ -66,6 +66,10 @@ that server change.
 | `exit_code` | int | Computed | - | - | no | ansible-playbook exit code |
 | `hosts_ok` / `hosts_changed` / `hosts_failed` / `hosts_unreachable` | int | Computed | - | - | no | recap stats (optional to surface) |
 | `source_commit` | string | Computed | - | - | no | from `source-commit`: the commit of the playbook snapshot the job ran; empty until the job's snapshot is fixed, which can be after launch when the job waits for a capture |
+| `timeout_seconds` | int | Computed | - | - | no | from `timeout-seconds`: the time limit fixed at launch; null from an API without it |
+| `timeout_level` | string | Computed | - | - | no | from `timeout-level`: `job-template`, `project`, `organization`, `deployment` or `maximum`; null when the API answers it empty or not at all |
+| `timed_out` | bool | Computed | - | - | no | from `timed-out`: the limit stopped the job; null from an API without it, never `false` |
+| `timeout_phase` | string | Computed | - | - | no | from `timeout-phase`: `job` or `play`; null unless `timed_out` |
 | `placement` | object | Computed | - | - | no | where the job was placed: the placement record `attempt`, `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `identity_binding_id` (nullable), `node`, `queue_reason`, `queue_cap`, `queue_in_flight`, `queue_position` (the queue fields null off a hosted pool; a null `queue_cap` never reads as 0). From the job's `placement` attribute. `queue_reason` exists only inside `placement`, with no top-level copy |
 | `waiting_for` | list(string) | Computed | - | - | no | from `waiting-for`: `inventory-refresh`, `playbook-capture`, `template-job`, `template-disabled`, `launcher`; empty when the job waits for nothing and on an API that does not report it. Only the read of one job reports it, so a create without the wait reads the job once |
 
@@ -141,6 +145,10 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
 10. **Waiting:** a job launched with `wait_for_completion = false` on a pool without a launcher records
    `waiting_for = ["launcher"]`, and an empty list at the refresh after it was canceled
    (`TestAccStackweaverAnsibleJob_waitingFor`).
+11. **Time limit:** a job with a 60-second limit reads `timed_out` false while it runs, with
+    `timeout_seconds` 60 and `timeout_level` `job-template`. A refresh after the limit stopped it reads
+    `timed_out` true and `timeout_phase` `job`, and the other two are unchanged
+    (`TestAccStackweaverAnsibleJob_timeLimit`).
 
 ## Runtime criterion
 

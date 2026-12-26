@@ -335,7 +335,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Default:     booldefault.StaticBool(true),
 			},
 			"timeout_seconds": schema.Int64Attribute{
-				Description: "Run timeout in seconds. 0 means no timeout.",
+				Description: "Time limit of the template's jobs in seconds. 0 uses the project's, the organization's or the installation's limit; there is no unlimited.",
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(0),

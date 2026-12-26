@@ -89,6 +89,14 @@ In addition to all arguments above, the following attributes are exported:
 * `waiting_for` - What keeps the job from starting: `inventory-refresh`, `playbook-capture`, `template-job`
   (an earlier job of the same template), `template-disabled` or `launcher`. Empty once a launcher has
   claimed the job and after it ended. Useful with `wait_for_completion = false`.
+* `timeout_seconds` - The job's time limit in seconds, from the moment a launcher starts it. It is
+  fixed at launch.
+* `timeout_level` - Where the limit was set: `job-template`, `project`, `organization` or
+  `deployment`, or `maximum` when the operator's maximum reduced it. Null when Stackweaver does not say.
+* `timed_out` - Whether the job was stopped because its time limit ran out. Nothing is rolled back, so
+  hosts may be partly changed.
+* `timeout_phase` - What had run for the whole time limit when the job was stopped: `job` or `play`. Null
+  unless `timed_out` is `true`.
 * `placement` - Where the job was placed:
   * `attempt` - Attempt number of the placement.
   * `driver` - Driver that placed the work: in-process, container or Kubernetes.

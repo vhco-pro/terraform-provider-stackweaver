@@ -102,6 +102,9 @@ older API. The changed-only updates of `stackweaver_ansible_schedule`,
 `stackweaver_ansible_job_template_variable` and `stackweaver_ansible_notification_template` rely on
 that release writing only the attributes it receives.
 
+The job time limit attributes, `timeout_seconds`, `timeout_level`, `timed_out` and `timeout_phase` on
+`stackweaver_ansible_job`, read as null on an API without them.
+
 The inventory project works with Stackweaver 5.152.7 and later, whose API image is 0.17.164:
 `project_id` on `stackweaver_ansible_inventory` and its data source is read from the inventory, so
 importing an inventory plans no change when the configuration names its project or leaves
