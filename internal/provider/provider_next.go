@@ -188,6 +188,7 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewRunPlacementDataSource,
 		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
 		NewGitCredentialDataSource,
+		NewAnsibleCredentialTypeDataSource,
 	}
 }
 
@@ -232,6 +233,7 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewAnsibleHostResource,
 		NewAnsibleGroupResource,
 		NewAnsibleCredentialResource,
+		NewAnsibleCredentialTypeResource,
 		NewAnsibleConfigResource,
 		NewAnsibleInventorySourceResource,
 		NewAnsibleJobTemplateResource,

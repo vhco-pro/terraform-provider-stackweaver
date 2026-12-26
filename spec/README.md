@@ -214,6 +214,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
 | `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included, `ssh_passphrase` excepted) in state, and credential responses omit them, so only 5 `has_*` echoes read back; `vault_id` labels a `vault` credential and forces a new one when it changes |
+| `stackweaver_ansible_credential_type` | ansible | custom credential type in the format of AWX; `inputs` and `injectors` are JSON objects; import by `<organization>/<id>` ([spec](./resources/stackweaver_ansible_credential_type.md)) |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |
@@ -254,6 +255,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_pull_secret` | pull Secret by id, or by name within a pool ([spec](./data-sources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | run image by id or name within an organization ([spec](./data-sources/stackweaver_run_image.md)) |
 | `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
+| `stackweaver_ansible_credential_type` | custom Ansible credential type by name within an organization ([spec](./data-sources/stackweaver_ansible_credential_type.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
 
