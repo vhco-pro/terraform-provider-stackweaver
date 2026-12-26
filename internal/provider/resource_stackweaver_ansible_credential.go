@@ -9,18 +9,23 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
@@ -31,12 +36,16 @@ import (
 //
 // Secret material is accepted on write and never echoed by credential reads, so
 // Read never overwrites the secret attributes: Terraform keeps them in state as
-// sensitive values, and presence is tracked via the computed has_* booleans.
+// sensitive values, except the write-only ssh_passphrase, and presence is tracked
+// via the computed has_* booleans.
 var (
 	_ resource.Resource                = &resourceStackweaverAnsibleCredential{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAnsibleCredential{}
 	_ resource.ResourceWithImportState = &resourceStackweaverAnsibleCredential{}
 	_ resource.ResourceWithModifyPlan  = &resourceStackweaverAnsibleCredential{}
+
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverAnsibleCredential{}
+	_ resource.ResourceWithUpgradeState   = &resourceStackweaverAnsibleCredential{}
 )
 
 // NewAnsibleCredentialResource is the factory registered in frameworkResources.
@@ -63,10 +72,14 @@ type modelStackweaverAnsibleCredential struct {
 	AzureSubscriptionID types.String `tfsdk:"azure_subscription_id"`
 	SSHPort             types.Int64  `tfsdk:"ssh_port"`
 	SSHBecomeUser       types.String `tfsdk:"ssh_become_user"`
+	BecomeMethod        types.String `tfsdk:"become_method"`
+
+	// SSHPassphrase is write-only: only the configuration holds it, never a plan or state.
+	SSHPassphrase        types.String `tfsdk:"ssh_passphrase"`
+	SSHPassphraseVersion types.Int64  `tfsdk:"ssh_passphrase_version"`
 
 	// Secrets kept in state as sensitive values; credential reads never return them.
 	SSHPrivateKey      types.String `tfsdk:"ssh_private_key"`
-	SSHPassphrase      types.String `tfsdk:"ssh_passphrase"`
 	Password           types.String `tfsdk:"password"`
 	VaultPassword      types.String `tfsdk:"vault_password"`
 	BecomePassword     types.String `tfsdk:"become_password"`
@@ -75,8 +88,9 @@ type modelStackweaverAnsibleCredential struct {
 	AzureClientSecret  types.String `tfsdk:"azure_client_secret"`
 	GCPServiceAccount  types.String `tfsdk:"gcp_service_account"`
 
-	// Presence readbacks for the four secrets the API reports on.
+	// Presence readbacks for the five secrets the API reports on.
 	HasSSHPrivateKey  types.Bool `tfsdk:"has_ssh_private_key"`
+	HasSSHPassphrase  types.Bool `tfsdk:"has_ssh_passphrase"`
 	HasPassword       types.Bool `tfsdk:"has_password"`
 	HasVaultPassword  types.Bool `tfsdk:"has_vault_password"`
 	HasBecomePassword types.Bool `tfsdk:"has_become_password"`
@@ -94,13 +108,71 @@ func (m *modelStackweaverAnsibleCredential) applyReadable(c *stackweaver.Ansible
 	m.AzureTenantID = types.StringValue(c.AzureTenantID)
 	m.AzureClientID = types.StringValue(c.AzureClientID)
 	m.AzureSubscriptionID = types.StringValue(c.AzureSubscriptionID)
-	m.SSHPort = types.Int64Value(c.SSHPort)
-	m.SSHBecomeUser = types.StringValue(c.SSHBecomeUser)
+	m.SSHPort = types.Int64Null()
+	if c.SSHPort != 0 {
+		m.SSHPort = types.Int64Value(c.SSHPort)
+	}
+	m.SSHBecomeUser = settingValue(c.SSHBecomeUser)
+	m.BecomeMethod = settingValue(c.BecomeMethod)
 	m.HasSSHPrivateKey = types.BoolValue(c.HasSSHPrivateKey)
+	m.HasSSHPassphrase = types.BoolValue(c.HasSSHPassphrase)
 	m.HasPassword = types.BoolValue(c.HasPassword)
 	m.HasVaultPassword = types.BoolValue(c.HasVaultPassword)
 	m.HasBecomePassword = types.BoolValue(c.HasBecomePassword)
 }
+
+// settingValue is a connection setting read from the API, whose empty value means that it is not set.
+func settingValue(value string) types.String {
+	if value == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(value)
+}
+
+// setConnection puts into options what an update changes of the connection settings, the key and the
+// passphrase, and nothing for the rest. passphrase is the configuration's: a plan holds none. It goes
+// with a new key, empty when that key has none, and when its version changed.
+func (m *modelStackweaverAnsibleCredential) setConnection(options *stackweaver.AnsibleCredentialUpdateOptions, state *modelStackweaverAnsibleCredential, passphrase types.String) {
+	// Another type has none of the settings, and the API refuses an attempt to clear one.
+	if isMachineCredential(m.CredentialType) {
+		if !m.SSHPort.Equal(state.SSHPort) {
+			options.SSHPort = m.SSHPort.ValueInt64Pointer()
+			if m.SSHPort.IsNull() {
+				options.SSHPort = new(int64)
+			}
+		}
+		for _, setting := range []struct {
+			planned, stored types.String
+			option          **string
+		}{
+			{m.SSHBecomeUser, state.SSHBecomeUser, &options.SSHBecomeUser},
+			{m.BecomeMethod, state.BecomeMethod, &options.BecomeMethod},
+		} {
+			if !setting.planned.Equal(setting.stored) {
+				value := setting.planned.ValueString()
+				*setting.option = &value
+			}
+		}
+	}
+	newKey := m.SSHPrivateKey.ValueString() != "" && !m.SSHPrivateKey.Equal(state.SSHPrivateKey)
+	if newKey {
+		options.SSHPrivateKey = m.SSHPrivateKey.ValueStringPointer()
+	}
+	if newKey || !m.SSHPassphraseVersion.IsNull() && !m.SSHPassphraseVersion.Equal(state.SSHPassphraseVersion) {
+		value := passphrase.ValueString()
+		options.SSHPassphrase = &value
+	}
+}
+
+// machineCredentialTypes are the types a job connects to its hosts with.
+var machineCredentialTypes = []string{"ssh", "machine-ssh"}
+
+func isMachineCredential(credentialType types.String) bool {
+	return slices.Contains(machineCredentialTypes, credentialType.ValueString())
+}
+
+// becomeMethods are the privilege escalation methods the API accepts.
+var becomeMethods = []string{"sudo", "su", "pbrun", "pfexec", "dzdo", "pmrun", "runas", "enable", "doas", "ksu", "machinectl"}
 
 // applyScope fills in, after a write, the scope attributes the plan left unknown.
 func (m *modelStackweaverAnsibleCredential) applyScope(c *stackweaver.AnsibleCredential) {
@@ -161,9 +233,12 @@ func (r *resourceStackweaverAnsibleCredential) Metadata(_ context.Context, req r
 // Schema implements resource.Resource.
 func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		// Version 1 took ssh_passphrase out of state.
+		Version:     1,
 		Description: "Manages an Ansible credential: a named, typed secret bundle scoped to an organization (optionally a project) for host access, SCM access, vault decryption, or cloud-inventory auth. Secret material is accepted on write and never returned by credential reads; Terraform keeps it in state as sensitive values.",
 		// An optional and computed attribute without a default keeps its prior value when it is removed
-		// from the configuration, so every readable optional attribute has one.
+		// from the configuration, so every such attribute has one. The connection settings are not
+		// computed: left out, they are null, as the API's empty value is read.
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "Service-generated identifier for the credential.",
@@ -232,16 +307,19 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Default:     stringdefault.StaticString(""),
 			},
 			"ssh_port": schema.Int64Attribute{
-				Description: "SSH port for host access. Defaults to 22.",
+				Description: "SSH port of the hosts that name no port of their own, for a credential of type ssh or machine-ssh. Left out, the credential sets none, and Ansible's default or the repository's ansible.cfg decides.",
 				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(22),
+				Validators:  []validator.Int64{int64validator.Between(1, 65535)},
+			},
+			"become_method": schema.StringAttribute{
+				Description: "How a play becomes another user when it names no method of its own, for a credential of type ssh or machine-ssh: one of " + strings.Join(becomeMethods, ", ") + ". It does not switch become on. Left out, the credential sets none.",
+				Optional:    true,
+				Validators:  []validator.String{stringvalidator.OneOf(becomeMethods...)},
 			},
 			"ssh_become_user": schema.StringAttribute{
-				Description: "User to become for privilege escalation. Defaults to \"root\".",
+				Description: "User that a play becomes when it escalates and names no user of its own, for a credential of type ssh or machine-ssh. It does not switch become on. Left out, the credential sets none, and Ansible's default or the repository's ansible.cfg decides.",
 				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString("root"),
+				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"ssh_private_key": schema.StringAttribute{
 				Description: "SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
@@ -249,9 +327,14 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Sensitive:   true,
 			},
 			"ssh_passphrase": schema.StringAttribute{
-				Description: "Passphrase for the SSH private key. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it.",
+				Description: "Passphrase that opens the SSH private key. Write-only: it is in no plan and no state, and Stackweaver stores it encrypted. It is sent with a new ssh_private_key and when ssh_passphrase_version changes. Needs Terraform or OpenTofu 1.11 or later.",
 				Optional:    true,
 				Sensitive:   true,
+				WriteOnly:   true,
+			},
+			"ssh_passphrase_version": schema.Int64Attribute{
+				Description: "A number to raise when ssh_passphrase changes without a new key, which Terraform cannot see. Every change of it sends the passphrase again.",
+				Optional:    true,
 			},
 			"password": schema.StringAttribute{
 				Description: "Password for host or VMware access, or the password or access token of a registry credential. Sensitive: Terraform keeps it in state, and Stackweaver stores it encrypted; credential reads never return it, and authorized launchers receive a registry credential's password to pull run images.",
@@ -292,6 +375,10 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Description: "Whether an SSH private key is stored.",
 				Computed:    true,
 			},
+			"has_ssh_passphrase": schema.BoolAttribute{
+				Description: "Whether a passphrase for the SSH private key is stored.",
+				Computed:    true,
+			},
 			"has_password": schema.BoolAttribute{
 				Description: "Whether a password is stored.",
 				Computed:    true,
@@ -305,6 +392,49 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Computed:    true,
 			},
 		},
+	}
+}
+
+// UpgradeState takes the passphrase out of schema version 0 state (provider 0.16.x and earlier). Terraform
+// refuses every plan while state holds a value for a write-only attribute.
+func (r *resourceStackweaverAnsibleCredential) UpgradeState(_ context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {
+		StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+			// Every other attribute has the name and type it had, and one that is new is null.
+			raw, err := req.RawState.UnmarshalWithOpts(resp.State.Schema.Type().TerraformType(ctx), tfprotov6.UnmarshalOpts{
+				ValueFromJSONOpts: tftypes.ValueFromJSONOpts{IgnoreUndefinedAttributes: true},
+			})
+			if err != nil {
+				resp.Diagnostics.AddError("Error reading the credential's earlier state", err.Error())
+				return
+			}
+			resp.State.Raw = raw
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("ssh_passphrase"), types.StringNull())...)
+		},
+	}}
+}
+
+// ValidateConfig refuses connection settings on a credential that no job connects with, before a plan.
+func (r *resourceStackweaverAnsibleCredential) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config modelStackweaverAnsibleCredential
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.CredentialType.IsUnknown() || isMachineCredential(config.CredentialType) {
+		return
+	}
+	for _, setting := range []struct {
+		name  string
+		value attr.Value
+	}{
+		{"ssh_port", config.SSHPort},
+		{"ssh_become_user", config.SSHBecomeUser},
+		{"become_method", config.BecomeMethod},
+		{"ssh_passphrase", config.SSHPassphrase},
+		{"ssh_passphrase_version", config.SSHPassphraseVersion},
+	} {
+		if !setting.value.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root(setting.name), "Setting of a machine credential",
+				fmt.Sprintf("%s applies only to a credential of type %s.", setting.name, strings.Join(machineCredentialTypes, " or ")))
+		}
 	}
 }
 
@@ -450,6 +580,13 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 		return
 	}
 
+	// A write-only value is in the configuration alone.
+	var passphrase types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ssh_passphrase"), &passphrase)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	options := stackweaver.AnsibleCredentialCreateOptions{
 		Organization:        plan.Organization.ValueString(),
 		ProjectID:           plan.ProjectID.ValueString(),
@@ -463,8 +600,9 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 		AzureSubscriptionID: plan.AzureSubscriptionID.ValueString(),
 		SSHPort:             plan.SSHPort.ValueInt64(),
 		SSHBecomeUser:       plan.SSHBecomeUser.ValueString(),
+		BecomeMethod:        plan.BecomeMethod.ValueString(),
 		SSHPrivateKey:       plan.SSHPrivateKey.ValueString(),
-		SSHPassphrase:       plan.SSHPassphrase.ValueString(),
+		SSHPassphrase:       passphrase.ValueString(),
 		Password:            plan.Password.ValueString(),
 		VaultPassword:       plan.VaultPassword.ValueString(),
 		BecomePassword:      plan.BecomePassword.ValueString(),
@@ -568,10 +706,6 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 		AzureTenantID:       plan.AzureTenantID.ValueString(),
 		AzureClientID:       plan.AzureClientID.ValueString(),
 		AzureSubscriptionID: plan.AzureSubscriptionID.ValueString(),
-		SSHPort:             plan.SSHPort.ValueInt64(),
-		SSHBecomeUser:       plan.SSHBecomeUser.ValueString(),
-		SSHPrivateKey:       plan.SSHPrivateKey.ValueString(),
-		SSHPassphrase:       plan.SSHPassphrase.ValueString(),
 		Password:            plan.Password.ValueString(),
 		VaultPassword:       plan.VaultPassword.ValueString(),
 		BecomePassword:      plan.BecomePassword.ValueString(),
@@ -580,6 +714,13 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 		AzureClientSecret:   plan.AzureClientSecret.ValueString(),
 		GCPServiceAccount:   plan.GCPServiceAccount.ValueString(),
 	}
+
+	var passphrase types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("ssh_passphrase"), &passphrase)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	plan.setConnection(&options, &state, passphrase)
 
 	// The scope is sent only when it changes, so any other edit leaves a credential where someone put it.
 	// State that an earlier provider wrote does not say whether the credential is organization-wide, so

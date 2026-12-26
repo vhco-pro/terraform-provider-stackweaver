@@ -19,8 +19,8 @@ scoped to an organization (optionally narrowed to a project) that job templates,
 sources attach for host access, vault decryption, or cloud-inventory auth, and that launchers use to
 pull run images (`registry`). Supported types: `ssh`, `vault`, `machine-ssh`, `aws`, `azure`, `gcp`,
 `vmware`, `registry`. Stackweaver stores all secret material AES-256-GCM encrypted at rest, and
-credential CRUD responses never return it. Terraform keeps each sensitive value in state, and an
-authorized launcher can receive a `registry` credential's password to pull run images (see the secret
+credential CRUD responses never return it. Terraform keeps each sensitive value in state except
+`ssh_passphrase`, and an authorized launcher can receive a `registry` credential's password to pull run images (see the secret
 pattern below).
 Model: `core/models/ansible_credential.go` (`AnsibleCredential`).
 
@@ -38,8 +38,8 @@ attribute keys and a `project` relationship - see the handler in
 Every secret field on the model is tagged `json:"-"` (`SSHPrivateKey`, `SSHPassphrase`, `Password`,
 `VaultPassword`, `BecomePassword`, `AWSAccessKeyID`, `AWSSecretAccessKey`, `AzureClientSecret`,
 `GCPServiceAccount`). These are **accepted on write and never returned in credential CRUD responses**. The API instead
-surfaces four presence booleans - `has-ssh-private-key`, `has-password`, `has-vault-password`,
-`has-become-password` - and nothing for the AWS/Azure/GCP secrets.
+surfaces five presence booleans - `has-ssh-private-key`, `has-ssh-passphrase`, `has-password`,
+`has-vault-password`, `has-become-password` - and nothing for the AWS/Azure/GCP secrets.
 
 Provider consequences:
 
@@ -52,7 +52,11 @@ Provider consequences:
 - **Do not reconcile secret values from Read** - there is no wire value to compare against, so the
   provider must not mark the attribute changed just because the API omits it. Track presence via the
   `has_*` computed booleans only.
-- Rotating a secret is a normal in-place update (send the new value); clearing/keeping is
+- `ssh_passphrase` is the exception: it is in no plan and no state. Create sends it. An update sends it with
+  a changed `ssh_private_key` (an empty value when the new key has none, since the stored one would not open
+  it) and when `ssh_passphrase_version` changes, and never otherwise. `UpgradeState` takes it out of schema
+  version 0 state, because Terraform refuses every plan while state holds a value for such an attribute.
+- Rotating any other secret is a normal in-place update (send the new value); clearing/keeping is
   configuration-driven, since the API gives no way to observe the old value.
 
 ## Schema
@@ -70,10 +74,12 @@ Provider consequences:
 | `azure_tenant_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
 | `azure_subscription_id` | string | Optional+Computed | no | `""` | no | readable (not a secret); a job receives it as `AZURE_SUBSCRIPTION_ID` and `ARM_SUBSCRIPTION_ID` when set; the API refuses a value that is not a UUID or a credential of another type |
-| `ssh_port` | int | Optional+Computed | no | `22` | no | |
-| `ssh_become_user` | string | Optional+Computed | no | `root` | no | |
+| `ssh_port` | int | Optional | no | - | no | 1 to 65535; `ssh` and `machine-ssh` only; the API's `null` reads as null |
+| `ssh_become_user` | string | Optional | no | - | no | not empty; `ssh` and `machine-ssh` only; the API's `""` reads as null |
+| `become_method` | string | Optional | no | - | no | one of the API's eleven methods; `ssh` and `machine-ssh` only; the API's `""` reads as null |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
-| `ssh_passphrase` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
+| `ssh_passphrase` | string | Optional, write-only | no | - | **yes** | in no plan and no state (Terraform and OpenTofu 1.11 or later); Stackweaver stores it encrypted; `ssh` and `machine-ssh` only |
+| `ssh_passphrase_version` | int | Optional | no | - | no | not sent to the API; a change sends `ssh_passphrase` again |
 | `password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; an authorized launcher receives a `registry` credential's password through `GET /api/v2/runner/images/:id/pull-credential` (`GetPullCredential` in `backend/internal/api/v2/handlers/runner_agent_images.go` at `70610744d`) |
 | `vault_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
 | `become_password` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
@@ -82,13 +88,15 @@ Provider consequences:
 | `azure_client_secret` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `gcp_service_account` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `has_ssh_private_key` | bool | Computed | - | - | no | presence readback |
+| `has_ssh_passphrase` | bool | Computed | - | - | no | presence readback |
 | `has_password` | bool | Computed | - | - | no | presence readback |
 | `has_vault_password` | bool | Computed | - | - | no | presence readback |
 | `has_become_password` | bool | Computed | - | - | no | presence readback |
 
 Each default is set in the schema, so an argument that is omitted or null plans as its default. Removing
 an argument from the configuration therefore resets it. `project_id` and `organization_wide` have no
-default and stay as they are.
+default and stay as they are. `ssh_port`, `ssh_become_user` and `become_method` are not computed: left out they
+are null, and removing one clears it.
 
 ## Wire contract
 
@@ -96,11 +104,12 @@ default and stay as they are.
   `credential-type` (one of the eight types in the schema), `username?`, the nine secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
-  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`; optional `relationships.project.data.id`. →
+  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`, `become-method?`; optional `relationships.project.data.id`. →
   `201`, `type: ansible-credentials`.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
-- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets/ssh-options,
+- **Update:** `PATCH /ansible/credentials/:id` - name/description/username/secrets,
+  the connection settings, the key and the passphrase only when they change (`0` and `""` clear a setting),
   `azure-tenant-id`, `azure-client-id`, `azure-subscription-id` and the `project` relationship in
   place. Create leaves `azure-subscription-id` out when it is empty; every update sends it, and an
   empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew.
@@ -120,9 +129,9 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 
 1. `apply` of `{organization, name, credential_type = "ssh", username, ssh_private_key}` creates the
    credential; `id`, `name`, `credential_type`, `username` round-trip into state.
-2. Re-`plan` after apply shows **no drift** - the secret, kept from state, and the computed `has_*`/`ssh_port`/
-   `ssh_become_user` must not produce a perpetual diff.
-3. `ssh_private_key` (and every other secret attribute) is kept in Terraform state as a sensitive value and
+2. Re-`plan` after apply shows **no drift** - the secret, kept from state, the computed `has_*` and
+   omitted connection settings must not produce a perpetual diff.
+3. `ssh_private_key` (and every other secret attribute except `ssh_passphrase`) is kept in Terraform state as a sensitive value and
    never appears in the Read response, and `has_ssh_private_key` reads `true` after it was set.
 4. Rotating `ssh_private_key` (new value) applies in place; changing `credential_type` or
    `organization` forces recreate.
@@ -134,6 +143,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
    scope, so the provider cannot carry the scope over itself.
 7. `destroy` removes it; a subsequent `GET /ansible/credentials/:id` returns 404; attempting to
    `destroy` a credential still attached to a job template / inventory source surfaces the `409`.
+
+8. `ssh_port`, `ssh_become_user` and `become_method` are set, changed, removed and read back; `ssh_passphrase`
+   is in neither a saved plan nor state, is sent with a new key and when `ssh_passphrase_version` is raised;
+   and state written by an earlier provider upgrades without a planned change.
 
 ## Runtime criterion
 

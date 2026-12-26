@@ -305,6 +305,22 @@ the branch they have and plan no change. If a configuration leaves the branch ou
 repository with another default branch, set `vcs_branch = "main"`. A Stackweaver version that does not read the
 default branch yet stores `main`, as before.
 
+### Upgrading from 0.16.x and earlier: connection settings of an Ansible credential
+
+`ssh_become_user` and `ssh_port` on `stackweaver_ansible_credential` have no default any more. Left out, a new
+credential has no become user and no port, where earlier versions sent `root` and `22`. No job changes by
+this, because Stackweaver did not use the two values. A credential that exists plans no change once
+Stackweaver is upgraded, which clears a stored `root` and `22`. If your configuration names `root` or `22`, the
+next plan sets it again.
+
+This version needs a Stackweaver version whose credentials have connection settings, and that Stackweaver
+version needs this provider: earlier providers send `root` and `22` for every credential type, which it
+refuses for any type but `ssh` and `machine-ssh`. Upgrade both together.
+
+`ssh_passphrase` is write-only, which needs Terraform or OpenTofu 1.11 or later. The upgrade takes it out of the
+state; earlier state files and their backups still hold it. Add `ssh_passphrase_version` and raise it when you
+change the passphrase without a new key.
+
 ## Documentation
 
 Per-resource docs and examples live under [`website/docs/`](./website/docs/) and
