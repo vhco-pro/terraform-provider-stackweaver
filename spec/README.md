@@ -213,7 +213,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_host` | ansible | static-inventory member; `source_id` computed |
 | `stackweaver_ansible_group` | ansible | nested groups via `parent_id` |
 | `stackweaver_ansible_inventory_source` | ansible | dynamic source; `source_type` immutable (update gap) |
-| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included, `ssh_passphrase` excepted) in state, and credential responses omit them, so only 5 `has_*` echoes read back; `vault_id` not settable (API gap) |
+| `stackweaver_ansible_credential` | ansible | 8 types; secrets are sensitive: Terraform keeps them (the registry `password` included, `ssh_passphrase` excepted) in state, and credential responses omit them, so only 5 `has_*` echoes read back; `vault_id` labels a `vault` credential and forces a new one when it changes |
 | `stackweaver_ansible_config` | ansible | PUT-upsert singleton per org/project scope; workspace scope has no route |
 | `stackweaver_ansible_job_template` | ansible | central AWX template; create/update asymmetries; `galaxy_requirements` not wired (API gap) |
 | `stackweaver_ansible_job_template_variable` | ansible | template-scoped var; sensitive write-only; no single-row GET |
@@ -264,7 +264,7 @@ endpoint; see the v0.4.0 section above.
 
 ### Native backing gaps (route to `/tfe-compat` before those parts ship)
 
-Model fields present but not wired in the API today: `ansible_credential.vault_id`;
+Model fields present but not wired in the API today:
 `job_template.galaxy_requirements`; `workflow.survey_spec`; `workflow_node` nested-workflow /
 inventory-sync targets; `ansible_job` non-`extra_vars` launch overrides. Each is flagged in its spec;
 the resource still ships without the unwired field.

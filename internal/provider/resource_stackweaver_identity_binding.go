@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -30,10 +31,18 @@ var (
 	_ resource.Resource                = &resourceStackweaverIdentityBinding{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverIdentityBinding{}
 	_ resource.ResourceWithImportState = &resourceStackweaverIdentityBinding{}
+
+	_ resource.ResourceWithValidateConfig = &resourceStackweaverIdentityBinding{}
 )
 
 // identityMechanisms are the mechanisms the API accepts.
-var identityMechanisms = []string{"aws-irsa", "aws-pod-identity", "azure-workload-identity", "gcp-workload-identity"}
+var identityMechanisms = []string{"aws-irsa", "aws-pod-identity", azureWorkloadIdentity, "gcp-workload-identity"}
+
+// azureWorkloadIdentity is the one mechanism whose bindings take a subscription.
+const azureWorkloadIdentity = "azure-workload-identity"
+
+// azureSubscriptionRegexp is a subscription ID as Stackweaver accepts it, in either case.
+var azureSubscriptionRegexp = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
 // NewIdentityBindingResource is the factory registered in frameworkResources.
 func NewIdentityBindingResource() resource.Resource {
@@ -56,9 +65,11 @@ type modelStackweaverIdentityBinding struct {
 	DeclaredExternally types.Bool   `tfsdk:"declared_externally"`
 	ExternalManager    types.String `tfsdk:"external_manager"`
 	ObjectPresent      types.Bool   `tfsdk:"object_present"`
+
+	AzureSubscriptionID types.String `tfsdk:"azure_subscription_id"`
 }
 
-// applyServer stores the binding b; an empty annotations map, an empty external manager and an
+// applyServer stores the binding b; an empty annotations map, external manager or subscription and an
 // unreported object read as null.
 func (m *modelStackweaverIdentityBinding) applyServer(b *stackweaver.IdentityBinding) diag.Diagnostics {
 	var diags diag.Diagnostics
@@ -75,6 +86,7 @@ func (m *modelStackweaverIdentityBinding) applyServer(b *stackweaver.IdentityBin
 	m.DeclaredExternally = types.BoolValue(b.DeclaredExternally)
 	m.ExternalManager = stringOrNull(b.ExternalManager)
 	m.ObjectPresent = types.BoolPointerValue(b.ObjectPresent)
+	m.AzureSubscriptionID = stringOrNull(b.AzureSubscriptionID)
 	return diags
 }
 
@@ -86,6 +98,8 @@ func identityBindingCreateOptions(ctx context.Context, plan modelStackweaverIden
 		ServiceAccount: plan.ServiceAccount.ValueStringPointer(),
 		PerJobSA:       knownBool(plan.PerJobSA),
 		Reference:      knownBool(plan.Reference),
+
+		AzureSubscriptionID: knownString(plan.AzureSubscriptionID),
 	}
 	var diags diag.Diagnostics
 	if !plan.Annotations.IsNull() && !plan.Annotations.IsUnknown() {
@@ -105,6 +119,8 @@ func identityBindingUpdateOptions(ctx context.Context, plan, state modelStackwea
 		ServiceAccount: diffString(plan.ServiceAccount, state.ServiceAccount),
 		PerJobSA:       changedBool(plan.PerJobSA, state.PerJobSA),
 		Reference:      changedBool(plan.Reference, state.Reference),
+
+		AzureSubscriptionID: diffString(plan.AzureSubscriptionID, state.AzureSubscriptionID),
 	}
 	var diags diag.Diagnostics
 	if !plan.Annotations.Equal(state.Annotations) && !plan.Annotations.IsUnknown() {
@@ -187,6 +203,11 @@ func (r *resourceStackweaverIdentityBinding) Schema(_ context.Context, _ resourc
 				Computed:    true,
 				Default:     booldefault.StaticBool(false),
 			},
+			"azure_subscription_id": schema.StringAttribute{
+				Description: "The Azure subscription that runs, jobs and syncs with this binding get unless they bring an Azure identity or a subscription of their own. Only for the mechanism azure-workload-identity. Remove the argument to clear it.",
+				Optional:    true,
+				Validators:  []validator.String{stringvalidator.RegexMatches(azureSubscriptionRegexp, "must be a subscription ID (a UUID)")},
+			},
 			"declared_externally": schema.BoolAttribute{
 				Description:   "Whether the binding is declared outside Stackweaver.",
 				Computed:      true,
@@ -202,6 +223,19 @@ func (r *resourceStackweaverIdentityBinding) Schema(_ context.Context, _ resourc
 				Computed:    true,
 			},
 		},
+	}
+}
+
+// ValidateConfig refuses, before a plan, a subscription on a binding of another cloud.
+func (r *resourceStackweaverIdentityBinding) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config modelStackweaverIdentityBinding
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() || config.Mechanism.IsUnknown() || config.AzureSubscriptionID.ValueString() == "" {
+		return
+	}
+	if config.Mechanism.ValueString() != azureWorkloadIdentity {
+		resp.Diagnostics.AddAttributeError(path.Root("azure_subscription_id"), "Setting of an Azure binding",
+			"azure_subscription_id applies only to a binding whose mechanism is "+azureWorkloadIdentity+".")
 	}
 }
 

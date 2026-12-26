@@ -70,6 +70,7 @@ the reset value.
 * `tofu_run_image_id` - (Optional) The ID of the run image the project's OpenTofu runs run in. Reset value: `""`.
 * `ansible_run_image_id` - (Optional) The ID of the run image the project's Ansible jobs run in. Reset value: `""`.
 * `identity_binding_id` - (Optional) The ID of the identity binding the project's runs and jobs use. Reset value: `""`.
+* `ansible_image_collections` - (Optional) A set of collections, each written `namespace.name`, that the project's Ansible jobs take from the job image instead of from the repository's requirements. At most 50. The project does not inherit it; reset value: `[]`, which clears it. It needs Stackweaver 5.184.0 or later.
 
 When Stackweaver refuses one of these settings while the project is created, the apply still creates
 the project and reports the refusal as a warning; the next plan shows the setting as an in-place

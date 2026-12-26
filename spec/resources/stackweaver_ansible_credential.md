@@ -79,6 +79,7 @@ Provider consequences:
 | `ssh_port` | int | Optional | no | - | no | 1 to 65535; `ssh` and `machine-ssh` only; the API's `null` reads as null |
 | `ssh_become_user` | string | Optional | no | - | no | not empty; `ssh` and `machine-ssh` only; the API's `""` reads as null |
 | `become_method` | string | Optional | no | - | no | one of the API's eleven methods; `ssh` and `machine-ssh` only; the API's `""` reads as null |
+| `vault_id` | string | Optional | yes | - | no | 1 to 100 printable ASCII characters without `@`, `;` or a space at either end (plan-time, the API's own rule); `vault` only, refused before a plan on another type; the label of the vault, readable (not a secret); the API refuses to change it, and its `""` reads as null; a template counts an unlabelled vault as `default` |
 | `ssh_private_key` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it |
 | `ssh_passphrase` | string | Optional, write-only | no | - | **yes** | in no plan and no state (Terraform and OpenTofu 1.11 or later); Stackweaver stores it encrypted; `ssh` and `machine-ssh` only |
 | `ssh_passphrase_version` | int | Optional | no | - | no | not sent to the API; a change sends `ssh_passphrase` again |
@@ -106,7 +107,7 @@ are null, and removing one clears it.
   `credential-type` (one of the eight types in the schema), `username?`, the nine secret attributes (`ssh-private-key`,
   `ssh-passphrase`, `password`, `vault-password`, `become-password`, `aws-access-key-id`,
   `aws-secret-access-key`, `azure-client-secret`, `gcp-service-account`), `azure-tenant-id?`,
-  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`, `become-method?`; optional `relationships.project.data.id`. →
+  `azure-client-id?`, `azure-subscription-id?`, `ssh-port?`, `ssh-become-user?`, `become-method?`, `vault-id?`; optional `relationships.project.data.id`. →
   `201`, `type: ansible-credentials`.
 - **Read:** `GET /ansible/credentials/:id` - returns readable attrs + `has_*` booleans only; **no
   secret values**.
@@ -114,7 +115,8 @@ are null, and removing one clears it.
   the connection settings, the key and the passphrase only when they change (`0` and `""` clear a setting, and `""` the become password),
   `azure-tenant-id`, `azure-client-id`, `azure-subscription-id` and the `project` relationship in
   place. Create leaves `azure-subscription-id` out when it is empty; every update sends it, and an
-  empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew.
+  empty value clears it. `credential-type` is **not** accepted by the update handler → ForceNew. The API
+  answers `422` to a changed `vault-id` → ForceNew, and an update never sends it.
 - **Delete:** `DELETE /ansible/credentials/:id` → `204`; returns **`409`** if the credential is still
   referenced by a job template, job, or inventory source.
 - **JSON:API type:** `ansible-credentials`. Response `relationships` always includes `organization`;
@@ -122,8 +124,7 @@ are null, and removing one clears it.
   Stackweaver version leaves it out: `organization_wide = true` then fails after the write, and the state
   records the credential as serving one project. Secret attributes are
   accepted on write and never returned in credential CRUD responses; the launcher pull-credential
-  route returns a `registry` credential's password to an authorized launcher. `vault_id` exists on the model but is **not** wired into the
-  create/update request structs (see divergences).
+  route returns a `registry` credential's password to an authorized launcher.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -154,6 +155,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 10. A credential of any other type is created, planned without a change and edited in place without a connection
     setting being sent, and reads the three as null (`TestAccStackweaverAnsibleCredential_otherTypes`).
 
+9. `vault_id` on a `vault` credential is stored, read back after a refresh and an import, and plans no change
+   afterwards; changing or removing it plans a replacement, whose scope is planned as for a changed
+   `credential_type`; on another type it is refused before a plan.
+
 ## Runtime criterion
 
 The credential has real runtime effect: it is decrypted and injected when a job template / job / a
@@ -174,8 +179,6 @@ supplied secret. Config-with-real-effect, not dead CRUD.
 
 Native resource - no TFE equivalent. **This resource is the intended home for the parked
 `tfe_ssh_key`**: a thin TFE-compatible face over the `ssh` credential type can be layered on later
-(later scope, not part of this spec). Known gaps in the current API to carry into implementation:
-`vault_id` is present on the model but **not** mapped in the create/update request structs (so it is
-not settable via the API today - flag before promising it in schema), and the AWS/Azure/GCP/`azure-
+(later scope, not part of this spec). A known gap in the current API: the AWS/Azure/GCP/`azure-
 client-secret`/`gcp-service-account` secrets have **no `has_*` presence echo**, so their presence
 cannot be observed from Read (rely on state only).

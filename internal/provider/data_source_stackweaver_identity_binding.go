@@ -49,6 +49,8 @@ type modelStackweaverIdentityBindingDataSource struct {
 	ExternalManager    types.String `tfsdk:"external_manager"`
 	ObjectPresent      types.Bool   `tfsdk:"object_present"`
 	DeploymentManaged  types.Bool   `tfsdk:"deployment_managed"`
+
+	AzureSubscriptionID types.String `tfsdk:"azure_subscription_id"`
 }
 
 // applyServer stores binding b with the resource's read mappings, plus hosted and
@@ -68,6 +70,7 @@ func (m *modelStackweaverIdentityBindingDataSource) applyServer(b *stackweaver.I
 	m.ObjectPresent = types.BoolPointerValue(b.ObjectPresent)
 	m.Hosted = types.BoolValue(b.Hosted)
 	m.DeploymentManaged = types.BoolValue(b.DeploymentManaged)
+	m.AzureSubscriptionID = stringOrNull(b.AzureSubscriptionID)
 	return diags
 }
 
@@ -176,6 +179,8 @@ func (d *dataSourceStackweaverIdentityBinding) Schema(_ context.Context, _ datas
 			"external_manager":    schema.StringAttribute{Description: "The tool that declares the binding when it is declared outside Stackweaver.", Computed: true},
 			"object_present":      schema.BoolAttribute{Description: "Whether the launcher reports the ServiceAccount present; null until it reports.", Computed: true},
 			"deployment_managed":  schema.BoolAttribute{Description: "Whether the binding comes from the deployment's configuration.", Computed: true},
+
+			"azure_subscription_id": schema.StringAttribute{Description: "The Azure subscription that runs, jobs and syncs with the binding get; null when the binding has none.", Computed: true},
 		},
 	}
 }
