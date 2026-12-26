@@ -141,6 +141,7 @@ These work with the Stackweaver release whose API image is 0.17.271, and later:
   an older API.
 - `received_artifact_names`, `withheld_artifact_names` and `omitted_artifact_count` on the steps of the
   `stackweaver_ansible_workflow_job` data source, which read as null on an older API.
+- `callback_address` on `stackweaver_ansible_job`, which reads as null on an older API.
 
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place

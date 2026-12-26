@@ -112,7 +112,7 @@ func jobOutcomeCreate(t *testing.T, ctx context.Context, r *resourceStackweaverA
 	t.Helper()
 	s := platformAnsibleJobTestSchema(t)
 	unknown := map[string]any{"job_template_id": "jt-1", "wait_for_completion": wait}
-	for _, name := range []string{"id", "extra_vars", "check_mode", "status", "started_at", "finished_at", "exit_code", "hosts_ok", "hosts_changed", "hosts_failed", "hosts_unreachable", "source_commit", "timeout_seconds", "timeout_level", "timed_out", "timeout_phase", "launch_type", "workflow_job_id", "placement"} {
+	for _, name := range []string{"id", "extra_vars", "check_mode", "status", "started_at", "finished_at", "exit_code", "hosts_ok", "hosts_changed", "hosts_failed", "hosts_unreachable", "source_commit", "callback_address", "timeout_seconds", "timeout_level", "timed_out", "timeout_phase", "launch_type", "workflow_job_id", "placement"} {
 		unknown[name] = tftypes.UnknownValue
 	}
 	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)}}

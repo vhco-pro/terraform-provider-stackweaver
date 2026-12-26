@@ -101,6 +101,9 @@ In addition to all arguments above, the following attributes are exported:
   holds a secret value of the job. Stackweaver can pass it to later nodes of a workflow and never returns it.
 * `artifacts_dropped` - Whether the play published data that was not kept, for example because it is too large.
   `artifacts` then holds the part that was kept, if any. The job's output says why.
+* `callback_address` - Address of the host whose provisioning callback started the job. Empty for any
+  other job, and null when Stackweaver does not say. Such a job is imported: this resource launches its
+  own jobs from the template.
 * `timeout_seconds` - The job's time limit in seconds, from the moment a launcher starts it. It is
   fixed at launch.
 * `timeout_level` - Where the limit was set: `job-template`, `project`, `organization` or

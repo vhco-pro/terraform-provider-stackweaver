@@ -66,6 +66,9 @@ type AnsibleJob struct {
 	// SourceCommit is the commit of the playbook snapshot the job ran; empty for ad hoc jobs and
 	// until the job's snapshot is fixed.
 	SourceCommit string
+	// CallbackAddress is the address of the provisioning callback that started the job, empty for any
+	// other job. Nil from an API without it.
+	CallbackAddress *string
 	// TimeoutSeconds is the time limit the job got at launch. Nil from an API without it.
 	TimeoutSeconds *int64
 	// TimeoutLevel is where the limit was set: job-template, project, organization, deployment, or
@@ -142,6 +145,7 @@ type jobResource struct {
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
 		SourceCommit     string                 `json:"source-commit"`
+		CallbackAddress  *string                `json:"callback-address"`
 		TimeoutSeconds   *int64                 `json:"timeout-seconds"`
 		TimeoutLevel     string                 `json:"timeout-level"`
 		TimedOut         *bool                  `json:"timed-out"`
@@ -173,6 +177,7 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
 		SourceCommit:     r.Attributes.SourceCommit,
+		CallbackAddress:  r.Attributes.CallbackAddress,
 		TimeoutSeconds:   r.Attributes.TimeoutSeconds,
 		TimeoutLevel:     r.Attributes.TimeoutLevel,
 		TimedOut:         r.Attributes.TimedOut,

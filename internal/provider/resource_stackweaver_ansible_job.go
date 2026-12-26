@@ -65,6 +65,7 @@ type modelStackweaverAnsibleJob struct {
 	HostsFailed       types.Int64  `tfsdk:"hosts_failed"`
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
 	SourceCommit      types.String `tfsdk:"source_commit"`
+	CallbackAddress   types.String `tfsdk:"callback_address"`
 	TimeoutSeconds    types.Int64  `tfsdk:"timeout_seconds"`
 	TimeoutLevel      types.String `tfsdk:"timeout_level"`
 	TimedOut          types.Bool   `tfsdk:"timed_out"`
@@ -175,6 +176,10 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 			},
 			"source_commit": schema.StringAttribute{
 				Description: "Commit of the playbook snapshot the job is bound to. Empty until the job is bound, which can be after launch when it waits for a capture, and for ad hoc jobs. It does not say that the job ran: a job canceled or refused before its play started names it too.",
+				Computed:    true,
+			},
+			"callback_address": schema.StringAttribute{
+				Description: "Address of the host whose provisioning callback started the job. Empty for any other job, and null when Stackweaver does not say.",
 				Computed:    true,
 			},
 			"timeout_seconds": schema.Int64Attribute{
@@ -427,6 +432,7 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsFailed:       types.Int64Value(int64(job.HostsFailed)),
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
 		SourceCommit:      types.StringValue(job.SourceCommit),
+		CallbackAddress:   types.StringPointerValue(job.CallbackAddress),
 		TimeoutSeconds:    types.Int64PointerValue(job.TimeoutSeconds),
 		TimeoutLevel:      stringOrNull(job.TimeoutLevel),
 		TimedOut:          types.BoolPointerValue(job.TimedOut),
