@@ -93,6 +93,14 @@ In addition to all arguments above, the following attributes are exported:
 * `waiting_for` - What keeps the job from starting: `inventory-refresh`, `playbook-capture`, `template-job`
   (an earlier job of the same template), `template-disabled` or `launcher`. Empty once a launcher has
   claimed the job and after it ended. Useful with `wait_for_completion = false`.
+* `artifacts` - What the job's play published with `set_stats` for the whole run, as a JSON object string. Use
+  `jsondecode` to read a value. It is `{}` until the job ended, when the play published nothing, when
+  `artifacts_hidden` is `true`, and when nothing of it was kept. Terraform stores it in the state, so mark a secret in the
+  play. Null on a Stackweaver that does not report it, like the next two.
+* `artifacts_hidden` - Whether what the play published is not to be logged, because the play marked it so or it
+  holds a secret value of the job. Stackweaver can pass it to later nodes of a workflow and never returns it.
+* `artifacts_dropped` - Whether the play published data that was not kept, for example because it is too large.
+  `artifacts` then holds the part that was kept, if any. The job's output says why.
 * `timeout_seconds` - The job's time limit in seconds, from the moment a launcher starts it. It is
   fixed at launch.
 * `timeout_level` - Where the limit was set: `job-template`, `project`, `organization` or

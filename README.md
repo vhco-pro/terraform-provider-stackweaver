@@ -135,6 +135,13 @@ These work with Stackweaver 5.189.0 and later, whose API image is 0.17.270:
   every schedule type.
 - `launch_type` and `workflow_job_id` on `stackweaver_ansible_job`, which read as null on an older API.
 
+These work with the Stackweaver release whose API image is 0.17.271, and later:
+
+- `artifacts`, `artifacts_hidden` and `artifacts_dropped` on `stackweaver_ansible_job`, which read as null on
+  an older API.
+- `received_artifact_names`, `withheld_artifact_names` and `omitted_artifact_count` on the steps of the
+  `stackweaver_ansible_workflow_job` data source, which read as null on an older API.
+
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
 instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be

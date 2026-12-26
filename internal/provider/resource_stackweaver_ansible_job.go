@@ -73,6 +73,9 @@ type modelStackweaverAnsibleJob struct {
 	WorkflowJobID     types.String `tfsdk:"workflow_job_id"`
 	Placement         types.Object `tfsdk:"placement"`
 	WaitingFor        types.List   `tfsdk:"waiting_for"`
+	Artifacts         types.String `tfsdk:"artifacts"`
+	ArtifactsHidden   types.Bool   `tfsdk:"artifacts_hidden"`
+	ArtifactsDropped  types.Bool   `tfsdk:"artifacts_dropped"`
 }
 
 // platformPlacementResourceAttributes returns the computed resource attributes of the placement
@@ -206,6 +209,18 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 			"waiting_for": schema.ListAttribute{
 				Description: "What keeps the job from starting: inventory-refresh, playbook-capture, template-job, template-disabled or launcher. Empty once a launcher has claimed the job, after it ended, and on a Stackweaver API that does not report it.",
 				ElementType: types.StringType,
+				Computed:    true,
+			},
+			"artifacts": schema.StringAttribute{
+				Description: "What the job's play published with set_stats for the whole run, as a JSON object string. An empty object until the job ended, when it published nothing, when artifacts_hidden is true, and when nothing of it was kept. Null on a Stackweaver that does not report it.",
+				Computed:    true,
+			},
+			"artifacts_hidden": schema.BoolAttribute{
+				Description: "Whether what the play published is not to be logged, because the play marked it so or it holds a secret value of the job. Stackweaver can pass it to later nodes of a workflow and never returns it. Null on a Stackweaver that does not report it.",
+				Computed:    true,
+			},
+			"artifacts_dropped": schema.BoolAttribute{
+				Description: "Whether the play published data that was not kept. artifacts then holds the part that was kept, if any. The job's output says why. Null on a Stackweaver that does not report it.",
 				Computed:    true,
 			},
 		},
@@ -420,6 +435,9 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		WorkflowJobID:     stringOrNull(job.WorkflowJobID),
 		Placement:         placement,
 		WaitingFor:        waitingFor,
+		Artifacts:         stringOrNull(job.Artifacts),
+		ArtifactsHidden:   types.BoolPointerValue(job.ArtifactsHidden),
+		ArtifactsDropped:  types.BoolPointerValue(job.ArtifactsDropped),
 	}
 	// job_template_id is echoed from prior when known; the job read also carries
 	// it via the template relationship (use it when prior is unset, e.g. import).
