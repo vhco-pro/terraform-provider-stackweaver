@@ -62,7 +62,8 @@ The following arguments are supported:
   replacement).
 * `extra_vars` - (Optional) Extra-vars override as a JSON object string (use `jsonencode`). Changing it
   performs a new launch (forces replacement). Note: on the template-launch endpoint only `extra_vars` is
-  honored today; limit/tags/inventory overrides are not yet backed.
+  honored today; limit/tags/inventory overrides are not yet backed. A variable that differs from the
+  template's needs `ask_variables_on_launch = true` on the job template.
 * `wait_for_completion` - (Optional) Whether to poll until the job reaches a terminal status. Defaults to
   `true`, and a job that does not succeed then fails the apply. When `false`, apply returns immediately
   with a pending/running status, and a job that fails later does not fail anything. A refresh records its

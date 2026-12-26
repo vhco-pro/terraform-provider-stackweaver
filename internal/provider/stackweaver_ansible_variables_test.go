@@ -444,7 +444,9 @@ var testAccVarsTargets = []testAccVarsTarget{
 // testAccVarsConfig is an inventory with a host and a group, a job template on it and a job_template
 // schedule, each with the argument line vars holds under its key ("" leaves it out), the given
 // description ("" leaves it out), and extra appended. vars["schedule_config"] gives the schedule a
-// version 0 config argument instead, for provider 0.6.x and earlier. name is computed once per test.
+// version 0 config argument instead, for provider 0.6.x and earlier, and vars["prompt"] sets the
+// template's ask_variables_on_launch, which a schedule needs for values that differ from the template's.
+// name is computed once per test.
 func testAccVarsConfig(org, name, connection, repository, description string, vars map[string]string, extra string) string {
 	line := func(key, argument string) string {
 		if v := vars[key]; v != "" {
@@ -506,7 +508,7 @@ resource "stackweaver_ansible_schedule" "s" {
 %[5]s%[10]s}
 %[11]s`, org, name, connection, repository, desc,
 		line("inventory", "variables"), line("host", "variables"), line("group", "variables"),
-		line("job_template", "extra_vars"), line("schedule", "extra_vars")+line("schedule_config", "config"), extra)
+		line("job_template", "extra_vars")+line("prompt", "ask_variables_on_launch"), line("schedule", "extra_vars")+line("schedule_config", "config"), extra)
 }
 
 // testAccVarsAll gives every one of the five objects the same argument value.
@@ -986,7 +988,7 @@ func TestAccStackweaverAnsibleVariables_concurrentEdit(t *testing.T) {
 	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	org, name := testAccOrganization(), testAccName("vars-cc")
 	var targets []testAccVarsTarget
-	vars := map[string]string{}
+	vars := map[string]string{"prompt": "true"}
 	for _, tg := range testAccVarsTargets {
 		if tg.key == "host" || tg.key == "group" || tg.key == "schedule" {
 			targets = append(targets, tg)
@@ -1047,6 +1049,16 @@ func testAccVarsOld(version string, vars map[string]string) map[string]string {
 		delete(out, "schedule")
 	}
 	return out
+}
+
+// testAccVarsPromptStep creates testAccVarsConfig's objects with a published provider and then turns the
+// template's prompts on through the API, so a later step's schedule may hold values of its own.
+func testAccVarsPromptStep(org, name string, vcs []string, version string) resource.TestStep {
+	return resource.TestStep{
+		ExternalProviders: testAccOldProvider(version),
+		Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", nil, ""),
+		Check:             testAccTurnOnTemplatePrompts,
+	}
 }
 
 func testAccOldProvider(version string) map[string]resource.ExternalProvider {
@@ -1127,6 +1139,7 @@ func testAccVarsUpgradeMatching(t *testing.T, org string, vcs []string, version 
 		after["schedule"] = `{ user = "deploy", big = "9007199254740993" }`
 	}
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		testAccVarsPromptStep(org, name, vcs, version),
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config:            testAccVarsConfig(org, name, vcs[0], vcs[1], "", testAccVarsOld(version, before), ""),
@@ -1197,6 +1210,7 @@ func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version s
 	name := testAccName("vars-up-round")
 	const addr = "stackweaver_ansible_schedule.s"
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		testAccVarsPromptStep(org, name, vcs, version),
 		{
 			ExternalProviders: testAccOldProvider(version),
 			Config: testAccVarsConfig(org, name, vcs[0], vcs[1], "",
@@ -1237,6 +1251,7 @@ func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 		map[string]string{"schedule_config": `jsonencode({ extra_vars = { a = "x" } })`}, "")
 	var id string
 	resource.Test(t, resource.TestCase{Steps: []resource.TestStep{
+		testAccVarsPromptStep(org, name, vcs, "0.4.0"),
 		{
 			ExternalProviders: testAccOldProvider("0.4.0"),
 			Config:            config,

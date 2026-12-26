@@ -519,6 +519,120 @@ func TestAccStackweaverAnsibleJobTemplate_jobType(t *testing.T) {
 	})
 }
 
+// The four prompt-on-launch flags for launch values read into state.
+func TestJobTemplateLaunchPromptsRead(t *testing.T) {
+	m, err := modelFromJobTemplate(&stackweaver.AnsibleJobTemplate{ID: "jt1", AskVariablesOnLaunch: true, AskTagsOnLaunch: true}, "org", types.DynamicNull())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.AskVariablesOnLaunch.ValueBool() || !m.AskLimitOnLaunch.Equal(types.BoolValue(false)) ||
+		!m.AskTagsOnLaunch.ValueBool() || !m.AskSkipTagsOnLaunch.Equal(types.BoolValue(false)) {
+		t.Errorf("state = %s, %s, %s, %s; want true, false, true, false",
+			m.AskVariablesOnLaunch, m.AskLimitOnLaunch, m.AskTagsOnLaunch, m.AskSkipTagsOnLaunch)
+	}
+}
+
+// TestAccStackweaverAnsibleJobTemplate_launchPrompts creates a template without the four flags, which
+// Stackweaver starts with off, turns them on through the API as an upgrade does and plans nothing,
+// sets and changes them in place, imports, drops them again without a change, and creates one with
+// flags set (#105).
+func TestAccStackweaverAnsibleJobTemplate_launchPrompts(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	playbook := testAccCreate(t, "/organizations/"+org+"/ansible/playbooks", "ansible-playbooks",
+		map[string]any{"name": testAccName("prompts"), "playbook-path": "site.yml"}, nil, "/ansible/playbooks/%s")
+	const addr = "stackweaver_ansible_job_template.jt"
+	config := func(name, flags string) string {
+		return testAccRunNames(fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %[1]q
+  name         = "tf-acc-jt-launch-prompts"
+  type         = "static"
+}
+
+resource "stackweaver_ansible_job_template" "jt" {
+  organization = %[1]q
+  name         = "tf-acc-%[3]s"
+  playbook_id  = %[2]q
+  inventory_id = stackweaver_ansible_inventory.inv.id
+%[4]s
+}
+`, org, playbook, name, flags))
+	}
+	flags := []string{"ask_variables_on_launch", "ask_limit_on_launch", "ask_tags_on_launch", "ask_skip_tags_on_launch"}
+	expect := func(want ...bool) []statecheck.StateCheck {
+		checks := make([]statecheck.StateCheck, len(flags))
+		for i, flag := range flags {
+			checks[i] = statecheck.ExpectKnownValue(addr, tfjsonpath.New(flag), knownvalue.Bool(want[i]))
+		}
+		return checks
+	}
+	action := func(want plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, want)}}
+	}
+	const some = "  ask_variables_on_launch = true\n  ask_limit_on_launch = false\n  ask_tags_on_launch = true"
+	var id string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config:            config("jt-launch-prompts", ""),
+				ConfigStateChecks: expect(false, false, false, false),
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccAPI(t, http.MethodPatch, "/ansible/job-templates/"+id, map[string]any{"data": map[string]any{
+						"type": "ansible-job-templates", "attributes": map[string]any{
+							"ask-variables-on-launch": true, "ask-limit-on-launch": true,
+							"ask-tags-on-launch": true, "ask-skip-tags-on-launch": true,
+						},
+					}})
+				},
+				Config:            config("jt-launch-prompts", ""),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigStateChecks: expect(true, true, true, true),
+			},
+			{
+				// The flag left out keeps what Stackweaver holds, also in an update of the others.
+				Config:            config("jt-launch-prompts", some),
+				ConfigPlanChecks:  action(plancheck.ResourceActionUpdate),
+				ConfigStateChecks: expect(true, false, true, true),
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateIdFunc:       testAccJobTemplateImportID(addr),
+				ImportStateVerifyIgnore: []string{"extra_vars"},
+			},
+			{
+				Config:            config("jt-launch-prompts", ""),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigStateChecks: expect(true, false, true, true),
+			},
+			{
+				// A replaced template is a new one: a flag left out starts off.
+				Taint:             []string{addr},
+				Config:            config("jt-launch-prompts-2", some),
+				ConfigPlanChecks:  action(plancheck.ResourceActionReplace),
+				ConfigStateChecks: expect(true, false, true, false),
+			},
+		},
+	})
+}
+
 // testAccJobTemplateImportID imports the template at addr as <organization>/<id>.
 func testAccJobTemplateImportID(addr string) resource.ImportStateIdFunc {
 	return func(s *terraform.State) (string, error) {

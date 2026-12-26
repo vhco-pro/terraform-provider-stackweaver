@@ -56,6 +56,8 @@ envelope (confirm exact keys against the handler at implement time).
 | `sync_timeout` | int | Optional+Computed | no | `0` | no | `sync-timeout`; seconds, 0 to 86400 (the API's range); a value outside it is refused with the API's sentence "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)", at plan when known, otherwise at apply in create and update before any request; 0 inherits from the project, organization or deployment; removing it from configuration sends 0 |
 | `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the source's own Ansible run image. Not Computed: null inherits, a value set outside Terraform shows as drift; the API's 422 (another organization's image, a `tofu` image) reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
 | `identity_binding_id` | string (uuid) | Optional | no | - (inherit) | no | `identity-binding-id`; the source's own identity binding. Not Computed: null inherits An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits. |
+| `enabled_var` | string | Optional+Computed | no | `""` | no | `enabled-var`; host variable that enables and disables hosts at each sync; removing it sends `""` |
+| `enabled_value` | string | Optional+Computed | no | `""` | no | `enabled-value`; the value that enables a host, compared without case; when empty, a host is enabled unless its variable is false, zero, empty or null; removing it sends `""`. Refused without `enabled_var`, at plan when both are known, otherwise at apply before any request, because Stackweaver clears the value with the variable |
 | `status` | string | Computed | - | - | no | `never_synced` \| `syncing` \| `successful` \| `failed` |
 | `last_sync_at` / `last_sync_error` / `last_sync_log` / `hosts_count` | (various) | Computed | - | - | no | sync-status readback |
 
@@ -71,7 +73,8 @@ loads, because the framework ignores attributes the schema lacks.
   `update-on-launch?`, `update-cache-timeout?`, `overwrite?`, `overwrite-vars?`,
   `verbosity?`, `group-by-instance-id?`, `group-by-region?`, `group-by-availability-zone?`,
   `group-by-tag?`, `hostname-var?`, `instance-filters?`, `enabled?`, `sync-timeout?`, `run-image-id?`,
-  `identity-binding-id?` (the two ids sent only when set). (Handler creates the source then
+  `identity-binding-id?`, `enabled-var?`, `enabled-value?` (the two ids and the enabled variable and
+  value sent only when set). (Handler creates the source then
   applies the sync-behavior attributes in a second internal update.) → `201`, `type: inventory-sources`.
 - **Read:** `GET /ansible/inventory-sources/:source_id`.
 - **Update:** `PATCH /ansible/inventory-sources/:source_id` - name/description/config/enabled/grouping/
@@ -109,7 +112,9 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
    or `source_type` forces recreate.
 5. Setting then clearing `credential_id` (to `""`) round-trips: after clear, the read response carries
    no `relationships.credential`.
-6. `destroy` removes it; a subsequent `GET /ansible/inventory-sources/:source_id` returns 404.
+6. Setting `enabled_var` and `enabled_value`, removing the value and then both: after each step the API
+   and the refreshed state hold what the configuration states, and the next plan is empty.
+7. `destroy` removes it; a subsequent `GET /ansible/inventory-sources/:source_id` returns 404.
 
 ## Runtime criterion
 

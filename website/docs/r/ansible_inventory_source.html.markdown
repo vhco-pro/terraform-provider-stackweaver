@@ -49,6 +49,22 @@ resource "stackweaver_ansible_inventory_source" "aws" {
 }
 ```
 
+An AWS source that also reads stopped instances and disables them, so jobs run on the running ones:
+
+```hcl
+resource "stackweaver_ansible_inventory_source" "aws" {
+  inventory_id  = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+  name          = "aws-ec2"
+  source_type   = "aws"
+  enabled_var   = "state.name"
+  enabled_value = "running"
+
+  config = jsonencode({
+    regions = ["eu-west-1"]
+  })
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -88,6 +104,14 @@ The following arguments are supported:
 * `identity_binding_id` - (Optional) ID of the identity binding this source's syncs run as. Leave it unset
   to inherit the binding of the project, organization or deployment; removing it returns the source to
   inheriting. Setting it to `""` fails at plan, or at apply before any request when a value is only known then; remove the argument to inherit.
+* `enabled_var` - (Optional) Host variable that decides at each sync whether a host is enabled, for
+  example `state.name` on AWS. A dot reaches into a nested value. A host without the variable is left as
+  it is. Jobs leave out disabled hosts. Removing the argument clears it, and hosts keep the enabled state
+  they have.
+* `enabled_value` - (Optional) Value of `enabled_var` that enables a host, for example `running`; any other
+  value disables it. Upper and lower case count as the same. Without it, a host is enabled unless its
+  variable is false, zero, empty or null. Needs `enabled_var`: the plan fails
+  without one. Removing the argument clears it.
 * `enabled` - (Optional) Whether the source is enabled. Disabled sources reject sync. Defaults to
   `true`.
 
@@ -107,6 +131,8 @@ In addition to all arguments above, the following attributes are exported:
 Earlier providers had no `run_image_id`, `identity_binding_id` and `sync_timeout`. If you set any of them through the Stackweaver UI or API, add the
 same values to the configuration before your first apply with this provider: left out, they are
 reset. The first plan shows each one that would be cleared.
+
+The same holds for `enabled_var` and `enabled_value`, which providers up to 0.16.x do not have.
 
 ## Sync on a schedule
 

@@ -197,3 +197,55 @@ func TestJobTemplateJobTypeAndPrompts(t *testing.T) {
 		t.Error("update sent ask-job-type-on-launch although it is nil")
 	}
 }
+
+const jobTemplatePrompts = `{"data":{"id":"jt1","type":"ansible-job-templates","attributes":{
+  "name":"jt","ask-variables-on-launch":true,"ask-limit-on-launch":false,"ask-tags-on-launch":true,"ask-skip-tags-on-launch":true}}}`
+
+// The four prompt-on-launch flags for launch values are sent only when set, false included, and
+// decode from every read.
+func TestJobTemplateLaunchValuePrompts(t *testing.T) {
+	keys := []string{"ask-variables-on-launch", "ask-limit-on-launch", "ask-tags-on-launch", "ask-skip-tags-on-launch"}
+	c, cs := newCaptureClient(t, jobTemplatePrompts)
+	svc := NewAnsibleJobTemplatesService(c)
+	got, err := svc.Create(context.Background(), AnsibleJobTemplateCreateOptions{
+		Organization: "org", PlaybookID: "pb", InventoryID: "inv", Name: "jt",
+		AskVariablesOnLaunch: boolPtr(true), AskLimitOnLaunch: boolPtr(false),
+		AskTagsOnLaunch: boolPtr(true), AskSkipTagsOnLaunch: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := cs.last(t)
+	for i, want := range []bool{true, false, true, true} {
+		if attrs[keys[i]] != want {
+			t.Errorf("create sent %s = %v, want %v", keys[i], attrs[keys[i]], want)
+		}
+	}
+	if !got.AskVariablesOnLaunch || got.AskLimitOnLaunch || !got.AskTagsOnLaunch || !got.AskSkipTagsOnLaunch {
+		t.Errorf("decoded %v, %v, %v, %v; want true, false, true, true",
+			got.AskVariablesOnLaunch, got.AskLimitOnLaunch, got.AskTagsOnLaunch, got.AskSkipTagsOnLaunch)
+	}
+
+	if _, err := svc.Create(context.Background(), AnsibleJobTemplateCreateOptions{Organization: "org", PlaybookID: "pb", InventoryID: "inv", Name: "jt"}); err != nil {
+		t.Fatal(err)
+	}
+	attrs = cs.last(t)
+	for _, k := range keys {
+		if _, ok := attrs[k]; ok {
+			t.Errorf("create sent %s although it is unset", k)
+		}
+	}
+
+	if _, err := svc.Update(context.Background(), "jt1", AnsibleJobTemplateUpdateOptions{
+		AskVariablesOnLaunch: boolPtr(false), AskLimitOnLaunch: boolPtr(true), AskSkipTagsOnLaunch: boolPtr(false),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attrs = cs.last(t)
+	if attrs[keys[0]] != false || attrs[keys[1]] != true || attrs[keys[3]] != false {
+		t.Errorf("update attributes = %v, want variables false, limit true and skip tags false", attrs)
+	}
+	if _, ok := attrs[keys[2]]; ok {
+		t.Errorf("update sent %s although it is nil", keys[2])
+	}
+}
