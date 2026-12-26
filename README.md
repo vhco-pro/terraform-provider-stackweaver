@@ -92,6 +92,9 @@ The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later,
 `stackweaver_ansible_playbook`, and `source_commit` on `stackweaver_ansible_job`. Against an older
 API they read as empty and false.
 
+`check_mode` on `stackweaver_ansible_job` needs the Stackweaver release that adds check mode to Run
+Command. Against an older API it reads as `false`, also for a check job.
+
 The column-scoped Ansible updates work with Stackweaver 5.152.0 and later, whose API image is
 0.17.159: `enabled` on `stackweaver_ansible_schedule`, which a disabled create needs (against an
 older API the provider stops a create with `enabled = false` before anything is written), and

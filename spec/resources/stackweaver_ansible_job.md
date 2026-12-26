@@ -60,6 +60,7 @@ that server change.
 | `tags` | string | Optional | yes | - | no | `--tags` override (**partial** - needs template-launch backend support) |
 | `extra_vars` | map/json (jsonb) | Optional | yes | `{}` | no | extra-vars override (**supported today** on the template-launch path) |
 | `wait_for_completion` | bool | Optional | no | `true` | no | provider-side: poll to a terminal status; `false` = fire-and-forget (record `pending`/`running`) |
+| `check_mode` | bool | Computed | - | - | no | from `check-mode`: the job was launched with `--check`; `false` from an API without it |
 | `status` | string | Computed | - | - | no | `successful`, `failed`, `canceled` or `error` after the wait. Without the wait, the status at launch until a refresh records the one the API then answers |
 | `started_at` | string (RFC3339) | Computed | - | - | no | |
 | `finished_at` | string (RFC3339) | Computed | - | - | no | |
@@ -149,6 +150,8 @@ Modeled on `tfe_workspace_run` - this is a trigger, not reconciled config.
     `timeout_seconds` 60 and `timeout_level` `job-template`. A refresh after the limit stopped it reads
     `timed_out` true and `timeout_phase` `job`, and the other two are unchanged
     (`TestAccStackweaverAnsibleJob_timeLimit`).
+12. **Check mode:** an imported ad hoc command launched in check mode reads `check_mode` true, and one
+    launched without it false (`TestAccStackweaverAnsibleJob_checkMode`).
 
 ## Runtime criterion
 

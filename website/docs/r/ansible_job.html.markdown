@@ -75,6 +75,9 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The launched job's ID.
+* `check_mode` - Whether the job was launched with `--check`: a check job, or an imported ad hoc command
+  launched in check mode. It says how the job was launched, not what it did on its hosts. `false` on a
+  Stackweaver that does not report it.
 * `status` - Job status: `successful`, `failed`, `canceled` or `error` after waiting. Without the wait it is
   the status at launch, `pending` or `running`, until a refresh records a later one.
 * `started_at` - When the job started (RFC3339).

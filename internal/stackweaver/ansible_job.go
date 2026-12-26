@@ -47,8 +47,10 @@ func NewAnsibleJobsService(c *Client) *AnsibleJobsService {
 type AnsibleJob struct {
 	ID            string
 	JobTemplateID string
-	Status        string
-	ErrorMessage  string
+	// CheckMode reports that the job was launched with --check. False from an API without it.
+	CheckMode    bool
+	Status       string
+	ErrorMessage string
 	// SliceCount is how many jobs the launch created; the answer holds the first. 0 or 1 is one job.
 	SliceCount       int
 	ExtraVars        map[string]interface{}
@@ -111,6 +113,7 @@ type jobResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
+		CheckMode        bool                   `json:"check-mode"`
 		Status           string                 `json:"status"`
 		ErrorMessage     string                 `json:"error-message"`
 		SliceCount       int                    `json:"slice-count"`
@@ -138,6 +141,7 @@ type jobResource struct {
 func (r *jobResource) toModel() *AnsibleJob {
 	j := &AnsibleJob{
 		ID:               r.ID,
+		CheckMode:        r.Attributes.CheckMode,
 		Status:           r.Attributes.Status,
 		ErrorMessage:     r.Attributes.ErrorMessage,
 		SliceCount:       r.Attributes.SliceCount,

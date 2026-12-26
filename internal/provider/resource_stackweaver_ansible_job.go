@@ -55,6 +55,7 @@ type modelStackweaverAnsibleJob struct {
 	JobTemplateID     types.String `tfsdk:"job_template_id"`
 	ExtraVars         types.String `tfsdk:"extra_vars"`
 	WaitForCompletion types.Bool   `tfsdk:"wait_for_completion"`
+	CheckMode         types.Bool   `tfsdk:"check_mode"`
 	Status            types.String `tfsdk:"status"`
 	StartedAt         types.String `tfsdk:"started_at"`
 	FinishedAt        types.String `tfsdk:"finished_at"`
@@ -130,6 +131,10 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
+			},
+			"check_mode": schema.BoolAttribute{
+				Description: "Whether the job was launched with --check: a check job, or an imported ad hoc command launched in check mode. False on a Stackweaver that does not report it.",
+				Computed:    true,
 			},
 			"status": schema.StringAttribute{
 				Description: "Job status: successful, failed, canceled or error after waiting. Without the wait it is the status at launch until a refresh records a later one.",
@@ -388,6 +393,7 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		JobTemplateID:     prior.JobTemplateID,
 		ExtraVars:         planJSONState(prior.ExtraVars, job.ExtraVars),
 		WaitForCompletion: prior.WaitForCompletion,
+		CheckMode:         types.BoolValue(job.CheckMode),
 		Status:            types.StringValue(job.Status),
 		StartedAt:         stringOrNull(job.StartedAt),
 		FinishedAt:        stringOrNull(job.FinishedAt),
