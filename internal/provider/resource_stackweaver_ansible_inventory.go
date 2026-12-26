@@ -631,7 +631,7 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 		Description:      changedStringPtr(plan.Description, state.Description),
 		Source:           changedStringPtr(plan.Source, state.Source),
 		VCSRepository:    changedStringPtr(plan.VCSRepository, state.VCSRepository),
-		VCSBranch:        changedStringPtr(plan.VCSBranch, state.VCSBranch),
+		VCSBranch:        branchForUpdate(plan.VCSBranch, state.VCSBranch, plan.VCSRepository, state.VCSRepository),
 		InventoryPath:    changedStringPtr(plan.InventoryPath, state.InventoryPath),
 		SourceVars:       changedStringPtr(plan.SourceVars, state.SourceVars),
 		ConstructedLimit: changedStringPtr(plan.ConstructedLimit, state.ConstructedLimit),
