@@ -101,6 +101,7 @@ The following arguments are supported:
 * `ask_limit_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own limit. Without it, a value that differs from `limit` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
 * `ask_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own tags. Without it, a value that differs from `tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
 * `ask_skip_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own skip tags. Without it, a value that differs from `skip_tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
+* `ask_source_mode_on_launch` - (Optional) Whether a launch may choose another playbook source, cached or fresh, for its one job than the playbook's own. Without it, a launch that asks for another source is refused. Schedules and workflow nodes always use the playbook's own. Left out, it keeps the value Stackweaver holds; a new template starts with it off. On a Stackweaver that does not support it, it reads as null and setting it fails.
 * `enabled` - (Optional) Whether the template is enabled. Defaults to `true`.
 * `timeout_seconds` - (Optional) Time limit of the template's jobs in seconds. `0` uses the project's,
   the organization's or the installation's limit; there is no unlimited. Defaults to `0`.

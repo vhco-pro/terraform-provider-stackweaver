@@ -142,6 +142,8 @@ These work with the Stackweaver release whose API image is 0.17.271, and later:
 - `received_artifact_names`, `withheld_artifact_names` and `omitted_artifact_count` on the steps of the
   `stackweaver_ansible_workflow_job` data source, which read as null on an older API.
 - `callback_address` on `stackweaver_ansible_job`, which reads as null on an older API.
+- `ask_source_mode_on_launch` on `stackweaver_ansible_job_template`, which reads as null on an older API. An
+  apply that sets it fails there.
 - `ingress_submodules` on `stackweaver_workspace` takes effect. An older API stores it and fetches no submodules.
 
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:

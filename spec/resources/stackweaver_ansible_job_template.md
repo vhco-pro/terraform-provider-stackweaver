@@ -66,6 +66,7 @@ client must marshal that shape (confirm exact keys against `formatJobTemplateRes
 | `ask_limit_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-limit-on-launch`; lets a launch, schedule or workflow node set the limit; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
 | `ask_tags_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-tags-on-launch`; lets a launch, schedule or workflow node set the tags; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
 | `ask_skip_tags_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-skip-tags-on-launch`; lets a launch, schedule or workflow node set the skip tags; no provider default, so an unconfigured flag keeps what the upgrade set; a new template starts with it off |
+| `ask_source_mode_on_launch` | bool | Optional+Computed | no | - (the value Stackweaver holds) | no | `ask-source-mode-on-launch`; lets a launch run its one job with another playbook source than the playbook's own; schedules and workflow nodes always use the playbook's own; a new template starts with it off; null from an API without it, where a configured value is an error, never a repeated difference |
 | `enabled` | bool | Optional+Computed | no | `true` | no | inverse of model `Disabled`; omit → stays enabled |
 | `timeout_seconds` | int | Optional | no | `0` | no | `timeout-seconds`; 0 = the next level's limit, never unlimited |
 | `allow_simultaneous` | bool | Optional | no | `false` | no | `allow-simultaneous`; AWX concurrent-run semantics |
@@ -88,7 +89,7 @@ request struct - it is **not** a manageable attribute today (flag below).
   `become-enabled`, `diff-mode`, `schedule-enabled`, `schedule-cron`, `enabled` (ptr),
   `timeout-seconds`, `allow-simultaneous`, `retention-days`, `job-slice-count`, `run-image-id?`,
   `identity-binding-id?`, `ask-variables-on-launch?`, `ask-limit-on-launch?`, `ask-tags-on-launch?`,
-  `ask-skip-tags-on-launch?` (each sent only when set); `relationships`:
+  `ask-skip-tags-on-launch?`, `ask-source-mode-on-launch?` (each sent only when set); `relationships`:
   `project?`, `playbook` (required), `inventory` (required), `credential?`, `agent-pool?`. Returns
   `201` with the full resource. (Create does **not** accept `allow-callbacks`, `launch-on-webhook`,
   `host-config-key`, or `galaxy-requirements`.)
@@ -130,9 +131,10 @@ request struct - it is **not** a manageable attribute today (flag below).
    and never forces a diff.
 9. `destroy` removes it; a subsequent `GET /ansible/job-templates/:id` returns 404.
 10. `extra_vars` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, read back through the API and in state, and a value another client stored reads with its type; `extra_vars = { big = 9007199254740993 }` fails at plan. State at schema version 0 (a string map) upgrades to version 1, keeping each stored string, and the next refresh reads the types Stackweaver holds (`TestAnsibleVariablesUpgrade`, `TestAccStackweaverAnsibleVariables_types`, `_otherWriter`, `_inexactNumber`, `_upgrade`, #55).
-11. A template created without the four `ask_*_on_launch` value flags (`ask_variables_on_launch`,
-    `ask_limit_on_launch`, `ask_tags_on_launch`, `ask_skip_tags_on_launch`) has them off. Flags that
-    Stackweaver turns on outside Terraform, as its upgrade does, give an empty plan while they are left
+11. A template created without the five `ask_*_on_launch` flags that have no provider default
+    (`ask_variables_on_launch`, `ask_limit_on_launch`, `ask_tags_on_launch`, `ask_skip_tags_on_launch`,
+    `ask_source_mode_on_launch`) has them off. Flags that
+    are turned on outside Terraform, as the Stackweaver upgrade does for the first four, give an empty plan while they are left
     out. A configured flag is set in place, imports and reads back, and leaving it out again changes
     nothing. A replaced template starts again with the flags that are left out off
     (`TestAccStackweaverAnsibleJobTemplate_launchPrompts`).

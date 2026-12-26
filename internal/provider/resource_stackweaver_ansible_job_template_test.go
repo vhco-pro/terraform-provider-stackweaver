@@ -519,20 +519,22 @@ func TestAccStackweaverAnsibleJobTemplate_jobType(t *testing.T) {
 	})
 }
 
-// The four prompt-on-launch flags for launch values read into state.
+// The prompt-on-launch flags for launch values and the playbook source read into state.
 func TestJobTemplateLaunchPromptsRead(t *testing.T) {
-	m, err := modelFromJobTemplate(&stackweaver.AnsibleJobTemplate{ID: "jt1", AskVariablesOnLaunch: true, AskTagsOnLaunch: true}, "org", types.DynamicNull())
+	on := true
+	m, err := modelFromJobTemplate(&stackweaver.AnsibleJobTemplate{ID: "jt1", AskVariablesOnLaunch: true, AskTagsOnLaunch: true, AskSourceModeOnLaunch: &on}, "org", types.DynamicNull())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !m.AskVariablesOnLaunch.ValueBool() || !m.AskLimitOnLaunch.Equal(types.BoolValue(false)) ||
-		!m.AskTagsOnLaunch.ValueBool() || !m.AskSkipTagsOnLaunch.Equal(types.BoolValue(false)) {
-		t.Errorf("state = %s, %s, %s, %s; want true, false, true, false",
-			m.AskVariablesOnLaunch, m.AskLimitOnLaunch, m.AskTagsOnLaunch, m.AskSkipTagsOnLaunch)
+		!m.AskTagsOnLaunch.ValueBool() || !m.AskSkipTagsOnLaunch.Equal(types.BoolValue(false)) ||
+		!m.AskSourceModeOnLaunch.ValueBool() {
+		t.Errorf("state = %s, %s, %s, %s, %s; want true, false, true, false, true",
+			m.AskVariablesOnLaunch, m.AskLimitOnLaunch, m.AskTagsOnLaunch, m.AskSkipTagsOnLaunch, m.AskSourceModeOnLaunch)
 	}
 }
 
-// TestAccStackweaverAnsibleJobTemplate_launchPrompts creates a template without the four flags, which
+// TestAccStackweaverAnsibleJobTemplate_launchPrompts creates a template without the five flags, which
 // Stackweaver starts with off, turns them on through the API as an upgrade does and plans nothing,
 // sets and changes them in place, imports, drops them again without a change, and creates one with
 // flags set (#105).
@@ -566,7 +568,7 @@ resource "stackweaver_ansible_job_template" "jt" {
 }
 `, org, playbook, name, flags))
 	}
-	flags := []string{"ask_variables_on_launch", "ask_limit_on_launch", "ask_tags_on_launch", "ask_skip_tags_on_launch"}
+	flags := []string{"ask_variables_on_launch", "ask_limit_on_launch", "ask_tags_on_launch", "ask_skip_tags_on_launch", "ask_source_mode_on_launch"}
 	expect := func(want ...bool) []statecheck.StateCheck {
 		checks := make([]statecheck.StateCheck, len(flags))
 		for i, flag := range flags {
@@ -585,7 +587,7 @@ resource "stackweaver_ansible_job_template" "jt" {
 		Steps: []resource.TestStep{
 			{
 				Config:            config("jt-launch-prompts", ""),
-				ConfigStateChecks: expect(false, false, false, false),
+				ConfigStateChecks: expect(false, false, false, false, false),
 				Check: func(s *terraform.State) error {
 					id = s.RootModule().Resources[addr].Primary.ID
 					return nil
@@ -597,18 +599,19 @@ resource "stackweaver_ansible_job_template" "jt" {
 						"type": "ansible-job-templates", "attributes": map[string]any{
 							"ask-variables-on-launch": true, "ask-limit-on-launch": true,
 							"ask-tags-on-launch": true, "ask-skip-tags-on-launch": true,
+							"ask-source-mode-on-launch": true,
 						},
 					}})
 				},
 				Config:            config("jt-launch-prompts", ""),
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-				ConfigStateChecks: expect(true, true, true, true),
+				ConfigStateChecks: expect(true, true, true, true, true),
 			},
 			{
 				// The flag left out keeps what Stackweaver holds, also in an update of the others.
 				Config:            config("jt-launch-prompts", some),
 				ConfigPlanChecks:  action(plancheck.ResourceActionUpdate),
-				ConfigStateChecks: expect(true, false, true, true),
+				ConfigStateChecks: expect(true, false, true, true, true),
 			},
 			{
 				ResourceName:            addr,
@@ -620,14 +623,14 @@ resource "stackweaver_ansible_job_template" "jt" {
 			{
 				Config:            config("jt-launch-prompts", ""),
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-				ConfigStateChecks: expect(true, false, true, true),
+				ConfigStateChecks: expect(true, false, true, true, true),
 			},
 			{
 				// A replaced template is a new one: a flag left out starts off.
 				Taint:             []string{addr},
 				Config:            config("jt-launch-prompts-2", some),
 				ConfigPlanChecks:  action(plancheck.ResourceActionReplace),
-				ConfigStateChecks: expect(true, false, true, false),
+				ConfigStateChecks: expect(true, false, true, false, false),
 			},
 		},
 	})
