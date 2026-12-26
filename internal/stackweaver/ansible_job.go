@@ -47,8 +47,10 @@ func NewAnsibleJobsService(c *Client) *AnsibleJobsService {
 type AnsibleJob struct {
 	ID            string
 	JobTemplateID string
-	Status        string
-	ErrorMessage  string
+	// CheckMode reports that the job was launched with --check. False from an API without it.
+	CheckMode    bool
+	Status       string
+	ErrorMessage string
 	// SliceCount is how many jobs the launch created; the answer holds the first. 0 or 1 is one job.
 	SliceCount       int
 	ExtraVars        map[string]interface{}
@@ -62,8 +64,20 @@ type AnsibleJob struct {
 	// SourceCommit is the commit of the playbook snapshot the job ran; empty for ad hoc jobs and
 	// until the job's snapshot is fixed.
 	SourceCommit string
+	// TimeoutSeconds is the time limit the job got at launch. Nil from an API without it.
+	TimeoutSeconds *int64
+	// TimeoutLevel is where the limit was set: job-template, project, organization, deployment, or
+	// maximum when the operator's maximum reduced it. Empty when the API does not say.
+	TimeoutLevel string
+	// TimedOut reports that the job was stopped because its limit ran out. Nil from an API without it.
+	TimedOut *bool
+	// TimeoutPhase is what had run for the whole limit when TimedOut: job or play.
+	TimeoutPhase string
 	// Placement is where the job was placed, the record runs and work items carry.
 	Placement PlacementRecord
+	// WaitingFor is what keeps the job from starting. Only Read reports it, and an API that predates it
+	// reports nothing; both read as empty.
+	WaitingFor []string
 }
 
 // terminalJobStatuses are the statuses at which a job has stopped executing.
@@ -99,6 +113,7 @@ type jobResource struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
 	Attributes struct {
+		CheckMode        bool                   `json:"check-mode"`
 		Status           string                 `json:"status"`
 		ErrorMessage     string                 `json:"error-message"`
 		SliceCount       int                    `json:"slice-count"`
@@ -111,7 +126,12 @@ type jobResource struct {
 		HostsFailed      int                    `json:"hosts-failed"`
 		HostsUnreachable int                    `json:"hosts-unreachable"`
 		SourceCommit     string                 `json:"source-commit"`
+		TimeoutSeconds   *int64                 `json:"timeout-seconds"`
+		TimeoutLevel     string                 `json:"timeout-level"`
+		TimedOut         *bool                  `json:"timed-out"`
+		TimeoutPhase     string                 `json:"timeout-phase"`
 		Placement        PlacementRecord        `json:"placement"`
+		WaitingFor       []string               `json:"waiting-for"`
 	} `json:"attributes"`
 	Relationships struct {
 		Template jsonAPIRelationship `json:"template"`
@@ -121,6 +141,7 @@ type jobResource struct {
 func (r *jobResource) toModel() *AnsibleJob {
 	j := &AnsibleJob{
 		ID:               r.ID,
+		CheckMode:        r.Attributes.CheckMode,
 		Status:           r.Attributes.Status,
 		ErrorMessage:     r.Attributes.ErrorMessage,
 		SliceCount:       r.Attributes.SliceCount,
@@ -131,7 +152,12 @@ func (r *jobResource) toModel() *AnsibleJob {
 		HostsFailed:      r.Attributes.HostsFailed,
 		HostsUnreachable: r.Attributes.HostsUnreachable,
 		SourceCommit:     r.Attributes.SourceCommit,
+		TimeoutSeconds:   r.Attributes.TimeoutSeconds,
+		TimeoutLevel:     r.Attributes.TimeoutLevel,
+		TimedOut:         r.Attributes.TimedOut,
+		TimeoutPhase:     r.Attributes.TimeoutPhase,
 		Placement:        r.Attributes.Placement,
+		WaitingFor:       r.Attributes.WaitingFor,
 	}
 	if r.Attributes.StartedAt != nil {
 		j.StartedAt = *r.Attributes.StartedAt

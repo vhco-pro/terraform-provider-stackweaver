@@ -102,7 +102,8 @@ The following arguments are supported:
 * `ask_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own tags. Without it, a value that differs from `tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
 * `ask_skip_tags_on_launch` - (Optional) Whether a launch, schedule or workflow node may set its own skip tags. Without it, a value that differs from `skip_tags` is refused. Left out, it keeps the value Stackweaver holds; a new template starts with it off.
 * `enabled` - (Optional) Whether the template is enabled. Defaults to `true`.
-* `timeout_seconds` - (Optional) Run timeout in seconds. `0` means no timeout. Defaults to `0`.
+* `timeout_seconds` - (Optional) Time limit of the template's jobs in seconds. `0` uses the project's,
+  the organization's or the installation's limit; there is no unlimited. Defaults to `0`.
 * `allow_simultaneous` - (Optional) Allow simultaneous runs of this template (AWX concurrent-run semantics). Defaults to `false`.
 * `retention_days` - (Optional) Per-template job retention override in days. `0` keeps jobs forever.
   `-1` removes the override so the template inherits the organization setting, which can delete old

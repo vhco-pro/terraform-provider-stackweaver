@@ -96,11 +96,15 @@ scope from which endpoint is called).
 
 ## Runtime criterion
 
-Config-with-real-effect. At run time the runner renders `ansible.cfg` from the most-specific config for
-the run's scope (Workspace > Project > Org), so this content changes ansible behavior (e.g. host key
-checking, callback plugins, forks). Verified: set an org config with an observable directive, launch
-(or dry-run) a job whose scope resolves to it, and confirm the rendered `ansible.cfg` carries the
-directive; `GET .../effective` returns this config when no more-specific one exists.
+Config-with-real-effect. A repository with its own `ansible.cfg` uses that file for its plays. The
+most-specific stored config for the job's scope (Project > Org) applies to plays of repositories
+without one and to Run Command. Its Galaxy servers (`[galaxy_server.<name>]` and `server_list`) go to
+every job's `ansible-galaxy` install and never to the play. Verify it with a job on a repository
+without an `ansible.cfg`: an observable directive of the org config takes effect, and the job's output
+names the stored file. `GET .../effective` returns this config when no more-specific one exists.
+
+A `PUT` whose Galaxy sections cannot be used answers `422` with the section, line and rule, and stores
+nothing; the provider shows that message as the apply's error.
 
 ## Docs + example
 

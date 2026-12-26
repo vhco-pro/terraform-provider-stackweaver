@@ -150,7 +150,7 @@ data "stackweaver_hosted_capacity" "test" {
 		},
 	})
 
-	// An owner of another organization is refused with the API's sentence.
+	// An owner of another organization is refused as if the organization did not exist.
 	t.Setenv("TFE_TOKEN", otherToken)
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
@@ -158,7 +158,7 @@ data "stackweaver_hosted_capacity" "test" {
 		Steps: []tfresource.TestStep{
 			{
 				Config:      config,
-				ExpectError: regexp.MustCompile(`(?i)you\s+are\s+not\s+a\s+member\s+of\s+this\s+organization`),
+				ExpectError: regexp.MustCompile(`resource\s+not\s+found`),
 			},
 		},
 	})

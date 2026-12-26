@@ -241,13 +241,15 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Default:     stringdefault.StaticString(""),
 			},
 			"hostname_var": schema.StringAttribute{
-				Description: "Which variable becomes the Ansible hostname. Defaults to \"public_ip\".",
+				Description: "Address that jobs connect to. An aws, azure or gcp source takes auto, public_ip, private_ip, name or dns_name. Left out, a new source gets what Stackweaver chooses, auto for those types and public_ip for the others, and an existing one keeps what it has.",
 				Optional:    true,
 				Computed:    true,
-				Default:     stringdefault.StaticString("public_ip"),
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"instance_filters": schema.StringAttribute{
-				Description: "JSON array of provider-specific instance filters.",
+				Description: "JSON array of instance filters. Stackweaver refuses a value on an aws, azure or gcp source: set the filters in config.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString(""),

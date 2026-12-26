@@ -115,6 +115,11 @@ The following arguments are supported:
   it instead of syncing, when `update_on_launch` is on. A sync counts by its age: a newer commit in the
   repository does not make it stale. Defaults to `0`, which syncs before every job. The highest value is
   `2147483647`, and any other type than `vcs` accepts only `0`.
+* `require_refresh` - (Optional) Whether a job on the inventory fails, instead of running on the hosts the
+  inventory holds, when a refresh before it fails, is canceled or does not finish. A refresh is the sync
+  of an inventory source with `update_on_launch`, the rebuild of a `constructed` inventory, or the file
+  sync of a `vcs` inventory with `update_on_launch`. Applies to every type. Defaults to `false`: the job
+  runs and says that the inventory was not refreshed.
 * `source_vars` - (Optional) For a `constructed` inventory, the YAML
   compose/groups/keyed_groups rules.
 * `constructed_limit` - (Optional) For a `constructed` inventory, the host limit
@@ -161,6 +166,12 @@ If you turned on update on launch for an inventory in Stackweaver, add `update_o
 `update_cache_timeout` to its configuration before your first apply with this provider. Left out, both
 are reset, and the first plan shows it. An apply that sets either on a Stackweaver version without them
 fails and says so.
+
+## Upgrading from a provider without `require_refresh`
+
+If you turned the refresh requirement on for an inventory in Stackweaver, add `require_refresh = true` to its
+configuration before your first apply with this provider. Left out, it is turned off, and the first plan
+shows it. An apply that turns it on for a Stackweaver version without the setting fails and says so.
 
 ## Import
 

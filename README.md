@@ -116,6 +116,14 @@ operation on them fails with a 404.
 release, which serves TFE's `ssh-keys` routes. The key must be a private key without a passphrase;
 Stackweaver refuses any other value.
 
+These work with Stackweaver 5.187.0 and later, whose API image is 0.17.268:
+
+- `require_refresh` on `stackweaver_ansible_inventory`.
+- `waiting_for` on `stackweaver_ansible_job`, which reads as an empty list on an older API.
+- `timeout_seconds`, `timeout_level`, `timed_out` and `timeout_phase` on `stackweaver_ansible_job`, which
+  read as null on an older API.
+- `check_mode` on `stackweaver_ansible_job`, which reads as `false` on an older API, also for a check job.
+
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place
 instead of replacing the schedule, and `workflow_id` is read back, so a workflow schedule can be
@@ -256,8 +264,8 @@ unrelated edit; the plan shows those returning to their defaults.
 Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
 `stackweaver_ansible_group`, which inventory syncs write too, `sensitive` and `description` on a job
 template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
-on a playbook and an inventory from 0.17.0, and `description` on a schedule. Set them explicitly to change
-them.
+on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory source from 0.21.0, and
+`description` on a schedule. Set them explicitly to change them.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 
@@ -313,6 +321,13 @@ Stackweaver, which stores the repository's default branch. Earlier providers sen
 the branch they have and plan no change. If a configuration leaves the branch out and needs `main` in a
 repository with another default branch, set `vcs_branch = "main"`. A Stackweaver version that does not read the
 default branch yet stores `main`, as before.
+
+### Upgrading from 0.20.x and earlier: the address of an inventory source
+
+An omitted `hostname_var` on `stackweaver_ansible_inventory_source` is now chosen by Stackweaver, which
+stores `auto` for a new AWS, Azure or GCP source. Earlier providers from 0.11.0 sent `public_ip`, and planned
+to change a source that had another address. Existing sources keep the address they have and plan no change.
+Set `hostname_var = "public_ip"` on a new source whose hosts you reach at their public address.
 
 ### Upgrading from 0.17.x and earlier: update on launch of a VCS inventory
 

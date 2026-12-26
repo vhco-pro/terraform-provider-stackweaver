@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -54,6 +55,7 @@ type modelStackweaverAnsibleJob struct {
 	JobTemplateID     types.String `tfsdk:"job_template_id"`
 	ExtraVars         types.String `tfsdk:"extra_vars"`
 	WaitForCompletion types.Bool   `tfsdk:"wait_for_completion"`
+	CheckMode         types.Bool   `tfsdk:"check_mode"`
 	Status            types.String `tfsdk:"status"`
 	StartedAt         types.String `tfsdk:"started_at"`
 	FinishedAt        types.String `tfsdk:"finished_at"`
@@ -63,7 +65,12 @@ type modelStackweaverAnsibleJob struct {
 	HostsFailed       types.Int64  `tfsdk:"hosts_failed"`
 	HostsUnreachable  types.Int64  `tfsdk:"hosts_unreachable"`
 	SourceCommit      types.String `tfsdk:"source_commit"`
+	TimeoutSeconds    types.Int64  `tfsdk:"timeout_seconds"`
+	TimeoutLevel      types.String `tfsdk:"timeout_level"`
+	TimedOut          types.Bool   `tfsdk:"timed_out"`
+	TimeoutPhase      types.String `tfsdk:"timeout_phase"`
 	Placement         types.Object `tfsdk:"placement"`
+	WaitingFor        types.List   `tfsdk:"waiting_for"`
 }
 
 // platformPlacementResourceAttributes returns the computed resource attributes of the placement
@@ -125,6 +132,10 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Computed:    true,
 				Default:     booldefault.StaticBool(true),
 			},
+			"check_mode": schema.BoolAttribute{
+				Description: "Whether the job was launched with --check: a check job, or an imported ad hoc command launched in check mode. False on a Stackweaver that does not report it.",
+				Computed:    true,
+			},
 			"status": schema.StringAttribute{
 				Description: "Job status: successful, failed, canceled or error after waiting. Without the wait it is the status at launch until a refresh records a later one.",
 				Computed:    true,
@@ -161,10 +172,31 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Description: "Commit of the playbook snapshot the job ran. Empty until the job's snapshot is fixed, which can be after launch when it waits for a capture.",
 				Computed:    true,
 			},
+			"timeout_seconds": schema.Int64Attribute{
+				Description: "The job's time limit in seconds, from the moment a launcher starts it. Fixed at launch.",
+				Computed:    true,
+			},
+			"timeout_level": schema.StringAttribute{
+				Description: "Where the time limit was set: job-template, project, organization or deployment, or maximum when the operator's maximum reduced it. Null when Stackweaver does not say.",
+				Computed:    true,
+			},
+			"timed_out": schema.BoolAttribute{
+				Description: "Whether the job was stopped because its time limit ran out. Nothing is rolled back, so hosts may be partly changed.",
+				Computed:    true,
+			},
+			"timeout_phase": schema.StringAttribute{
+				Description: "What had run for the whole time limit when the job was stopped: job or play. Null unless timed_out is true.",
+				Computed:    true,
+			},
 			"placement": schema.SingleNestedAttribute{
 				Description: "Where the job was placed: the driver, image and node, and the hosted pool's queue state while it waits.",
 				Computed:    true,
 				Attributes:  platformPlacementResourceAttributes(),
+			},
+			"waiting_for": schema.ListAttribute{
+				Description: "What keeps the job from starting: inventory-refresh, playbook-capture, template-job, template-disabled or launcher. Empty once a launcher has claimed the job, after it ended, and on a Stackweaver API that does not report it.",
+				ElementType: types.StringType,
+				Computed:    true,
 			},
 		},
 	}
@@ -217,7 +249,14 @@ func (r *resourceStackweaverAnsibleJob) Create(ctx context.Context, req resource
 	// The launched job is recorded whatever happens next. An error below taints the resource, so the
 	// next apply launches a new job: wanted after a job that did not succeed, and named in the error
 	// after a wait that ended without an outcome.
-	if plan.WaitForCompletion.ValueBool() {
+	if !plan.WaitForCompletion.ValueBool() {
+		// The launch does not answer what the job waits for; only a read of the job does.
+		if read, err := svc.Read(ctx, job.ID); err != nil {
+			tflog.Warn(ctx, fmt.Sprintf("Reading what ansible job %s waits for failed; the next refresh records it: %s", job.ID, err))
+		} else {
+			job.WaitingFor = read.WaitingFor
+		}
+	} else {
 		job, err = r.waitForTerminal(ctx, svc, job)
 		switch {
 		case err != nil:
@@ -343,11 +382,18 @@ func (r *resourceStackweaverAnsibleJob) waitForTerminal(ctx context.Context, svc
 // provider-side and not reconciled).
 func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob, prior modelStackweaverAnsibleJob) (modelStackweaverAnsibleJob, diag.Diagnostics) {
 	placement, diags := platformPlacementObject(job.Placement)
+	waits := make([]attr.Value, 0, len(job.WaitingFor))
+	for _, wait := range job.WaitingFor {
+		waits = append(waits, types.StringValue(wait))
+	}
+	waitingFor, waitDiags := types.ListValue(types.StringType, waits)
+	diags.Append(waitDiags...)
 	m := modelStackweaverAnsibleJob{
 		ID:                types.StringValue(job.ID),
 		JobTemplateID:     prior.JobTemplateID,
 		ExtraVars:         planJSONState(prior.ExtraVars, job.ExtraVars),
 		WaitForCompletion: prior.WaitForCompletion,
+		CheckMode:         types.BoolValue(job.CheckMode),
 		Status:            types.StringValue(job.Status),
 		StartedAt:         stringOrNull(job.StartedAt),
 		FinishedAt:        stringOrNull(job.FinishedAt),
@@ -356,7 +402,12 @@ func (r *resourceStackweaverAnsibleJob) stateFromJob(job *stackweaver.AnsibleJob
 		HostsFailed:       types.Int64Value(int64(job.HostsFailed)),
 		HostsUnreachable:  types.Int64Value(int64(job.HostsUnreachable)),
 		SourceCommit:      types.StringValue(job.SourceCommit),
+		TimeoutSeconds:    types.Int64PointerValue(job.TimeoutSeconds),
+		TimeoutLevel:      stringOrNull(job.TimeoutLevel),
+		TimedOut:          types.BoolPointerValue(job.TimedOut),
+		TimeoutPhase:      stringOrNull(job.TimeoutPhase),
 		Placement:         placement,
+		WaitingFor:        waitingFor,
 	}
 	// job_template_id is echoed from prior when known; the job read also carries
 	// it via the template relationship (use it when prior is unset, e.g. import).

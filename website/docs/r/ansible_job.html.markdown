@@ -75,6 +75,9 @@ The following arguments are supported:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The launched job's ID.
+* `check_mode` - Whether the job was launched with `--check`: a check job, or an imported ad hoc command
+  launched in check mode. It says how the job was launched, not what it did on its hosts. `false` on a
+  Stackweaver that does not report it.
 * `status` - Job status: `successful`, `failed`, `canceled` or `error` after waiting. Without the wait it is
   the status at launch, `pending` or `running`, until a refresh records a later one.
 * `started_at` - When the job started (RFC3339).
@@ -86,6 +89,17 @@ In addition to all arguments above, the following attributes are exported:
 * `hosts_unreachable` - Number of unreachable hosts.
 * `source_commit` - Commit of the playbook snapshot the job ran. Empty until the job's snapshot is
   fixed, which can be after launch when the job waits for a capture.
+* `waiting_for` - What keeps the job from starting: `inventory-refresh`, `playbook-capture`, `template-job`
+  (an earlier job of the same template), `template-disabled` or `launcher`. Empty once a launcher has
+  claimed the job and after it ended. Useful with `wait_for_completion = false`.
+* `timeout_seconds` - The job's time limit in seconds, from the moment a launcher starts it. It is
+  fixed at launch.
+* `timeout_level` - Where the limit was set: `job-template`, `project`, `organization` or
+  `deployment`, or `maximum` when the operator's maximum reduced it. Null when Stackweaver does not say.
+* `timed_out` - Whether the job was stopped because its time limit ran out. Nothing is rolled back, so
+  hosts may be partly changed.
+* `timeout_phase` - What had run for the whole time limit when the job was stopped: `job` or `play`. Null
+  unless `timed_out` is `true`.
 * `placement` - Where the job was placed:
   * `attempt` - Attempt number of the placement.
   * `driver` - Driver that placed the work: in-process, container or Kubernetes.

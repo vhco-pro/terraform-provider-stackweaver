@@ -305,21 +305,30 @@ func TestAnsibleScheduleUpdateSendsDates(t *testing.T) {
 		`{"data":{"type":"schedules","attributes":{"start-date-time":"2027-01-01T00:00:00Z","end-date-time":null}}}`)
 }
 
-// TestAnsibleScheduleReadsWorkflowAndRecentRuns pins the read of the redesign's workflow
-// relationship, and whether the read carries recent-run-counts, which tells an API that returns the
-// workflow from one that never does (AC-04, AC-06).
-func TestAnsibleScheduleReadsWorkflowAndRecentRuns(t *testing.T) {
+// TestAnsibleScheduleReadsWorkflow pins the read of the redesign's workflow relationship, and whether
+// the read carries last-run-followed, which tells an API that returns the workflow from one that never
+// does (AC-04, AC-06), also when it leaves the run attributes out because the workflow is deleted.
+func TestAnsibleScheduleReadsWorkflow(t *testing.T) {
 	const current = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
 	  "name":"flow","schedule-type":"workflow",
-	  "recent-run-counts":{"pending":0,"running":0,"successful":0,"failed":0,"canceled":0}},
+	  "last-run-followed":false},
 	  "relationships":{"workflow":{"data":{"id":"wf-1","type":"ansible-workflows"}}}}}`
 	c, _ := newRecordingClient(t, http.StatusOK, current)
 	s, err := NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.WorkflowID != "wf-1" || !s.HasRecentRuns {
-		t.Errorf("workflow %q, recent runs %v; want wf-1 and true", s.WorkflowID, s.HasRecentRuns)
+	if s.WorkflowID != "wf-1" || !s.RelatesWorkflow {
+		t.Errorf("workflow %q, relates %v; want wf-1 and true", s.WorkflowID, s.RelatesWorkflow)
+	}
+	const deleted = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
+	  "name":"flow","schedule-type":"workflow","last-run-followed":false}}}`
+	c, _ = newRecordingClient(t, http.StatusOK, deleted)
+	if s, err = NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID); err != nil {
+		t.Fatal(err)
+	}
+	if s.WorkflowID != "" || !s.RelatesWorkflow {
+		t.Errorf("a deleted workflow: workflow %q, relates %v; want none and true", s.WorkflowID, s.RelatesWorkflow)
 	}
 	const older = `{"data":{"id":"` + testScheduleID + `","type":"schedules","attributes":{
 	  "name":"flow","schedule-type":"workflow"}}}`
@@ -327,8 +336,8 @@ func TestAnsibleScheduleReadsWorkflowAndRecentRuns(t *testing.T) {
 	if s, err = NewAnsibleSchedulesService(c).Read(t.Context(), testScheduleID); err != nil {
 		t.Fatal(err)
 	}
-	if s.WorkflowID != "" || s.HasRecentRuns {
-		t.Errorf("an older read: workflow %q, recent runs %v; want none", s.WorkflowID, s.HasRecentRuns)
+	if s.WorkflowID != "" || s.RelatesWorkflow {
+		t.Errorf("an older read: workflow %q, relates %v; want none", s.WorkflowID, s.RelatesWorkflow)
 	}
 }
 

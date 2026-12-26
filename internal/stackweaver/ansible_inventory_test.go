@@ -223,3 +223,41 @@ func wantUnsent(t *testing.T, attrs map[string]any, names ...string) {
 		}
 	}
 }
+
+// TestInventoryRequireRefresh pins require-refresh on the wire: sent only when set, false included, and a
+// response without it reads as not reported.
+func TestInventoryRequireRefresh(t *testing.T) {
+	c, cs := newCaptureClient(t, `{"data":{"id":"inv1","type":"ansible-inventories","attributes":{"name":"static","inventory-type":"static","require-refresh":true}}}`)
+	svc := NewAnsibleInventoriesService(c)
+	on, off := true, false
+	got, err := svc.Create(t.Context(), AnsibleInventoryCreateOptions{Organization: "org", Name: "static", RequireRefresh: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs := cs.last(t); attrs["require-refresh"] != true {
+		t.Errorf("create attributes = %v, want require-refresh true", attrs)
+	}
+	if got.RequireRefresh == nil || !*got.RequireRefresh {
+		t.Errorf("decoded require-refresh %v, want true", got.RequireRefresh)
+	}
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{RequireRefresh: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if attrs := cs.last(t); attrs["require-refresh"] != false {
+		t.Errorf("update attributes = %v, want require-refresh false", attrs)
+	}
+	name := "renamed"
+	if _, err := svc.Update(t.Context(), "inv1", AnsibleInventoryUpdateOptions{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	wantUnsent(t, cs.last(t), "require-refresh")
+
+	older, _ := newCaptureClient(t, vcsInventoryWithoutBinding)
+	inv, err := NewAnsibleInventoriesService(older).Read(t.Context(), "inv1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.RequireRefresh != nil {
+		t.Errorf("an API without the attribute reads as %v, want not reported", *inv.RequireRefresh)
+	}
+}

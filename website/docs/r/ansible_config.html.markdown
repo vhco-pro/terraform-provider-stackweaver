@@ -12,9 +12,16 @@ Manages the raw `ansible.cfg` content for a scope. This is a native Stackweaver 
 `terraform-provider-tfe` equivalent.
 
 There is exactly **one config per scope entity** (a singleton): a single row keyed by exactly one of
-organization or project. At run time the runner renders `ansible.cfg` from the most-specific config
-for the run's scope, with resolution priority Workspace > Project > Organization, so this content
-directly changes Ansible behavior (host key checking, callback plugins, forks, and so on).
+organization or project. A project's config replaces its organization's.
+
+A repository with its own `ansible.cfg` uses that file for its plays. This config applies to the
+plays of repositories without one, and to Run Command. Its Galaxy servers are available to every
+job's dependency install and are not part of a play's configuration, so a play cannot read their
+credentials.
+
+The `[galaxy_server.<name>]` sections have a strict form. Each server needs a `url`, each option is
+set once on one line, and a `token`, `password` or `client_secret` has at least eight characters. An
+apply of a config that breaks one of these rules fails with the section, the line and the rule.
 
 The config is upserted via PUT: the first apply creates the row and subsequent applies update it in
 place. Exactly one of `organization` or `project_id` must be set, and the scope selector is immutable
@@ -26,7 +33,7 @@ and the resource covers organization and project scopes only.
 
 ## Example Usage
 
-A project-scoped `ansible.cfg` using a heredoc:
+A project-scoped `ansible.cfg` using a heredoc, for the repositories of the project that have none:
 
 ```hcl
 resource "stackweaver_ansible_config" "project" {

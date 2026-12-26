@@ -72,6 +72,7 @@ type modelStackweaverAnsibleInventory struct {
 	SyncSchedulable         types.Bool    `tfsdk:"sync_schedulable"`
 	UpdateOnLaunch          types.Bool    `tfsdk:"update_on_launch"`
 	UpdateCacheTimeout      types.Int64   `tfsdk:"update_cache_timeout"`
+	RequireRefresh          types.Bool    `tfsdk:"require_refresh"`
 }
 
 // modelFromInventory overlays the server-derived fields of inv onto base, which
@@ -125,6 +126,7 @@ func modelFromInventory(ctx context.Context, inv *stackweaver.AnsibleInventory, 
 	m.IdentityBindingID = keepIDSpelling(base.IdentityBindingID, levelRefValue(inv.IdentityBindingID))
 	m.ProjectID = inventoryProjectID(inv, base.ProjectID)
 	m.UpdateOnLaunch, m.UpdateCacheTimeout = inventoryUpdateOnLaunchState(inv)
+	m.RequireRefresh = inventoryRequireRefreshState(inv)
 
 	return m, diags
 }
@@ -337,6 +339,7 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 			},
 			"update_on_launch":     inventoryUpdateOnLaunchAttribute(),
 			"update_cache_timeout": inventoryUpdateCacheTimeoutAttribute(),
+			"require_refresh":      inventoryRequireRefreshAttribute(),
 			"variables":            ansibleVarsAttributeWithDefault("Global inventory variables, as an object of variable names to values."),
 			"source": schema.StringAttribute{
 				Description: "Plugin config / legacy VCS URL (deprecated for VCS inventories).",
@@ -505,6 +508,7 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 		InputInventoryIDs:       inputs,
 		UpdateOnLaunch:          changedBoolPtr(plan.UpdateOnLaunch, types.BoolValue(false)),
 		UpdateCacheTimeout:      changedInt64Ptr(plan.UpdateCacheTimeout, types.Int64Value(0)),
+		RequireRefresh:          changedBoolPtr(plan.RequireRefresh, types.BoolValue(false)),
 	}
 	if plan.Type.ValueString() == "vcs" {
 		options.IdentityBindingID = plan.IdentityBindingID.ValueString()
@@ -528,6 +532,7 @@ func (r *resourceStackweaverAnsibleInventory) Create(ctx context.Context, req re
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 	resp.Diagnostics.Append(inventoryUpdateOnLaunchIgnored(plan, inventory)...)
+	resp.Diagnostics.Append(inventoryRequireRefreshIgnored(plan, inventory)...)
 }
 
 // Read implements resource.Resource.
@@ -627,6 +632,7 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 
 		UpdateOnLaunch:     changedBoolPtr(plan.UpdateOnLaunch, state.UpdateOnLaunch),
 		UpdateCacheTimeout: changedInt64Ptr(plan.UpdateCacheTimeout, state.UpdateCacheTimeout),
+		RequireRefresh:     changedBoolPtr(plan.RequireRefresh, state.RequireRefresh),
 	}
 	if idChanged(plan.VCSConnectionID, state.VCSConnectionID) {
 		v := plan.VCSConnectionID.ValueString()
@@ -672,6 +678,10 @@ func (r *resourceStackweaverAnsibleInventory) Update(ctx context.Context, req re
 	// Every attribute the plan knew keeps its planned value, so another writer's change to an unsent
 	// one does not fail the apply; the next refresh shows it (#63).
 	if d := inventoryUpdateOnLaunchIgnored(plan, inventory); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	}
+	if d := inventoryRequireRefreshIgnored(plan, inventory); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	}

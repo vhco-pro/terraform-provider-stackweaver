@@ -85,6 +85,9 @@ type AnsibleInventory struct {
 	// predates them.
 	UpdateOnLaunch     *bool
 	UpdateCacheTimeout *int64
+	// RequireRefresh is whether the inventory's jobs fail when a refresh before them did not succeed;
+	// nil when the API predates it.
+	RequireRefresh *bool
 }
 
 // AnsibleInventoryCreateOptions are the fields accepted when creating an
@@ -112,6 +115,8 @@ type AnsibleInventoryCreateOptions struct {
 	// and a timeout above 0 on vcs inventories only.
 	UpdateOnLaunch     *bool
 	UpdateCacheTimeout *int64
+	// RequireRefresh is sent only when non-nil, for every inventory type.
+	RequireRefresh *bool
 }
 
 // AnsibleInventoryUpdateOptions are the fields accepted when updating an
@@ -138,6 +143,7 @@ type AnsibleInventoryUpdateOptions struct {
 	ClearIdentityBinding bool
 	UpdateOnLaunch       *bool
 	UpdateCacheTimeout   *int64
+	RequireRefresh       *bool
 }
 
 // inventoryResource mirrors the JSON:API resource object the backend returns.
@@ -166,6 +172,7 @@ type inventoryResource struct {
 		SyncSchedulable         *bool         `json:"sync-schedulable"`
 		UpdateOnLaunch          *bool         `json:"update-on-launch"`
 		UpdateCacheTimeout      *int64        `json:"update-cache-timeout"`
+		RequireRefresh          *bool         `json:"require-refresh"`
 		CreatedAt               string        `json:"created-at"`
 		UpdatedAt               string        `json:"updated-at"`
 		InputInventories        []struct {
@@ -206,6 +213,7 @@ func (r *inventoryResource) toModel() *AnsibleInventory {
 		SyncSchedulable:         r.Attributes.SyncSchedulable,
 		UpdateOnLaunch:          r.Attributes.UpdateOnLaunch,
 		UpdateCacheTimeout:      r.Attributes.UpdateCacheTimeout,
+		RequireRefresh:          r.Attributes.RequireRefresh,
 	}
 	if p := r.Relationships.Project; p != nil {
 		inv.ProjectReported = true
@@ -296,6 +304,9 @@ func (s *AnsibleInventoriesService) Create(ctx context.Context, options AnsibleI
 		attributes["identity-binding-id"] = options.IdentityBindingID
 	}
 	setUpdateOnLaunch(attributes, options.UpdateOnLaunch, options.UpdateCacheTimeout)
+	if options.RequireRefresh != nil {
+		attributes["require-refresh"] = *options.RequireRefresh
+	}
 
 	relationships := map[string]jsonAPIRelationship{}
 	if options.ProjectID != "" {
@@ -391,6 +402,9 @@ func (s *AnsibleInventoriesService) Update(ctx context.Context, id string, optio
 		attributes["identity-binding-id"] = *options.IdentityBindingID
 	}
 	setUpdateOnLaunch(attributes, options.UpdateOnLaunch, options.UpdateCacheTimeout)
+	if options.RequireRefresh != nil {
+		attributes["require-refresh"] = *options.RequireRefresh
+	}
 
 	data := inventoryRequestData{
 		Type:       inventoryResourceType,

@@ -1313,8 +1313,8 @@ func (r *resourceStackweaverAnsibleSchedule) Read(ctx context.Context, req resou
 	// An ID-only import starts with no type. A Stackweaver older than 5.157.0 returns no workflow
 	// target, so an imported workflow schedule would read without one and a matching configuration
 	// would plan its replacement, losing its status and run history: refuse the import from such an
-	// API, which a read without recent-run-counts identifies (R-29 F-03).
-	if state.Type.IsNull() && schedule.Type == "workflow" && !schedule.HasRecentRuns {
+	// API, which a read without last-run-followed identifies (R-29 F-03).
+	if state.Type.IsNull() && schedule.Type == "workflow" && !schedule.RelatesWorkflow {
 		resp.Diagnostics.AddError("Workflow schedules cannot be imported yet",
 			fmt.Sprintf("Schedule %s is a workflow schedule. Stackweaver's read does not return a schedule's workflow, so "+
 				"after an import Terraform would see no workflow_id and plan to replace the schedule, which would lose its "+
@@ -1513,13 +1513,13 @@ func scheduleRefreshRead(m *modelStackweaverAnsibleSchedule, s *stackweaver.Ansi
 	m.InventoryID = refreshTarget(prior.InventoryID, stringOrNull(s.InventoryID))
 	// The API clears a target when it is deleted and omits its relationship, so the other
 	// targets it exposes are read too: a deleted job template, inventory source, playbook or
-	// workflow then plans a replacement (R-17 F-02). Only a read that carries recent-run-counts
+	// workflow then plans a replacement (R-17 F-02). Only a read that carries last-run-followed
 	// (Stackweaver 5.157.0 and later) relates the workflow; from an older API workflow_id stays as
 	// state has it, or every workflow schedule would plan a replacement.
 	m.JobTemplateID = refreshTarget(prior.JobTemplateID, stringOrNull(s.JobTemplateID))
 	m.InventorySourceID = refreshTarget(prior.InventorySourceID, stringOrNull(s.InventorySourceID))
 	m.PlaybookID = refreshTarget(prior.PlaybookID, stringOrNull(s.PlaybookID))
-	if s.HasRecentRuns {
+	if s.RelatesWorkflow {
 		m.WorkflowID = refreshTarget(prior.WorkflowID, stringOrNull(s.WorkflowID))
 	}
 	// The dates update in place, so a refresh reads them; the same instant keeps its stored
@@ -1534,7 +1534,7 @@ func scheduleRefreshRead(m *modelStackweaverAnsibleSchedule, s *stackweaver.Ansi
 		m.InventorySourceID = stringOrNull(s.InventorySourceID)
 		m.PlaybookID = stringOrNull(s.PlaybookID)
 		m.InventoryID = stringOrNull(s.InventoryID)
-		if s.HasRecentRuns {
+		if s.RelatesWorkflow {
 			m.WorkflowID = stringOrNull(s.WorkflowID)
 		}
 	}

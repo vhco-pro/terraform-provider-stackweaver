@@ -322,6 +322,7 @@ resource "stackweaver_ansible_inventory" "a" {
   type              = "vcs"
   vcs_connection_id = %[3]q
   vcs_repository    = %[4]q
+  inventory_path    = "hosts.yml"
 }
 
 resource "stackweaver_ansible_inventory" "b" {
@@ -363,7 +364,7 @@ resource "stackweaver_ansible_schedule" "s" {
 					if !regexpUUID.MatchString(a) {
 						return fmt.Errorf("inventory id %q is not a UUID", a)
 					}
-					testAccSlotSQL(t, `UPDATE ansible_inventories SET inventory_path = 'hosts.yml', last_sync_sequence = 1, applied_sync_sequence = 1 WHERE id = '`+a+`'`)
+					testAccSlotSQL(t, `UPDATE ansible_inventories SET last_sync_sequence = 1, applied_sync_sequence = 1 WHERE id = '`+a+`'`)
 					return nil
 				},
 			},
