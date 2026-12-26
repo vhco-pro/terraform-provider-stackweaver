@@ -53,9 +53,10 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `enabled` | bool | Optional+Computed | no | `true` | no | create sends `status` (`enabled` or `disabled`), stored in the create's insert; `false` first reads the schedule list meta `schedule-create-attributes` and, when it does not name `status`, fails before any write naming the API release that creates a schedule disabled, never creating and then disabling; an update toggles it through `POST /ansible/schedules/:id/actions/enable` or `actions/disable`; refresh reads `status == "enabled"`; a v0 state upgrades to `status != "disabled"` (#60) |
 | `status` | string | Computed | - | - | no | `enabled` \| `disabled`, as the API reports it; `enabled` sets it |
 | `next_run_at` / `last_run_at` / `last_run_status` / `last_job_id` / `run_count` | (various) | Computed | - | - | no | execution-tracking readback |
+| `misfire_grace` | number (seconds) | Optional+Computed | no | `3600`, Stackweaver's | no | wire key `misfire-grace`; 0 (no limit) or 60 to 604800, checked at plan and, when late, in Create and Update before any request (`scheduleMisfireGraceError`); left out of a create, the API applies its default; a configuration without it plans 3600 for a schedule that holds another limit (`planMisfireGraceDefault`), and that update sends `null`, not a number; there is no schema default, because an API that does not return the attribute would then plan a change on every run: from such an API it reads null and plans nothing, and a configured value fails before any write (`schedule-create-attributes` in the list meta does not name it) |
 | `last_work_item_id` | string | Computed | - | - | no | id of the `last-work-item` relationship: the work item recorded for the last run when one exists, which `inventory_sync`, `inventory_source` and `playbook_sync` runs request (`core/services/ansible/scheduler.go`, `executeSchedule`); empty for `job_template` and `workflow` runs and when absent |
 | `last_run_error` | string | Computed | - | - | no | `last-run-error` attribute: why the last occurrence of an `inventory_sync` schedule requested no work (`core/services/ansible/scheduler.go`, the inventory occurrence, at `70610744d`, #1112); empty when it requested work, for other schedule types, and against an API before #1112 |
-| `last_skipped_at` / `last_skip_reason` | string | Computed | - | - | no | `last-skipped-at` and `last-skip-reason` (`previous_occurrence_queued` or `queue_full`): when and why the timer last skipped an occurrence of a `workflow` schedule (michielvha/stackweaver#1602). Null when it skipped none, for other types, when the token may not read the workflow's runs, and before Stackweaver 5.188.0 (`TestScheduleRefreshMapsSkip`, `TestAccStackweaverAnsibleSchedule_skippedOccurrence`) |
+| `last_skipped_at` / `last_skip_reason` | string | Computed | - | - | no | `last-skipped-at` and `last-skip-reason`: when the schedule last skipped an occurrence, and why (`late`, `previous_occurrence_queued`, `queue_full`). A skip of a `workflow` schedule is recorded from Stackweaver 5.188.0 (michielvha/stackweaver#1602), one of the other types and the reason `late` from 5.189.0 (michielvha/stackweaver#1611). Null before a skip, on a workflow schedule when the token may not read the workflow's runs, and from an API without them (`TestScheduleRefreshMapsSkip`, `TestScheduleReadsLastSkip`, `TestAccStackweaverAnsibleSchedule_skippedOccurrence`, `TestAccStackweaverAnsibleSchedule_lastSkip`) |
 
 The resource has no `config` attribute; the typed launch values build it. The schema version is 2. A
 state upgrader from version 1 (provider 0.7.x) turns the `extra_vars` string map into an object of the
@@ -78,7 +79,7 @@ is not a string fails the upgrade with an error naming the schedule, rather than
 - **Create:** `POST /organizations/:org/ansible/schedules` - JSON:API body under `data.attributes`:
   `name`, `description?`, `schedule-type`, one of `job-template-id`/`inventory-source-id`/`playbook-id`/`workflow-id`/`inventory-id`
   (no other target key is sent), `cron-expression`, `timezone`, `start-date-time?`, `end-date-time?`,
-  `config?`. `config` is built from the typed launch values (`extra_vars`, `limit`, `tags`, `skip_tags`)
+  `misfire-grace?`, `config?`. `config` is built from the typed launch values (`extra_vars`, `limit`, `tags`, `skip_tags`)
   and omitted when none is set.
 - **Read:** `GET /ansible/schedules/:schedule_id` - answers a `schedules` resource: the attributes
   `name`, `description`, `schedule-type`, `status`, `cron-expression`, `timezone`, `config`,
@@ -96,7 +97,7 @@ is not a string fails the upgrade with an error naming the schedule, rather than
   no type) is refused, rather than read a schedule whose matching configuration would plan its
   replacement (R-29 F-03). Both dates are read on every refresh (`refreshDate`).
 - **Update:** `PATCH /ansible/schedules/:schedule_id` - document
-  `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config","start-date-time","end-date-time"}}}`,
+  `{"data":{"type":"schedules","attributes":{"name","description","cron-expression","timezone","config","start-date-time","end-date-time","misfire-grace"}}}`,
   each attribute optional and an omitted one left as it is; a date is sent only when its planned value
   differs from state, `""` and null being the same, as its value or as `null` to clear it. The provider sends `config` only when the
   planned launch values differ from state, built from the typed launch values and `{}` when none is
@@ -161,6 +162,13 @@ the create is refused (Stackweaver feature spec D-01).
    organization fails at plan and keeps the schedule; replacements to targets of the provider's organization apply
    (`TestSchedulePlanRefusesReplacementTargetGaps`, `TestAccStackweaverAnsibleSchedule_replacementTargetChecks`, #73).
 10. `extra_vars` holding a number, a boolean, a null, a list and a nested object round-trips with each JSON type, and a value another client stored reads with its type; on a `job_template` schedule `extra_vars = { big = 9007199254740993 }` fails at plan, after the type and shape refusals; state at schema version 1 (a string map) and version 0 (a `config` string) upgrades to version 2 (`TestAnsibleVariablesUpgrade`, `TestScheduleExtraVarsMustBeObject`, `TestScheduleLateTypeLaunchChecks`, `TestAccStackweaverAnsibleVariables_types`, `_upgrade`, #55).
+11. `misfire_grace` is created, changed and removed in place: `59` fails at plan, a removed limit reads 3600 with an
+   empty plan after it, and a limit changed through the API plans an update back to the configuration
+   (`TestScheduleMisfireGracePlan`, `TestScheduleMisfireGraceUpdate`, `TestScheduleMisfireGraceCreate`,
+   `TestAccStackweaverAnsibleSchedule_misfireGrace`).
+12. A schedule that has skipped an occurrence reads `last_skipped_at` and `last_skip_reason` as the API returns them
+   (`TestScheduleReadsLastSkip`, `TestAccStackweaverAnsibleSchedule_lastSkip`, which takes such a schedule from
+   `STACKWEAVER_ACC_SKIPPED_SCHEDULE_ID`).
 
 ## Runtime criterion
 

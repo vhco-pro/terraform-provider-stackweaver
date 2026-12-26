@@ -14,6 +14,9 @@ resource "stackweaver_ansible_schedule" "nightly" {
   cron_expression = "0 2 * * *"
   timezone        = "America/New_York"
 
+  # Skip the run when the scheduler reaches it more than 30 minutes late; 0 runs it however late.
+  misfire_grace = 1800
+
   extra_vars = {
     environment = "staging"
   }

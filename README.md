@@ -126,7 +126,14 @@ These work with Stackweaver 5.187.0 and later, whose API image is 0.17.268:
 
 These work with Stackweaver 5.188.0 and later, whose API image is 0.17.269: `credential_id` on
 `stackweaver_ansible_inventory`, a `stackweaver_ansible_host` without a `port`, and the read-only
-`last_skipped_at` and `last_skip_reason` on `stackweaver_ansible_schedule`.
+`last_skipped_at` and `last_skip_reason` on `stackweaver_ansible_schedule`, for a schedule of a workflow.
+
+These work with Stackweaver 5.189.0 and later, whose API image is 0.17.270:
+
+- `misfire_grace` on `stackweaver_ansible_schedule`. On an older API it reads as null, and an apply that sets
+  it fails before it changes anything. From that release `last_skipped_at` and `last_skip_reason` cover
+  every schedule type.
+- `launch_type` and `workflow_job_id` on `stackweaver_ansible_job`, which read as null on an older API.
 
 The Schedules redesign works with Stackweaver 5.157.0 and later, whose API image is 0.17.173:
 `start_date_time` and `end_date_time` on `stackweaver_ansible_schedule` change and clear in place

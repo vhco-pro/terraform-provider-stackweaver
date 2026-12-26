@@ -93,6 +93,13 @@ The following arguments are supported:
   5.152.0 or later (API image 0.17.159), and on an older one the create fails without creating
   anything. Changing it enables or disables the existing schedule in place. A schedule disabled in
   Stackweaver is enabled again by the next apply unless the configuration sets `enabled = false`.
+* `misfire_grace` - (Optional) How many seconds after its time an occurrence may still start work: `60`
+  to `604800` (seven days), or `0` for no limit. An occurrence that Stackweaver's scheduler reaches later
+  than this, for example after an outage, is skipped and recorded with the reason `late`. Left out, a new
+  schedule has Stackweaver's default of `3600` (one hour). Removing the argument returns the schedule to
+  that default, and so does an apply without it when the limit was changed in Stackweaver. Another value
+  fails at plan. It needs Stackweaver 5.189.0 or later (API image 0.17.270); on an
+  older one an apply that sets it fails before it changes anything.
 * `start_date_time` - (Optional) RFC3339 instant after which the schedule becomes active. Changing it
   updates the schedule in place, which keeps its run history; removing it, or setting it to `""`,
   clears it. A refresh reads the date, so one changed outside Terraform shows as drift, to the whole
@@ -227,12 +234,14 @@ In addition to all arguments above, the following attributes are exported:
 * `last_run_error` - Why the last occurrence of an `inventory_sync` schedule requested no work, such as
   an inventory that is no longer eligible. Empty when it requested work, and for other schedule types.
   Needs Stackweaver 5.143.0 or later.
-* `last_skipped_at` - When the timer last skipped an occurrence of a `workflow` schedule. A skipped occurrence
-  starts no run and leaves the last run as it was. Null when none was skipped, for other schedule types, when
-  the token may not read the workflow's runs, and before Stackweaver 5.188.0.
-* `last_skip_reason` - Why that occurrence was skipped: `previous_occurrence_queued` when the run of the
-  previous one was still queued, or `queue_full` when the workflow's queue was full.
 * `run_count` - Total number of executions.
+* `last_skipped_at` - When the schedule last skipped an occurrence. A skipped occurrence starts nothing and
+  leaves the last run as it was. Null when none was skipped, and for a `workflow` schedule when the token
+  may not read the workflow's runs. Stackweaver 5.188.0 records only the skips of `workflow` schedules;
+  the other types need 5.189.0 or later.
+* `last_skip_reason` - Why that occurrence was skipped: `late` (past `misfire_grace`),
+  `previous_occurrence_queued` (work of an earlier occurrence had not started) or `queue_full` (the
+  workflow already had as many queued runs as it may). A skip stays here after later occurrences run.
 
 ## Upgrading from 0.6.x and earlier
 
