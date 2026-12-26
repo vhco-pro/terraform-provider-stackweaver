@@ -2226,7 +2226,7 @@ func TestAccStackweaverAnsibleSchedule_importWorkflow(t *testing.T) {
 
 // TestAccStackweaverAnsibleSchedule_deletedWorkflow proves AC-05: after the schedule's workflow is
 // deleted through the API, the plan for a configuration still naming it fails with the missing-target
-// refusal, and the schedule keeps its id and run count.
+// refusal, and the schedule is kept.
 func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -2237,13 +2237,6 @@ func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 	name := testAccName("sched-wfdel")
 	wfID, schID := testAccWorkflowSchedule(t, org, token, name)
 	config := testAccWorkflowScheduleConfig(org, name, wfID)
-	// A workflow without nodes cannot run, so the schedule's stored run count is read here and compared
-	// after the refused plan; a replacement would delete this schedule and its count with it.
-	doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
-	if err != nil || status != http.StatusOK {
-		t.Fatalf("reading the schedule: %d, %v", status, err)
-	}
-	runs := testAccAttribute(doc, "run-count")
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []resource.TestStep{
@@ -2264,16 +2257,13 @@ func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
 			},
 			{
-				// The refused plan changed nothing: the schedule keeps its id and run count. The
-				// configuration is removed so the test's destroy leaves the schedule to its cleanup.
+				// The refused plan changed nothing: the schedule is still there. Its run count is not
+				// readable once the workflow is deleted. The configuration is removed so the test's destroy leaves the schedule to its cleanup.
 				Config: fmt.Sprintf("provider \"stackweaver\" {\n  organization = %q\n}\n", org),
 				PreConfig: func() {
-					doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
+					_, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+schID, nil, token)
 					if err != nil || status != http.StatusOK {
 						t.Fatalf("the schedule after the refused plan: %d, %v; want it kept", status, err)
-					}
-					if got := testAccAttribute(doc, "run-count"); got != runs {
-						t.Fatalf("run-count %v after the refused plan, want %v kept", got, runs)
 					}
 				},
 			},

@@ -40,7 +40,7 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 | `job_template_id` | string (uuid) | Optional | yes | - | no | set iff `type = job_template`; exactly one target id must match `type`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid job-template-id" |
 | `inventory_source_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_source`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid inventory-source-id" |
 | `playbook_id` | string (uuid) | Optional | yes | - | no | set iff `type = playbook_sync`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid playbook-id" |
-| `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid workflow-id"; read from the `workflow` relationship by a read that carries `recent-run-counts` (Stackweaver 5.157.0 and later), and kept from state otherwise |
+| `workflow_id` | string (uuid) | Optional | yes | - | no | set iff `type = workflow`; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid workflow-id"; read from the `workflow` relationship by a read that carries `last-run-followed` (Stackweaver 5.157.0 and later), and kept from state otherwise |
 | `inventory_id` | string (uuid) | Optional | yes | - | no | set iff `type = inventory_sync` (wire key `inventory-id`); the inventory must be a VCS inventory of the organization with a VCS connection, a repository and a path that has synced successfully once (`inventoryEligible`, `core/services/ansible/scheduler.go:887-902` at `70610744d`), else the API's 400 sentence reaches the diagnostic; with `type = inventory_sync` any other target fails, at plan when known, otherwise at apply before any request, with the API's own sentence "an inventory_sync schedule takes only inventory-id"; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase; a known value `uuid.Parse` refuses fails at plan, or at create when late, with the API's "Invalid inventory-id" (`schedules.go` at `70610744d`), so a mistyped replacement target keeps the schedule (R-19 F-03) |
 | `cron_expression` | string | Required | no | - | no | standard 5-field cron (`minute hour day month weekday`) |
 | `timezone` | string | Optional+Computed | no | `UTC` | no | IANA tz (e.g. `America/New_York`); defaults to `UTC` when left out; an explicit `""` fails at plan and, when late, in Create and Update before any request (`timezoneNotEmpty`): the API's create requires it, while its update stores `""` because `time.LoadLocation("")` reads as UTC (`schedules.go:93-105,119-124`, `scheduler.go:1070-1095` at `70610744d`), so a later replacement would fail (R-24 F-03) |
@@ -85,12 +85,12 @@ is not a string fails the upgrade with an error naming the schedule, rather than
   `organization`, `job-template`, `inventory-source`, `playbook`, `inventory` (type
   `ansible-inventories`, while the target inventory exists), `last-job`, `last-work-item` and
   `created-by` when set, and from Stackweaver 5.157.0 on `workflow` (type `ansible-workflows`) and
-  the `recent-run-counts` attribute. The four launch values are read from
+  the `last-run-followed` attribute. The four launch values are read from
   `config`, `inventory_id` from `inventory-id`; on a refresh `job_template_id`, `inventory_source_id`
   and `playbook_id` are read from their relationships too, so a deleted target, which the API clears,
   reads null and the next plan replaces the schedule, `last_work_item_id` from the `last-work-item`
   relationship and `last_run_error` from `last-run-error`. `workflow_id` is read the same way only
-  from a read that carries `recent-run-counts`; an older API never relates the workflow, so from it
+  from a read that carries `last-run-followed`; an older API never relates the workflow, so from it
   `workflow_id` is kept from state, and an ID-only import of a `workflow` schedule (the prior state has
   no type) is refused, rather than read a schedule whose matching configuration would plan its
   replacement (R-29 F-03). Both dates are read on every refresh (`refreshDate`).

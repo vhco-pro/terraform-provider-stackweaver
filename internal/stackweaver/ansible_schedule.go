@@ -79,10 +79,11 @@ type AnsibleSchedule struct {
 	// syncs); LastRunError is the reason the last run requested no work, empty otherwise.
 	LastWorkItemID string
 	LastRunError   string
-	// HasRecentRuns is whether the read carried recent-run-counts, which every schedule read from
+	// RelatesWorkflow is whether the read carried last-run-followed, which every schedule read from
 	// Stackweaver 5.157.0 on does. Only such a read returns the workflow relationship, so only it can
-	// tell a deleted workflow from an API that never names one.
-	HasRecentRuns bool
+	// tell a deleted workflow from an API that never names one. The run attributes cannot tell: they are
+	// left out once the workflow is deleted, or when the caller may not read its runs.
+	RelatesWorkflow bool
 }
 
 // AnsibleScheduleCreateOptions are the fields accepted on create. Organization is
@@ -221,8 +222,8 @@ type scheduleJSONAPIResource struct {
 		RunCount       int            `json:"run-count"`
 		LastRunError   string         `json:"last-run-error"`
 		InventoryID    string         `json:"inventory-id"`
-		// RecentRunCounts is kept raw: only its presence is read (AnsibleSchedule.HasRecentRuns).
-		RecentRunCounts json.RawMessage `json:"recent-run-counts"`
+		// LastRunFollowed is read for its presence alone (AnsibleSchedule.RelatesWorkflow).
+		LastRunFollowed *bool `json:"last-run-followed"`
 	} `json:"attributes"`
 	Relationships struct {
 		Organization    jsonAPIRelationship `json:"organization"`
@@ -253,23 +254,23 @@ func (c *scheduleConfig) UnmarshalJSON(b []byte) error {
 
 func (r *scheduleJSONAPIResource) toModel() *AnsibleSchedule {
 	s := &AnsibleSchedule{
-		ID:             r.ID,
-		Name:           r.Attributes.Name,
-		Description:    r.Attributes.Description,
-		Type:           r.Attributes.ScheduleType,
-		Status:         r.Attributes.Status,
-		CronExpression: r.Attributes.CronExpression,
-		Timezone:       r.Attributes.Timezone,
-		Config:         map[string]interface{}(r.Attributes.Config),
-		StartDateTime:  r.Attributes.StartDateTime,
-		EndDateTime:    r.Attributes.EndDateTime,
-		NextRunAt:      r.Attributes.NextRunAt,
-		LastRunAt:      r.Attributes.LastRunAt,
-		LastRunStatus:  r.Attributes.LastRunStatus,
-		RunCount:       r.Attributes.RunCount,
-		LastRunError:   r.Attributes.LastRunError,
-		InventoryID:    r.Attributes.InventoryID,
-		HasRecentRuns:  len(r.Attributes.RecentRunCounts) > 0 && string(r.Attributes.RecentRunCounts) != "null",
+		ID:              r.ID,
+		Name:            r.Attributes.Name,
+		Description:     r.Attributes.Description,
+		Type:            r.Attributes.ScheduleType,
+		Status:          r.Attributes.Status,
+		CronExpression:  r.Attributes.CronExpression,
+		Timezone:        r.Attributes.Timezone,
+		Config:          map[string]interface{}(r.Attributes.Config),
+		StartDateTime:   r.Attributes.StartDateTime,
+		EndDateTime:     r.Attributes.EndDateTime,
+		NextRunAt:       r.Attributes.NextRunAt,
+		LastRunAt:       r.Attributes.LastRunAt,
+		LastRunStatus:   r.Attributes.LastRunStatus,
+		RunCount:        r.Attributes.RunCount,
+		LastRunError:    r.Attributes.LastRunError,
+		InventoryID:     r.Attributes.InventoryID,
+		RelatesWorkflow: r.Attributes.LastRunFollowed != nil,
 	}
 	if r.Relationships.Workflow.Data != nil {
 		s.WorkflowID = r.Relationships.Workflow.Data.ID

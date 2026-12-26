@@ -339,21 +339,20 @@ func TestScheduleRefreshDates(t *testing.T) {
 	}
 }
 
-// TestScheduleRefreshReadsWorkflow pins AC-04, AC-05 and AC-06: a read that carries recent-run-counts
+// TestScheduleRefreshReadsWorkflow pins AC-04, AC-05 and AC-06: a read that carries last-run-followed
 // gives the workflow, clears a deleted one and imports it; one without keeps workflow_id from state.
 func TestScheduleRefreshReadsWorkflow(t *testing.T) {
-	read := func(counts, workflow string) string {
+	read := func(followed, workflow string) string {
 		rel := `"organization":{"data":{"id":"org-1","type":"organizations"}}`
 		if workflow != "" {
 			rel += `,"workflow":{"data":{"id":"` + workflow + `","type":"ansible-workflows"}}`
 		}
 		attrs := `"name":"flow","schedule-type":"workflow","cron-expression":"0 4 * * *","timezone":"UTC","status":"enabled","config":{}`
-		if counts != "" {
-			attrs += `,"recent-run-counts":` + counts
+		if followed != "" {
+			attrs += `,"last-run-followed":` + followed
 		}
 		return `{"data":{"id":"sch-1","type":"schedules","attributes":{` + attrs + `},"relationships":{` + rel + `}}}`
 	}
-	const counts = `{"pending":0,"running":0,"successful":0,"failed":0,"canceled":0}`
 	managed := func(p *modelStackweaverAnsibleSchedule) {
 		p.Type, p.InventoryID, p.WorkflowID, p.LastWorkItemID = types.StringValue("workflow"), types.StringNull(), types.StringValue("wf-1"), types.StringNull()
 	}
@@ -361,8 +360,8 @@ func TestScheduleRefreshReadsWorkflow(t *testing.T) {
 		name, doc string
 		want      types.String
 	}{
-		{"current read", read(counts, "wf-1"), types.StringValue("wf-1")},
-		{"deleted workflow", read(counts, ""), types.StringNull()},
+		{"current read", read("false", "wf-1"), types.StringValue("wf-1")},
+		{"deleted workflow", read("false", ""), types.StringNull()},
 		{"older API", read("", ""), types.StringValue("wf-1")},
 	} {
 		got, diags := refreshScheduleDiags(t, c.doc, managed)
@@ -373,7 +372,7 @@ func TestScheduleRefreshReadsWorkflow(t *testing.T) {
 			t.Errorf("%s: workflow_id %v, want %v", c.name, got.WorkflowID, c.want)
 		}
 	}
-	got, diags := refreshScheduleDiags(t, read(counts, "wf-1"), func(p *modelStackweaverAnsibleSchedule) {
+	got, diags := refreshScheduleDiags(t, read("false", "wf-1"), func(p *modelStackweaverAnsibleSchedule) {
 		id := p.ID
 		*p = modelStackweaverAnsibleSchedule{ID: id}
 		nullStrings(p)
