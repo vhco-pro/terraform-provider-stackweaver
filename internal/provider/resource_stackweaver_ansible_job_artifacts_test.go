@@ -4,9 +4,12 @@
 package provider
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -29,6 +32,14 @@ func TestPlatformAnsibleJobArtifacts(t *testing.T) {
 			`,"artifacts":{},"artifacts-hidden":true,"artifacts-dropped":false`,
 			types.StringValue(`{}`), types.BoolValue(true), types.BoolValue(false),
 		},
+		"hidden, with a payload": {
+			`,"artifacts":{"password":"s3cret"},"artifacts-hidden":true,"artifacts-dropped":false`,
+			types.StringValue(`{}`), types.BoolValue(true), types.BoolValue(false),
+		},
+		"hidden, no payload": {
+			`,"artifacts-hidden":true,"artifacts-dropped":false`,
+			types.StringValue(`{}`), types.BoolValue(true), types.BoolValue(false),
+		},
 		"dropped": {
 			`,"artifacts":{},"artifacts-hidden":false,"artifacts-dropped":true`,
 			types.StringValue(`{}`), types.BoolValue(false), types.BoolValue(true),
@@ -48,5 +59,40 @@ func TestPlatformAnsibleJobArtifacts(t *testing.T) {
 				t.Errorf("artifacts_dropped = %s, want %s", v, tc.dropped)
 			}
 		})
+	}
+}
+
+// Published values are sensitive wherever the provider returns them. The names and the flags are not.
+func TestArtifactsAreSensitive(t *testing.T) {
+	p := &frameworkProvider{}
+	check := func(what, name string, sensitive bool) {
+		if want := name == "artifacts"; strings.HasPrefix(name, "artifacts") && sensitive != want {
+			t.Errorf("%s.%s: sensitive = %t, want %t", what, name, sensitive, want)
+		}
+	}
+	found := false
+	for _, factory := range p.frameworkResources() {
+		r := factory()
+		var meta resource.MetadataResponse
+		r.Metadata(t.Context(), resource.MetadataRequest{ProviderTypeName: "stackweaver"}, &meta)
+		var sr resource.SchemaResponse
+		r.Schema(t.Context(), resource.SchemaRequest{}, &sr)
+		for name, a := range sr.Schema.Attributes {
+			check(meta.TypeName, name, a.IsSensitive())
+			found = found || name == "artifacts"
+		}
+	}
+	for _, factory := range p.frameworkDataSources() {
+		d := factory()
+		var meta datasource.MetadataResponse
+		d.Metadata(t.Context(), datasource.MetadataRequest{ProviderTypeName: "stackweaver"}, &meta)
+		var sr datasource.SchemaResponse
+		d.Schema(t.Context(), datasource.SchemaRequest{}, &sr)
+		for name, a := range sr.Schema.Attributes {
+			check("data."+meta.TypeName, name, a.IsSensitive())
+		}
+	}
+	if !found {
+		t.Error("no resource has artifacts, so the test checks nothing")
 	}
 }

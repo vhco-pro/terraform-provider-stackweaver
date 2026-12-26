@@ -89,7 +89,8 @@ type AnsibleJob struct {
 	// reports nothing; both read as empty.
 	WaitingFor []string
 	// Artifacts is what the job's play published with set_stats, the JSON object as the API answers
-	// it, so that a number keeps every digit. Empty from an API without it.
+	// it, so that a number keeps every digit. An empty object when ArtifactsHidden is true, and an empty
+	// string from an API without it.
 	Artifacts string
 	// ArtifactsHidden reports that the play marked what it published as not to be logged. Nil from an
 	// API without it.
@@ -191,6 +192,10 @@ func (r *jobResource) toModel() *AnsibleJob {
 	var artifacts bytes.Buffer
 	if len(r.Attributes.Artifacts) > 0 && json.Compact(&artifacts, r.Attributes.Artifacts) == nil && artifacts.String() != "null" {
 		j.Artifacts = artifacts.String()
+	}
+	// What the play marked as not to be logged never reaches the state, whatever the answer holds.
+	if j.ArtifactsHidden != nil && *j.ArtifactsHidden {
+		j.Artifacts = "{}"
 	}
 	if r.Attributes.StartedAt != nil {
 		j.StartedAt = *r.Attributes.StartedAt

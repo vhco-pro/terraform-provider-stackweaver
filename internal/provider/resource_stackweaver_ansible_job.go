@@ -217,8 +217,9 @@ func (r *resourceStackweaverAnsibleJob) Schema(_ context.Context, _ resource.Sch
 				Computed:    true,
 			},
 			"artifacts": schema.StringAttribute{
-				Description: "What the job's play published with set_stats for the whole run, as a JSON object string. An empty object until the job ended, when it published nothing, when artifacts_hidden is true, and when nothing of it was kept. Null on a Stackweaver that does not report it.",
+				Description: "What the job's play published with set_stats for the whole run, as a JSON object string. An empty object until the job ended, when it published nothing, when artifacts_hidden is true, and when nothing of it was kept. Null on a Stackweaver that does not report it. Sensitive: Terraform hides it in its output, and stores it in the state.",
 				Computed:    true,
+				Sensitive:   true,
 			},
 			"artifacts_hidden": schema.BoolAttribute{
 				Description: "Whether what the play published is not to be logged, because the play marked it so or it holds a secret value of the job. Stackweaver can pass it to later nodes of a workflow and never returns it. Null on a Stackweaver that does not report it.",

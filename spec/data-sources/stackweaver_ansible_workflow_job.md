@@ -32,7 +32,7 @@ canceling and relaunching a run are actions, so there is no resource.
 | `node_jobs[].job_id` | string | Computed | - | - | no | null for a step that launched no job |
 | `node_jobs[].received_artifact_names` | list(string) | Computed | - | - | no | from `received-artifact-names`; null from an API without it |
 | `node_jobs[].withheld_artifact_names` | list(object) | Computed | - | - | no | from `withheld-artifact-names`, each with `name` and `reason`; null from an API without it |
-| `node_jobs[].omitted_artifact_count` | number | Computed | - | - | no | from `omitted-artifact-count`: the refused values no entry of `withheld_artifact_names` stands for; null from an API without it, never 0 |
+| `node_jobs[].omitted_artifact_count` | number | Computed | - | - | no | from `omitted-artifact-count`: the refused values no entry of `withheld_artifact_names` stands for, 0 when there are none; null, and not 0, when the API does not report it |
 
 ## Wire contract
 
