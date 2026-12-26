@@ -28,7 +28,9 @@ var keptWhenRemoved = map[string]map[string]string{
 		"project_id":        "assigned by Stackweaver and immutable",
 		"type":              "immutable",
 		"vcs_connection_id": "the API has no way to detach an inventory's connection",
+		"vcs_branch":        branchKept,
 	},
+	"stackweaver_ansible_playbook":         {"vcs_branch": branchKept},
 	"stackweaver_ansible_inventory_source": {},
 	"stackweaver_ansible_job":              {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
 	"stackweaver_ansible_job_template": {
@@ -41,6 +43,8 @@ var keptWhenRemoved = map[string]map[string]string{
 	},
 	"stackweaver_ansible_schedule": {"description": "documented: left out, the provider does not manage it"},
 }
+
+const branchKept = "the platform stores the repository's default branch, and the provider cannot tell that name from a chosen one"
 
 const hostGroupKept = "hosts and groups are shared with inventory syncs, and the registry page documents that an argument left out is left alone"
 

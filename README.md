@@ -246,8 +246,9 @@ unrelated edit; the plan shows those returning to their defaults.
 
 Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
 `stackweaver_ansible_group`, which inventory syncs write too, `sensitive` and `description` on a job
-template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, and
-`description` on a schedule. Set them explicitly to change them.
+template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
+on a playbook and an inventory from 0.17.0, and `description` on a schedule. Set them explicitly to change
+them.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 
@@ -295,6 +296,14 @@ neither plans no change.
 
 Newer Stackweaver versions refuse to delete a project that still has Ansible credentials. Let `project_id`
 refer to the project resource instead of writing the ID out, so that a destroy removes the credential first.
+
+### Upgrading from 0.16.x and earlier: the branch of a playbook or inventory
+
+An omitted `vcs_branch` on `stackweaver_ansible_playbook` and `stackweaver_ansible_inventory` is now chosen by
+Stackweaver, which stores the repository's default branch. Earlier providers sent `main`. Existing objects keep
+the branch they have and plan no change. If a configuration leaves the branch out and needs `main` in a
+repository with another default branch, set `vcs_branch = "main"`. A Stackweaver version that does not read the
+default branch yet stores `main`, as before.
 
 ## Documentation
 

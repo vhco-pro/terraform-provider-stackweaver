@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-provider-tfe/internal/provider/planmodifiers"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
@@ -351,10 +352,12 @@ func (r *resourceStackweaverAnsibleInventory) Schema(_ context.Context, _ resour
 				Default:     stringdefault.StaticString(""),
 			},
 			"vcs_branch": schema.StringAttribute{
-				Description: "Branch to pull for a vcs inventory. Defaults to \"main\".",
+				Description: "Branch to pull for a vcs inventory. Left out, the default branch of the repository, read when the resource is created and when vcs_repository changes.",
 				Optional:    true,
 				Computed:    true,
-				Default:     stringdefault.StaticString("main"),
+				PlanModifiers: []planmodifier.String{
+					planmodifiers.KeepStateWhileUnchanged("vcs_repository"),
+				},
 			},
 			"inventory_path": schema.StringAttribute{
 				Description: "Path to the inventory file within the repository.",

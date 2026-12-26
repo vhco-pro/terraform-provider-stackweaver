@@ -101,7 +101,7 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
 			set: map[string]knownvalue.Check{"description": str("set"), "vcs_repository": str("acme/plays"),
 				"vcs_branch": str("dev"), "playbook_path": str("plays/web.yml"), "source_mode": str("fresh")},
 			removed: map[string]knownvalue.Check{"description": str(""), "vcs_repository": str(""),
-				"vcs_branch": str("main"), "playbook_path": str("site.yml"), "source_mode": str("cached")},
+				"vcs_branch": str("dev"), "playbook_path": str("site.yml"), "source_mode": str("cached")},
 		},
 		"inventory": {
 			address: "stackweaver_ansible_inventory.t",
@@ -116,7 +116,7 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
 				"vcs_repository": str("acme/hosts"), "vcs_branch": str("dev"), "inventory_path": str("hosts.yml"),
 				"variables": knownvalue.ObjectExact(map[string]knownvalue.Check{"region": str("eu"), "retries": num(3)})},
 			removed: map[string]knownvalue.Check{"description": str(""), "source": str(""),
-				"vcs_repository": str(""), "vcs_branch": str("main"), "inventory_path": str(""),
+				"vcs_repository": str(""), "vcs_branch": str("dev"), "inventory_path": str(""),
 				"variables": knownvalue.ObjectExact(map[string]knownvalue.Check{})},
 		},
 		"constructed_inventory": {

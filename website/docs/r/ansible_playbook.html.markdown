@@ -42,7 +42,9 @@ The following arguments are supported:
   repository from.
 * `vcs_repository` - (Optional) Full name of the repository, in `"owner/repo"`
   form.
-* `vcs_branch` - (Optional) Branch to pull. Defaults to `main`.
+* `vcs_branch` - (Optional) Branch to pull. Left out, Stackweaver stores the
+  repository's default branch when the playbook is created and when
+  `vcs_repository` changes. Removing it later keeps the stored branch.
 * `playbook_path` - (Optional) Path to the playbook file within the repository.
   Defaults to `site.yml`.
 * `source_mode` - (Optional) Where a job sources the playbook content from:

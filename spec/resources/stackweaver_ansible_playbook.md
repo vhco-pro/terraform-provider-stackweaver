@@ -37,7 +37,7 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
 | `description` | string | Optional | no | `""` | no | |
 | `vcs_connection_id` | string (uuid) | Optional | no | - | no | the VCS connection to pull from |
 | `vcs_repository` | string | Optional | no | - | no | `"owner/repo"` |
-| `vcs_branch` | string | Optional+Computed | no | `main` | no | |
+| `vcs_branch` | string | Optional+Computed | no | the repository's default branch, chosen by the platform | no | keeps its value until `vcs_repository` changes |
 | `playbook_path` | string | Optional+Computed | no | `site.yml` | no | path within the repo |
 | `source_mode` | string | Optional+Computed | no | `cached` | no | `cached` \| `fresh` |
 | `last_sync_at` / `last_sync_status` / `last_sync_commit` / `cached_commit` / `cached_at` | (various) | Computed | - | - | no | sync-status readback |
@@ -65,7 +65,7 @@ not assume one envelope - see `plan/plan.md` and each spec's wire contract.
 1. `apply` of `{project_id, name, vcs_connection_id, vcs_repository, playbook_path}` creates the
    playbook; `id`, `name`, `playbook_path`, `source_mode` round-trip into state.
 2. Re-`plan` after apply shows **no drift** (computed sync-status fields must not cause perpetual diff).
-3. `playbook_path`/`vcs_branch`/`source_mode` defaults settle to `site.yml`/`main`/`cached` when omitted.
+3. `playbook_path`/`source_mode` defaults settle to `site.yml`/`cached` when omitted; an omitted `vcs_branch` reads what the platform stored.
 4. Updating `description`/`playbook_path` applies in place; changing `project_id` forces recreate.
 5. `destroy` removes it; a subsequent `GET /ansible/playbooks/:id` returns 404.
 6. **Snapshot commit:** after a job from a template over a VCS playbook runs and the playbook is
