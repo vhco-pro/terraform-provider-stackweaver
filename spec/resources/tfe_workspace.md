@@ -51,7 +51,7 @@ Top-level attributes (kebab-case wire names in Notes where they differ):
 | `speculative_enabled` | bool | Optional | no | `true` | no | |
 | `structured_run_output_enabled` | bool | Optional | no | `true` | no | |
 | `assessments_enabled` | bool | Optional+Computed | no | - | no | drift/health assessments |
-| `project_id` | string | Optional+Computed | no | - | no | `project` relationship |
+| `project_id` | string | Optional+Computed | no | - | no | `project` relationship; changing it moves the workspace in place in the Stackweaver release after 5.192.0 |
 | `source_name` | string | Optional | no | - | no | requires `source_url`; "Created via <name>" |
 | `source_url` | string | Optional | no | - | no | requires `source_name`; must be http(s) |
 | `tag_names` | set(string) | Optional+Computed | no | - | no | via `AddTags`/`RemoveTags`; lowercase alnum + `:_-`, begin/end alnum |

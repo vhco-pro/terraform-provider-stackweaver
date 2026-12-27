@@ -67,6 +67,7 @@ These work with the Stackweaver release after 5.192.0:
 - `auto_apply_policy` and `plan_expiry_hours` on `stackweaver_workspace` (`tfe_workspace`) and its data
   source. On an older API, the data source leaves both null, and an omitted configuration on the resource
   plans no change; a configured value is ignored by an older API and shown again on the next plan.
+- changing `project_id` on `stackweaver_workspace` (`tfe_workspace`) moves the workspace in place.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
