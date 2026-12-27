@@ -99,7 +99,7 @@ The following arguments are supported:
 A generated key is not tested on create, because the server does not have it yet. Test the connection in Stackweaver
 under **Settings > VCS Connections** after you have added the key. To rotate a generated key, replace the resource with
 `terraform apply -replace`. That gives the connection a new ID: workspaces outside this configuration stay disconnected
-until you link them again. To rotate the key in place, use **Replace credential** in Stackweaver.
+until you link them again. Set `test_repository` when `known_hosts` changes in the same run. To rotate the key in place, use **Replace credential** in Stackweaver.
 
 Deleting the connection disconnects every workspace that uses it.
 
