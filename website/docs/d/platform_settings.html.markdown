@@ -47,6 +47,7 @@ The `deployment` block contains:
 * `images_allowed_registries` - Registries job images may come from.
 * `hosted_default_max_concurrent_jobs` - Default concurrency cap of an organization's hosted
   capacity, `0` for unlimited.
+* `provider_lock_mode_default` - Provider lock mode of a workspace when its organization, its project and itself set none: `update` or `readonly`. Null when the Stackweaver server does not report it.
 * `run_timeout_default` - Default run timeout in seconds.
 * `sync_timeout` - Timeout of a sync in seconds.
 * `job_log_max_bytes` - Largest job log kept, in bytes.

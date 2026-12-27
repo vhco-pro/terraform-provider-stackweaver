@@ -65,6 +65,7 @@ func platformDeploymentAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"images_allowed_registries":          types.ListType{ElemType: types.StringType},
 		"hosted_default_max_concurrent_jobs": types.Int64Type,
+		"provider_lock_mode_default":         types.StringType,
 		"run_timeout_default":                types.Int64Type,
 		"sync_timeout":                       types.Int64Type,
 		"job_log_max_bytes":                  types.Int64Type,
@@ -112,6 +113,7 @@ func (d *dataSourceStackweaverPlatformSettings) Schema(_ context.Context, _ data
 						Description: "Registries job images may come from.",
 					},
 					"hosted_default_max_concurrent_jobs": num("Default concurrency cap of an organization's hosted capacity, 0 for unlimited."),
+					"provider_lock_mode_default":         str("Provider lock mode of a workspace when its organization, project and itself set none: update or readonly. Null when the Stackweaver server does not report it."),
 					"run_timeout_default":                num("Default run timeout in seconds."),
 					"sync_timeout":                       num("Timeout of a sync in seconds."),
 					"job_log_max_bytes":                  num("Largest job log kept, in bytes."),
@@ -226,6 +228,7 @@ func platformDeploymentObject(dep stackweaver.PlatformDeployment) (types.Object,
 	obj, d := types.ObjectValue(platformDeploymentAttrTypes(), map[string]attr.Value{
 		"images_allowed_registries":          registries,
 		"hosted_default_max_concurrent_jobs": types.Int64Value(dep.HostedDefaultMaxConcurrentJobs),
+		"provider_lock_mode_default":         types.StringPointerValue(dep.ProviderLockModeDefault),
 		"run_timeout_default":                types.Int64Value(dep.RunTimeoutDefault),
 		"sync_timeout":                       types.Int64Value(dep.SyncTimeout),
 		"job_log_max_bytes":                  types.Int64Value(dep.JobLogMaxBytes),

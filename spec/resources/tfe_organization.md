@@ -72,6 +72,7 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `tofu_run_image_id` | string | `tofu-run-image-id` | `""` | null is `""` |
 | `ansible_run_image_id` | string | `ansible-run-image-id` | `""` | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""` | null is `""` |
+| `provider_lock_mode` | string, `inherit`, `update`, `readonly` (plan-time check) | `provider-lock-mode` | `inherit` | as read; absent is `""` |
 | `cache_size_limit` | int bytes, 0 or more (plan-time check) | `cache-size-limit` | `0`, the deployment's | as read |
 | `ansible_job_retention_days` | int, 0 or more (plan-time check) | `ansible-job-retention-days` | none (`0` keeps forever; a new organization gets 90) | as read |
 | `ansible_adhoc_modules` | string, comma-separated as on the wire | `ansible-adhoc-modules` | `""`, the built-in list | as read |

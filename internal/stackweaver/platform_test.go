@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -298,7 +299,7 @@ func TestPlatformListVCSConnections(t *testing.T) {
 		t.Fatalf("connections = %+v", conns)
 	}
 	for i := range want {
-		if *conns[i] != want[i] {
+		if !reflect.DeepEqual(*conns[i], want[i]) {
 			t.Errorf("connection %d = %+v, want %+v", i, *conns[i], want[i])
 		}
 	}

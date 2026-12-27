@@ -307,14 +307,16 @@ type PlatformSettings struct {
 
 // PlatformDeployment is the read-only deployment block of the platform settings.
 type PlatformDeployment struct {
-	ImagesAllowedRegistries        []string           `json:"images-allowed-registries"`
-	HostedDefaultMaxConcurrentJobs int64              `json:"hosted-default-max-concurrent-jobs"`
-	RunTimeoutDefault              int64              `json:"run-timeout-default"`
-	SyncTimeout                    int64              `json:"sync-timeout"`
-	JobLogMaxBytes                 int64              `json:"job-log-max-bytes"`
-	CacheSizeLimit                 int64              `json:"cache-size-limit"`
-	RunnerRateLimit                PlatformRateBudget `json:"runner-rate-limit"`
-	JobRateLimit                   PlatformRateBudget `json:"job-rate-limit"`
+	ImagesAllowedRegistries        []string `json:"images-allowed-registries"`
+	HostedDefaultMaxConcurrentJobs int64    `json:"hosted-default-max-concurrent-jobs"`
+	// ProviderLockModeDefault is nil when the API does not report it.
+	ProviderLockModeDefault *string            `json:"provider-lock-mode-default"`
+	RunTimeoutDefault       int64              `json:"run-timeout-default"`
+	SyncTimeout             int64              `json:"sync-timeout"`
+	JobLogMaxBytes          int64              `json:"job-log-max-bytes"`
+	CacheSizeLimit          int64              `json:"cache-size-limit"`
+	RunnerRateLimit         PlatformRateBudget `json:"runner-rate-limit"`
+	JobRateLimit            PlatformRateBudget `json:"job-rate-limit"`
 	// Mirror is nil when the deployment configures no mirror.
 	Mirror *PlatformMirror `json:"mirror"`
 }
@@ -377,6 +379,12 @@ type PlatformVCSConnection struct {
 	InstallationID string
 	// HealthStatus is nil when the API does not report it.
 	HealthStatus *string
+	// Capabilities is nil when the API does not report them.
+	Capabilities []string
+	// URL, PublicKey and VerifiedAt are set for a Generic Git connection only.
+	URL        string
+	PublicKey  string
+	VerifiedAt *string
 }
 
 // ListVCSConnections returns every VCS connection of organization; the API sends them on one page.
@@ -391,11 +399,15 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 	var resources []struct {
 		ID         string `json:"id"`
 		Attributes struct {
-			Provider       string  `json:"provider"`
-			AccountName    string  `json:"account_name"`
-			AccountType    string  `json:"account_type"`
-			InstallationID string  `json:"installation_id"`
-			HealthStatus   *string `json:"health-status"`
+			Provider       string   `json:"provider"`
+			AccountName    string   `json:"account_name"`
+			AccountType    string   `json:"account_type"`
+			InstallationID string   `json:"installation_id"`
+			HealthStatus   *string  `json:"health-status"`
+			Capabilities   []string `json:"capabilities"`
+			URL            string   `json:"url"`
+			PublicKey      string   `json:"public-key"`
+			VerifiedAt     *string  `json:"verified-at"`
 		} `json:"attributes"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &resources); err != nil {
@@ -411,6 +423,10 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 			AccountType:    r.Attributes.AccountType,
 			InstallationID: r.Attributes.InstallationID,
 			HealthStatus:   r.Attributes.HealthStatus,
+			Capabilities:   r.Attributes.Capabilities,
+			URL:            r.Attributes.URL,
+			PublicKey:      r.Attributes.PublicKey,
+			VerifiedAt:     r.Attributes.VerifiedAt,
 		})
 	}
 	return out, nil
@@ -638,6 +654,56 @@ func (s *PlatformService) ReadRunPlacement(ctx context.Context, runID string) (*
 	}
 	var resource struct {
 		Attributes PlacementRecord `json:"attributes"`
+	}
+	if err := s.client.jsonapi.Unmarshal(body, &resource); err != nil {
+		return nil, err
+	}
+	return &resource.Attributes, nil
+}
+
+// RunProviderLock is the provider lock record of a run. LockFilePresent is nil when Stackweaver could
+// not tell, and a phase is nil until it reported.
+type RunProviderLock struct {
+	Mode            string                `json:"mode"`
+	Level           string                `json:"level"`
+	LockFileSHA256  string                `json:"lock-file-sha256"`
+	LockFilePresent *bool                 `json:"lock-file-present"`
+	Plan            *RunProviderLockPhase `json:"plan"`
+	Apply           *RunProviderLockPhase `json:"apply"`
+}
+
+// RunProviderLockPhase is what a plan or an apply reported. Covered is nil when it is not known
+// whether the committed lock file covered every provider.
+type RunProviderLockPhase struct {
+	Covered   *bool                     `json:"covered"`
+	Providers []RunProviderLockProvider `json:"providers"`
+}
+
+// RunProviderLockProvider is one provider of a phase.
+type RunProviderLockProvider struct {
+	SourceAddress    string   `json:"source-address"`
+	Version          string   `json:"version"`
+	Hashes           []string `json:"hashes"`
+	Installed        bool     `json:"installed"`
+	ConfiguredSource string   `json:"configured-source"`
+	InCommittedLock  bool     `json:"in-committed-lock"`
+}
+
+// ReadRunProviderLock returns the provider lock record of the run, or nil when it has none: before
+// its plan started, on a run older than the feature, and against a server without it.
+func (s *PlatformService) ReadRunProviderLock(ctx context.Context, runID string) (*RunProviderLock, error) {
+	if runID == "" {
+		return nil, errors.New("stackweaver: ReadRunProviderLock requires a run id")
+	}
+	body, err := s.client.do(ctx, http.MethodGet, fmt.Sprintf("/runs/%s/provider-lock", url.PathEscape(runID)), nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil //nolint:nilnil // a run without a record is no error
+	}
+	if err != nil {
+		return nil, err
+	}
+	var resource struct {
+		Attributes RunProviderLock `json:"attributes"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &resource); err != nil {
 		return nil, err

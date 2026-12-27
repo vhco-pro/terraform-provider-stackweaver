@@ -76,6 +76,7 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `run_timeout` | int, 0 to 86400 (plan-time check) | `run-timeout` | `0`, inherit from the project | as read; the API omits 0, so absent is 0 |
 | `run_image_id` | string | `run-image-id` | `""`, inherit | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
+| `provider_lock_mode` | string, `inherit`, `readonly` (plan-time check) | `provider-lock-mode` | `inherit` | as read; absent is `""` |
 
 A `CustomizeDiff` step plans a configured `""` over a set string as an in-place update known after
 apply (the SDKv2 plugin drops it otherwise), and the update takes the `""` from the raw configuration.

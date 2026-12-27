@@ -47,9 +47,9 @@ Set either `vcs_provider` with `account_name`, or `installation_id`.
 
 * `organization` - (Optional) Name of the organization. Defaults to the provider's default
   organization.
-* `vcs_provider` - (Optional) VCS provider of the connection, `github` or `azure_devops`. Required
+* `vcs_provider` - (Optional) VCS provider of the connection: `github`, `azure_devops` or `git`. Required
   with `account_name`.
-* `account_name` - (Optional) Account name of the connection, compared without regard to letter case.
+* `account_name` - (Optional) Account name of the connection, or the name of a Generic Git connection, compared without regard to letter case.
   Required with `vcs_provider`.
 * `installation_id` - (Optional) Installation ID of the connection.
 
@@ -65,6 +65,11 @@ In addition to all arguments above, the following attributes are exported:
 * `account_name` - Account name of the connection, as Stackweaver stores it.
 * `account_type` - Account type of the connection.
 * `installation_id` - Installation ID of the connection.
+* `url` - Server address of a Generic Git connection. Null for others.
+* `public_key` - Public half of a Generic Git connection's SSH key. Null for others.
+* `verified_at` - When a Generic Git connection last passed a test. Null until then, and for others.
+* `capabilities` - What the connection can do: `repository-listing`, `file-browsing`, `branch-listing`,
+  `pull-requests`, `commit-statuses` and `webhooks`. Null when the Stackweaver server does not report it.
 * `health_status` - Health of the connection: `healthy`, `degraded`, `exhausted`, `failing` or
   `unknown`. Null when the Stackweaver server does not report it. Read
   [`stackweaver_vcs_connection_health`](vcs_connection_health.html) for the details.

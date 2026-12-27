@@ -30,6 +30,7 @@ compat_doc: n/a (native surface; source of record is this spec and plan/features
 | `driver`, `placement_id`, `image`, `image_digest`, `image_level`, `node`, `queue_reason` | string | Computed | - | - | no | |
 | `identity_binding_id` | string | Computed | - | - | no | nullable |
 | `queue_cap`, `queue_in_flight`, `queue_position` | int | Computed | - | - | no | null off a hosted pool or when not queued; a null `queue_cap` never reads as 0, which means unlimited |
+| `provider_lock` | object | Computed | - | - | no | `GET /runs/:id/provider-lock`: mode, level, the lock file and per phase its providers; null on 404 |
 
 ## Wire contract
 

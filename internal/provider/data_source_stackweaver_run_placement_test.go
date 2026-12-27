@@ -26,7 +26,14 @@ import (
 
 func TestRunPlacementDataSourceRead(t *testing.T) {
 	body := `{"data":{"id":"run-1","type":"placements","attributes":` + workItemTestPlacementNulls + `}}`
-	c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) { return 200, body })
+	lock := `{"data":{"id":"run-1","type":"provider-locks","attributes":{"mode":"readonly","level":"project","lock-file-sha256":"aa","lock-file-present":true,"plan":{"covered":false,"providers":[{"source-address":"registry.opentofu.org/hashicorp/random","version":"3.9.1","hashes":["h1:x"],"installed":true,"configured-source":"registry","in-committed-lock":false}]},"apply":null}}}`
+	lockStatus := 200
+	c, api := newPlatformDataTestClient(t, func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/provider-lock") {
+			return lockStatus, lock
+		}
+		return 200, body
+	})
 	ds := NewRunPlacementDataSource()
 	config := map[string]tftypes.Value{"run_id": tftypes.NewValue(tftypes.String, "run-1")}
 
@@ -34,8 +41,21 @@ func TestRunPlacementDataSourceRead(t *testing.T) {
 	if diags.HasError() {
 		t.Fatalf("read: %v", diags)
 	}
-	if got := api.seen(); len(got) != 1 || got[0] != "GET /api/v2/runs/run-1/placement" {
+	if got := api.seen(); len(got) != 2 || got[0] != "GET /api/v2/runs/run-1/placement" || got[1] != "GET /api/v2/runs/run-1/provider-lock" {
 		t.Fatalf("requests = %v", got)
+	}
+	record := path.Root("provider_lock")
+	if v := platformStateValue[types.String](t, st, record.AtName("mode")); v.ValueString() != "readonly" {
+		t.Errorf("provider_lock.mode = %s", v)
+	}
+	if v := platformStateValue[types.Bool](t, st, record.AtName("plan").AtName("covered")); v.IsNull() || v.ValueBool() {
+		t.Errorf("provider_lock.plan.covered = %s, want false", v)
+	}
+	if v := platformStateValue[types.String](t, st, record.AtName("plan").AtName("providers").AtListIndex(0).AtName("version")); v.ValueString() != "3.9.1" {
+		t.Errorf("provider_lock.plan.providers[0].version = %s", v)
+	}
+	if v := platformStateValue[types.Object](t, st, record.AtName("apply")); !v.IsNull() {
+		t.Errorf("provider_lock.apply = %s, want null before the apply reported", v)
 	}
 	for name, want := range map[string]string{
 		"run_id": "run-1", "driver": "container", "placement_id": "ctr-1", "image": "ghcr.io/acme/ansible:1",
@@ -57,6 +77,8 @@ func TestRunPlacementDataSourceRead(t *testing.T) {
 		}
 	}
 
+	// A run without a record answers 404, as does a server without the route.
+	lockStatus, lock = 404, `{"errors":[{"status":"404","title":"Not Found"}]}`
 	body = `{"data":{"id":"run-1","type":"placements","attributes":` + workItemTestPlacementQueued + `}}`
 	st, diags = platformDataSourceRead(t, ds, c, config)
 	if diags.HasError() {
@@ -64,6 +86,9 @@ func TestRunPlacementDataSourceRead(t *testing.T) {
 	}
 	if v := platformStateValue[types.Int64](t, st, path.Root("queue_cap")); v.IsNull() || v.ValueInt64() != 0 {
 		t.Errorf("queue_cap = %s, want 0 (unlimited)", v)
+	}
+	if v := platformStateValue[types.Object](t, st, record); !v.IsNull() {
+		t.Errorf("provider_lock = %s, want null without a record", v)
 	}
 	if v := platformStateValue[types.Int64](t, st, path.Root("queue_in_flight")); v.ValueInt64() != 3 {
 		t.Errorf("queue_in_flight = %s", v)
@@ -75,7 +100,7 @@ func TestRunPlacementDataSourceRead(t *testing.T) {
 
 func TestRunPlacementDataSourceSchema(t *testing.T) {
 	s := platformDataSourceSchema(t, NewRunPlacementDataSource())
-	for _, k := range []string{"id", "run_id", "attempt", "driver", "placement_id", "image", "image_digest", "image_level", "identity_binding_id", "node", "queue_reason", "queue_cap", "queue_in_flight", "queue_position"} {
+	for _, k := range []string{"id", "run_id", "attempt", "driver", "placement_id", "image", "image_digest", "image_level", "identity_binding_id", "node", "queue_reason", "queue_cap", "queue_in_flight", "queue_position", "provider_lock"} {
 		if _, ok := s.Attributes[k]; !ok {
 			t.Errorf("the schema has no %q attribute", k)
 		}

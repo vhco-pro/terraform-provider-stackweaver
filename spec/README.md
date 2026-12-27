@@ -231,6 +231,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
 | `stackweaver_git_credential` | vcs | private Git module credential (`github-app`, `https-token`, `ssh-key`); `kind` ForceNew; write-only `token` and `private_key`; grants as `global`, `workspace_ids`, `project_ids`; import by id ([spec](./resources/stackweaver_git_credential.md)) |
+| `stackweaver_vcs_connection` | vcs | Generic Git connection (`vcs_provider = "git"`): `token`, `ssh_key` or `none`; write-only credential with `credential_version`; `generate_key`; import by organization and id ([spec](./resources/stackweaver_vcs_connection.md)) |
 
 ### Native data sources (21)
 

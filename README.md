@@ -62,9 +62,18 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
-`stackweaver_vcs_connection_health` needs a Stackweaver server that reports connection health.
-Against an older server the data source fails with not found, and `health_status` of
-`stackweaver_vcs_connection` is null.
+These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
+
+- the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,
+  `capabilities` and `health_status` on its data source. On an older API these attributes read as null. The
+  write-only credential needs Terraform or OpenTofu 1.11 or later.
+- the `stackweaver_vcs_connection_health` data source, which fails with not found on an older API.
+- `provider_lock_mode` on `stackweaver_organization`, `stackweaver_project` and `stackweaver_workspace`,
+  `provider_lock_mode_default` on `stackweaver_platform_settings` and `provider_lock` on `stackweaver_run_placement`.
+  An older API ignores the mode, and the next plan shows it again.
+- a version constraint or `latest` as `terraform_version` of `stackweaver_workspace`.
+- `vcs_repo` of `stackweaver_workspace` without `branch`, which follows the repository's default branch, and removing
+  `vcs_repo`, which disconnects the repository.
 
 The platform administration and discovery surfaces work with Stackweaver 5.137.1 and later:
 `stackweaver_platform_admin`, `stackweaver_platform_admins`, `stackweaver_platform_settings`,

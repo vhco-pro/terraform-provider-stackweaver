@@ -50,6 +50,7 @@ returns it sorted and without duplicates, which a set does not notice, and a wri
 | `tofu_run_image_id` | string | `tofu-run-image-id` | `""`, inherit | null is `""` |
 | `ansible_run_image_id` | string | `ansible-run-image-id` | `""`, inherit | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
+| `provider_lock_mode` | string, `inherit`, `readonly` (plan-time check) | `provider-lock-mode` | `inherit` | as read; absent is `""` |
 | `ansible_image_collections` | set(string), at most 50 names `namespace.name` (plan-time check) | `ansible-image-collections` | `[]`, none | as read; absent is `[]` |
 
 Each carries `UseStateForUnknown`, so an unconfigured setting keeps its state value when another

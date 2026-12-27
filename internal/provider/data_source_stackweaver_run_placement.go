@@ -46,6 +46,7 @@ type modelStackweaverRunPlacement struct {
 	QueueCap          types.Int64  `tfsdk:"queue_cap"`
 	QueueInFlight     types.Int64  `tfsdk:"queue_in_flight"`
 	QueuePosition     types.Int64  `tfsdk:"queue_position"`
+	ProviderLock      types.Object `tfsdk:"provider_lock"`
 }
 
 // platformPlacementDescriptions describes each member of the placement record, wherever it
@@ -154,9 +155,10 @@ func (d *dataSourceStackweaverRunPlacement) Metadata(_ context.Context, req data
 func (d *dataSourceStackweaverRunPlacement) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	attrs := platformPlacementDataSourceAttributes()
 	attrs["id"] = schema.StringAttribute{Computed: true, Description: "The run's identifier."}
+	attrs["provider_lock"] = runProviderLockSchema()
 	attrs["run_id"] = schema.StringAttribute{Required: true, Description: "Identifier of the run."}
 	resp.Schema = schema.Schema{
-		Description: "Reads where a run's latest attempt was placed: the driver, image and node, and the hosted pool's queue state while it waits.",
+		Description: "Reads where a run's latest attempt was placed: the driver, image and node, and the hosted pool's queue state while it waits. It also reads which providers the run used and whether the committed lock file covers them.",
 		Attributes:  attrs,
 	}
 }
@@ -181,7 +183,15 @@ func (d *dataSourceStackweaverRunPlacement) Read(ctx context.Context, req dataso
 		resp.Diagnostics.AddError("Error reading run placement", fmt.Sprintf("Reading the placement of run %s: %v", runID, err))
 		return
 	}
+	lock, err := svc.ReadRunProviderLock(ctx, runID)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading the run's provider lock", fmt.Sprintf("Reading the provider lock record of run %s: %v", runID, err))
+		return
+	}
+	providerLock, diags := runProviderLockObject(lock)
+	resp.Diagnostics.Append(diags...)
 	state := modelStackweaverRunPlacement{
+		ProviderLock:      providerLock,
 		ID:                types.StringValue(runID),
 		RunID:             types.StringValue(runID),
 		Attempt:           types.Int64Value(p.Attempt),

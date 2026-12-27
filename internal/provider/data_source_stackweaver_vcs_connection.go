@@ -41,6 +41,10 @@ type modelStackweaverVCSConnection struct {
 	AccountType    types.String `tfsdk:"account_type"`
 	InstallationID types.String `tfsdk:"installation_id"`
 	HealthStatus   types.String `tfsdk:"health_status"`
+	URL            types.String `tfsdk:"url"`
+	PublicKey      types.String `tfsdk:"public_key"`
+	VerifiedAt     types.String `tfsdk:"verified_at"`
+	Capabilities   types.List   `tfsdk:"capabilities"`
 }
 
 func (d *dataSourceStackweaverVCSConnection) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -82,6 +86,23 @@ func (d *dataSourceStackweaverVCSConnection) Schema(_ context.Context, _ datasou
 			"health_status": schema.StringAttribute{
 				Computed:    true,
 				Description: "Health of the connection: `healthy`, `degraded`, `exhausted`, `failing` or `unknown`. Null when the Stackweaver server does not report it.",
+			},
+			"url": schema.StringAttribute{
+				Computed:    true,
+				Description: "Server address of a Generic Git connection. Null for others.",
+			},
+			"public_key": schema.StringAttribute{
+				Computed:    true,
+				Description: "Public half of a Generic Git connection's SSH key. Null for others.",
+			},
+			"verified_at": schema.StringAttribute{
+				Computed:    true,
+				Description: "When a Generic Git connection last passed a test. Null until then, and for others.",
+			},
+			"capabilities": schema.ListAttribute{
+				Computed:    true,
+				ElementType: types.StringType,
+				Description: "What the connection can do: `repository-listing`, `file-browsing`, `branch-listing`, `pull-requests`, `commit-statuses` and `webhooks`. Null when the Stackweaver server does not report it.",
 			},
 		},
 	}
@@ -198,6 +219,10 @@ func platformVCSConnectionState(cfg modelStackweaverVCSConnection, organization 
 		AccountType:    types.StringValue(found.AccountType),
 		InstallationID: types.StringValue(found.InstallationID),
 		HealthStatus:   types.StringPointerValue(found.HealthStatus),
+		URL:            stringOrNull(found.URL),
+		PublicKey:      stringOrNull(found.PublicKey),
+		VerifiedAt:     types.StringPointerValue(found.VerifiedAt),
+		Capabilities:   capabilityList(found.Capabilities),
 	}
 	if !cfg.AccountName.IsNull() && !cfg.AccountName.IsUnknown() {
 		state.AccountName = cfg.AccountName

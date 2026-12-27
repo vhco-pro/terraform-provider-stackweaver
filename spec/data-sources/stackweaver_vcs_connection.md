@@ -27,11 +27,13 @@ runs in the provider (`platformFindVCSConnection`).
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `organization` | string | Optional+Computed | - | provider default | no | |
-| `vcs_provider` | string | Optional+Computed | - | - | no | `github` or `azure_devops`; with `account_name`. The API member `provider` maps here, because Terraform reserves `provider` as a meta-argument |
+| `vcs_provider` | string | Optional+Computed | - | - | no | `github`, `azure_devops` or `git`; with `account_name`. The API member `provider` maps here, because Terraform reserves `provider` as a meta-argument |
 | `account_name` | string | Optional+Computed | - | - | no | compared case-insensitively; with `vcs_provider` |
 | `installation_id` | string | Optional+Computed | - | - | no | instead of `vcs_provider` and `account_name` |
 | `id` | string | Computed | - | - | no | the connection id |
 | `account_type` | string | Computed | - | - | no | |
+| `url`, `public_key`, `verified_at` | string | Computed | - | - | no | set for a Generic Git connection only |
+| `capabilities` | list(string) | Computed | - | - | no | null when the server does not report it |
 | `health_status` | string | Computed | - | - | no | the API member `health-status`; null when the server does not report it |
 
 ## Wire contract
