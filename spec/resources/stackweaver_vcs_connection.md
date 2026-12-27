@@ -26,14 +26,14 @@ resource in `internal/provider/resource_stackweaver_vcs_connection.go`.
 
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
-| `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | the API refuses to change them; `name` is `account_name` on the wire |
+| `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | A trailing slash is ignored when comparing URLs. `name` is `account_name` on the wire. |
 | `username` | string | Optional+Computed | - | `git` with `token` | no | |
 | `token`, `private_key`, `passphrase` | string | Optional | - | - | write-only | sent on create and when `credential_version` changes |
-| `credential_version` | int | Optional | - | - | no | local |
+| `credential_version` | int | Optional | - | - | no | Local. Required when setting `generate_key = false` with a private key on an imported SSH connection. |
 | `generate_key` | bool | Optional+Computed | `false` to `true` | `false`; null after an import | no | the API stages a generated key on an update, so turning it on replaces |
 | `known_hosts` | string | Optional+Computed | - | built-in keys of four hosts | no | compared by marker, type and key |
 | `ca_certificate` | string | Optional | - | - | no | compared by certificate; removal sends null |
-| `test_repository` | string | Optional | - | - | no | required without `generate_key`; not sent with a create that generates the key |
+| `test_repository` | string | Optional | - | - | no | Required when creating without a generated key and when updating connection settings. |
 | `id`, `public_key`, `verified_at` | string | Computed | - | - | no | `verified_at` is null until a test passed |
 | `capabilities` | list(string) | Computed | - | - | no | |
 
@@ -49,9 +49,11 @@ resource in `internal/provider/resource_stackweaver_vcs_connection.go`.
    token is refused, found by the data source and imported, with an empty plan after each apply and no secret in
    state (`TestAccStackweaverVCSConnection_token`).
 2. An SSH connection with its own key and pinned host keys; replacement by a generated key; and back in place
-   (`TestAccStackweaverVCSConnection_sshKey`).
+   (`TestAccStackweaverVCSConnection_sshKey`). After import, a trailing slash in the address keeps the connection.
+   The plan requires a test repository when changing host keys and a credential version when supplying a private key
+   with `generate_key = false` after import.
 3. A public repository without a credential, and a refused test (`TestAccStackweaverVCSConnection_public`).
-4. Unit tests: the configuration errors, the equivalent spellings and what each update sends.
+4. Unit tests cover configuration errors, equivalent spellings, what each update sends and credential redaction in API errors.
 
 ## Runtime criterion
 

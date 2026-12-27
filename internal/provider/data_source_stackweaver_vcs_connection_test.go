@@ -84,6 +84,9 @@ func TestPlatformVCSConnectionDataSourceSchema(t *testing.T) {
 			t.Errorf("the schema has no %q attribute", k)
 		}
 	}
+	if description := s.Attributes["vcs_provider"].GetDescription(); !strings.Contains(description, "`git`") {
+		t.Errorf("vcs_provider description omits git: %s", description)
+	}
 }
 
 // TestPlatformVCSConnectionDataSourceArguments checks that a lookup names either vcs_provider with

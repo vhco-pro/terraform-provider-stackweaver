@@ -32,6 +32,7 @@ var (
 	_ resource.Resource                   = &resourceStackweaverVCSConnection{}
 	_ resource.ResourceWithConfigure      = &resourceStackweaverVCSConnection{}
 	_ resource.ResourceWithImportState    = &resourceStackweaverVCSConnection{}
+	_ resource.ResourceWithModifyPlan     = &resourceStackweaverVCSConnection{}
 	_ resource.ResourceWithValidateConfig = &resourceStackweaverVCSConnection{}
 )
 
@@ -71,7 +72,7 @@ func (m *modelStackweaverVCSConnectionResource) applyServer(c *stackweaver.VCSGi
 	m.ID = types.StringValue(c.ID)
 	m.VCSProvider = types.StringValue(c.Provider)
 	m.Name = types.StringValue(c.Name)
-	m.URL = keepSpelling(m.URL, c.URL, func(s string) string { return strings.TrimSuffix(s, "/") })
+	m.URL = keepSpelling(m.URL, c.URL, normalizeVCSConnectionURL)
 	m.AuthMethod = types.StringValue(c.AuthMethod)
 	m.Username = stringOrNull(c.Username)
 	m.KnownHosts = keepSpelling(m.KnownHosts, c.KnownHosts, trustedHostKeys)
@@ -79,6 +80,10 @@ func (m *modelStackweaverVCSConnectionResource) applyServer(c *stackweaver.VCSGi
 	m.PublicKey = stringOrNull(c.PublicKey)
 	m.VerifiedAt = types.StringPointerValue(c.VerifiedAt)
 	m.Capabilities = capabilityList(c.Capabilities)
+}
+
+func normalizeVCSConnectionURL(url string) string {
+	return strings.TrimSuffix(url, "/")
 }
 
 // keepSpelling is prior when it means the same as server under normalize, and server otherwise.
@@ -164,10 +169,9 @@ func (r *resourceStackweaverVCSConnection) Metadata(_ context.Context, req resou
 func (r *resourceStackweaverVCSConnection) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	fixed := func(description string, validators ...validator.String) schema.StringAttribute {
 		return schema.StringAttribute{
-			Description:   description + " Changing it replaces the connection.",
-			Required:      true,
-			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			Validators:    append([]validator.String{trimmedValue()}, validators...),
+			Description: description + " Changing it replaces the connection.",
+			Required:    true,
+			Validators:  append([]validator.String{trimmedValue()}, validators...),
 		}
 	}
 	secret := func(description string) schema.StringAttribute {
@@ -190,7 +194,7 @@ func (r *resourceStackweaverVCSConnection) Schema(_ context.Context, _ resource.
 			"organization": fixed("The name of the organization the connection belongs to."),
 			"vcs_provider": fixed("The VCS provider: git.", stringvalidator.OneOf(stackweaver.VCSProviderGit)),
 			"name":         fixed("The connection's name, unique among the organization's Generic Git connections."),
-			"url":          fixed("The server's address: https://host[:port][/prefix], ssh://user@host[:port][/prefix] or user@host:[prefix]."),
+			"url":          fixed("The server's address: https://host[:port][/prefix], ssh://user@host[:port][/prefix] or user@host:[prefix]. A trailing slash is ignored."),
 			"auth_method": fixed("How to authenticate: token or none with an HTTPS address, ssh_key with an SSH address.",
 				stringvalidator.OneOf(stackweaver.GitAuthToken, stackweaver.GitAuthSSHKey, stackweaver.GitAuthNone)),
 			"username": schema.StringAttribute{
@@ -204,7 +208,7 @@ func (r *resourceStackweaverVCSConnection) Schema(_ context.Context, _ resource.
 			"private_key": secret("The private key of the ssh_key method, unless generate_key is true."),
 			"passphrase":  secret("The passphrase of private_key. Stackweaver decrypts the key with it once and does not store it."),
 			"credential_version": schema.Int64Attribute{
-				Description: "Version of the write-only credential. Change it to send token, or private_key and passphrase, again.",
+				Description: "Version of the write-only credential. Change it to send token, or private_key and passphrase, again. Set it when configuring generate_key = false for an imported SSH connection.",
 				Optional:    true,
 			},
 			"generate_key": schema.BoolAttribute{
@@ -226,7 +230,7 @@ func (r *resourceStackweaverVCSConnection) Schema(_ context.Context, _ resource.
 				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"test_repository": schema.StringAttribute{
-				Description: "Path of a repository that the credential can read. Stackweaver tests the connection with it before it saves a create or a change. Required, except with generate_key, whose first test needs the public key on the server.",
+				Description: "Path of a repository that the connection can read. Required when creating without a generated key and when updating connection settings. Stackweaver tests the connection with this repository before saving it.",
 				Optional:    true,
 				Validators:  []validator.String{trimmedValue()},
 			},
@@ -249,13 +253,11 @@ func (r *resourceStackweaverVCSConnection) Schema(_ context.Context, _ resource.
 }
 
 // generateKeyPlan plans generate_key: left out it is false, but it stays null on an imported
-// connection, of which nobody knows who made the key. A connection whose state says false has a key
-// of its own, and gets a generated one only by replacement: the API stages a generated key until
-// someone installed and activated it.
+// connection, of which nobody knows who made the key.
 type generateKeyPlan struct{}
 
 func (generateKeyPlan) Description(context.Context) string {
-	return "Defaults to false. Turning it on replaces the connection."
+	return "Defaults to false on create and stays null after import when omitted."
 }
 
 func (m generateKeyPlan) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
@@ -267,7 +269,6 @@ func (generateKeyPlan) PlanModifyBool(_ context.Context, req planmodifier.BoolRe
 			resp.PlanValue = types.BoolNull()
 		}
 	}
-	resp.RequiresReplace = !req.StateValue.IsNull() && !req.StateValue.ValueBool() && resp.PlanValue.ValueBool()
 }
 
 // vcsConnectionConfigErrors states, per attribute, what the API would refuse. Unknown values are not
@@ -331,6 +332,56 @@ func (r *resourceStackweaverVCSConnection) ValidateConfig(ctx context.Context, r
 	}
 }
 
+// ModifyPlan distinguishes replacements from in-place changes that the API must test.
+func (r *resourceStackweaverVCSConnection) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state, config modelStackweaverVCSConnectionResource
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for _, field := range []struct {
+		name        string
+		plan, state types.String
+	}{
+		{"organization", plan.Organization, state.Organization},
+		{"vcs_provider", plan.VCSProvider, state.VCSProvider},
+		{"name", plan.Name, state.Name},
+		{"auth_method", plan.AuthMethod, state.AuthMethod},
+	} {
+		if !field.plan.Equal(field.state) {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root(field.name))
+		}
+	}
+	if !plan.URL.Equal(state.URL) && normalizeVCSConnectionURL(plan.URL.ValueString()) != normalizeVCSConnectionURL(state.URL.ValueString()) {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("url"))
+	}
+	// The API stages a generated key on update. Creating it as the active key requires replacement.
+	if state.GenerateKey.Equal(types.BoolValue(false)) && plan.GenerateKey.ValueBool() {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("generate_key"))
+	}
+	if len(resp.RequiresReplace) != 0 {
+		return
+	}
+	if state.GenerateKey.IsNull() && plan.GenerateKey.Equal(types.BoolValue(false)) &&
+		plan.AuthMethod.ValueString() == stackweaver.GitAuthSSHKey && !config.PrivateKey.IsNull() && plan.CredentialVersion.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("credential_version"), "Credential version required",
+			"Set credential_version to send the private key when setting generate_key to false on an imported connection.")
+	}
+	if _, changed := vcsConnectionUpdateOptions(plan, state, config); changed && plan.TestRepository.IsNull() {
+		addVCSConnectionTestRepositoryError(&resp.Diagnostics)
+	}
+}
+
+func addVCSConnectionTestRepositoryError(diags *diag.Diagnostics) {
+	diags.AddAttributeError(path.Root("test_repository"), "Test repository required",
+		"Stackweaver tests a change before it saves it. Set test_repository to a repository that the credential can read.")
+}
+
 // vcsConnectionUpdateOptions are what an update sends: only what changed, with the repository to test
 // it with. The credential is sent when its version changed, or when a key of the configuration takes
 // the place of a generated one. It reports false when nothing changed at the API.
@@ -348,7 +399,8 @@ func vcsConnectionUpdateOptions(plan, state, config modelStackweaverVCSConnectio
 		o.KnownHosts = changed(plan.KnownHosts, state.KnownHosts)
 	}
 	o.CACertificate = changed(plan.CACertificate, state.CACertificate)
-	if !plan.CredentialVersion.Equal(state.CredentialVersion) || (state.GenerateKey.ValueBool() && !plan.GenerateKey.ValueBool()) {
+	if (!plan.CredentialVersion.IsUnknown() && !plan.CredentialVersion.Equal(state.CredentialVersion)) ||
+		(state.GenerateKey.ValueBool() && plan.GenerateKey.Equal(types.BoolValue(false))) {
 		o.Token, o.PrivateKey, o.Passphrase = knownString(config.Token), knownString(config.PrivateKey), knownString(config.Passphrase)
 	}
 	if o == (stackweaver.VCSGitConnectionOptions{}) {
@@ -356,6 +408,30 @@ func vcsConnectionUpdateOptions(plan, state, config modelStackweaverVCSConnectio
 	}
 	o.TestRepository = knownString(plan.TestRepository)
 	return o, true
+}
+
+// addVCSConnectionWriteError removes credentials sent with a write from the API error.
+func addVCSConnectionWriteError(diags *diag.Diagnostics, summary string, err error, options stackweaver.VCSGitConnectionOptions) {
+	var secrets []string
+	for _, secret := range []*string{options.Token, options.PrivateKey, options.Passphrase} {
+		if secret != nil && *secret != "" {
+			secrets = append(secrets, *secret)
+		}
+	}
+	if options.PrivateKey != nil {
+		for line := range strings.Lines(*options.PrivateKey) {
+			if line = strings.TrimSpace(line); line != "" {
+				secrets = append(secrets, line)
+			}
+		}
+	}
+	// Match a full key before its first line, or a longer secret before one that prefixes it.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	var replacements []string
+	for _, secret := range secrets {
+		replacements = append(replacements, secret, "[redacted]")
+	}
+	diags.AddError(summary, strings.NewReplacer(replacements...).Replace(err.Error()))
 }
 
 // Create implements resource.Resource.
@@ -389,7 +465,7 @@ func (r *resourceStackweaverVCSConnection) Create(ctx context.Context, req resou
 	}
 	c, err := svc.Create(ctx, plan.Organization.ValueString(), o)
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating VCS connection", err.Error())
+		addVCSConnectionWriteError(&resp.Diagnostics, "Error creating VCS connection", err, o)
 		return
 	}
 	plan.applyServer(c)
@@ -441,10 +517,10 @@ func (r *resourceStackweaverVCSConnection) Update(ctx context.Context, req resou
 	id := state.ID.ValueString()
 	var c *stackweaver.VCSGitConnection
 	var err error
-	if o, changed := vcsConnectionUpdateOptions(plan, state, config); changed {
+	o, changed := vcsConnectionUpdateOptions(plan, state, config)
+	if changed {
 		if o.TestRepository == nil {
-			resp.Diagnostics.AddAttributeError(path.Root("test_repository"), "Error updating VCS connection",
-				"Stackweaver tests a change before it saves it. Set test_repository to a repository that the credential can read.")
+			addVCSConnectionTestRepositoryError(&resp.Diagnostics)
 			return
 		}
 		c, err = svc.Update(ctx, id, o)
@@ -452,7 +528,7 @@ func (r *resourceStackweaverVCSConnection) Update(ctx context.Context, req resou
 		c, err = svc.Read(ctx, id)
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error updating VCS connection", err.Error())
+		addVCSConnectionWriteError(&resp.Diagnostics, "Error updating VCS connection", err, o)
 		return
 	}
 	plan.applyServer(c)
@@ -471,7 +547,7 @@ func (r *resourceStackweaverVCSConnection) Delete(ctx context.Context, req resou
 		return
 	}
 	if err := svc.Delete(ctx, state.ID.ValueString()); err != nil && !errors.Is(err, stackweaver.ErrNotFound) {
-		resp.Diagnostics.AddError("Error deleting VCS connection", err.Error())
+		addVCSConnectionWriteError(&resp.Diagnostics, "Error deleting VCS connection", err, stackweaver.VCSGitConnectionOptions{})
 	}
 }
 

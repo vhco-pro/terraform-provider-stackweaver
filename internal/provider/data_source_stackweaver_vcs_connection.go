@@ -67,7 +67,7 @@ func (d *dataSourceStackweaverVCSConnection) Schema(_ context.Context, _ datasou
 			"vcs_provider": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "VCS provider of the connection, `github` or `azure_devops`. Required with `account_name`.",
+				Description: "VCS provider of the connection, `github`, `azure_devops` or `git`. Required with `account_name`.",
 			},
 			"account_name": schema.StringAttribute{
 				Optional:    true,
