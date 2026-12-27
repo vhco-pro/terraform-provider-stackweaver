@@ -135,7 +135,7 @@ These work with Stackweaver 5.189.0 and later, whose API image is 0.17.270:
   every schedule type.
 - `launch_type` and `workflow_job_id` on `stackweaver_ansible_job`, which read as null on an older API.
 
-These work with the Stackweaver release whose API image is 0.17.271, and later:
+These work with Stackweaver 5.190.0 and later, whose API image is 0.17.271:
 
 - `artifacts`, `artifacts_hidden` and `artifacts_dropped` on `stackweaver_ansible_job`, which read as null on
   an older API.
@@ -355,7 +355,7 @@ Set `hostname_var = "public_ip"` on a new source whose hosts you reach at their 
 
 ### Upgrading from 0.23.x and earlier: the source of a VCS inventory
 
-If you manage VCS inventories, provider 0.24.0 and the Stackweaver release whose API image is 0.17.271 need each
+If you manage VCS inventories, provider 0.24.0 and Stackweaver 5.190.0, whose API image is 0.17.271, need each
 other, because the API has new names for an inventory's repository, branch, path and connection. Upgrade both
 together, Stackweaver first, and do not plan or apply in between. With an earlier provider and the new
 Stackweaver, a write of a VCS inventory fails with `422 Unprocessable Entity`, and a plan shows its repository as
