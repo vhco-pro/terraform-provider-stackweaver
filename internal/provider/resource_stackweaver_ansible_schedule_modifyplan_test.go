@@ -329,3 +329,190 @@ func TestSchedulePlanChecksWorkflowOrganization(t *testing.T) {
 		t.Fatalf("diagnostics = %v, want the replacement refused for another organization's workflow", resp.Diagnostics)
 	}
 }
+
+// assertOnlyReads fails the test if any recorded request was not a GET, proving a refused plan does
+// not delete or mutate the schedule or its run record.
+func assertOnlyReads(t *testing.T, requests []string) {
+	t.Helper()
+	for _, req := range requests {
+		if !strings.HasPrefix(req, "GET ") {
+			t.Errorf("sent %s, want only reads so the schedule and its run record stay", req)
+		}
+	}
+}
+
+// TestSchedulePlanClearedTargetInventoryEligibility pins that a replacement after refresh cleared an
+// inventory_sync target uses sync-schedulable when the API reports it: an inventory synced long ago
+// (last-sync-at set) with sync-schedulable false fails with one error, an inventory with
+// sync-schedulable true passes even without last-sync-at, an inventory with sync-schedulable false
+// and no last-sync-at produces one error (not two), and an inventory of another organization with
+// sync-schedulable false stops at the organization error.
+func TestSchedulePlanClearedTargetInventoryEligibility(t *testing.T) {
+	const inv = "5c1e0a3e-7d42-4b8f-9a10-000000000019"
+	const otherOrg = "0e9a6b9e-0000-4000-8000-0000000000be"
+	state := scheduleStoredState("")
+	state.Type = types.StringValue("inventory_sync")
+	state.JobTemplateID = types.StringNull()
+	state.InventoryID = types.StringNull()
+	state.RunCount = types.Int64Value(7)
+	state.LastRunAt = types.StringValue("2026-12-01T00:00:00Z")
+	plan := state
+	plan.InventoryID = types.StringValue(inv)
+
+	invDoc := func(orgID, attrs string) map[string]string {
+		return map[string]string{
+			"/ansible/inventories/" + inv: `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"fleet","inventory-type":"vcs",` + attrs + `},` +
+				`"relationships":{"organization":{"data":{"id":"` + orgID + `","type":"organizations"}}}}}`,
+		}
+	}
+
+	t.Run("synced long ago with sync-schedulable false fails with one error", func(t *testing.T) {
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: invDoc(testAcmeOrgID, `"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":"2025-01-01T00:00:00Z","last-sync-status":"successful","sync-schedulable":false`),
+		}
+		// scheduleInventoryEligibility itself must honor sync-schedulable.
+		srv := httptest.NewServer(api)
+		t.Cleanup(srv.Close)
+		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := scheduleInventoryEligibility(t.Context(), c, inv); !d.HasError() {
+			t.Fatalf("scheduleInventoryEligibility passed for sync-schedulable=false with last-sync-at set; want refusal")
+		}
+		api.requests = nil
+		resp := scheduleModifyPlan(t, api, state, plan, "inventory_id")
+		if resp.Diagnostics.ErrorsCount() != 1 {
+			t.Fatalf("errors = %v, want 1 refusal", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("never synced with sync-schedulable false fails with one error", func(t *testing.T) {
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: invDoc(testAcmeOrgID, `"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":null,"sync-schedulable":false`),
+		}
+		resp := scheduleModifyPlan(t, api, state, plan, "inventory_id")
+		if resp.Diagnostics.ErrorsCount() != 1 {
+			t.Fatalf("errors = %v, want 1 refusal (no duplicate eligibility error)", resp.Diagnostics)
+		}
+		detail := resp.Diagnostics.Errors()[0].Detail()
+		for _, want := range []string{"not yet a valid target", "cannot be the target of an inventory_sync schedule"} {
+			if !strings.Contains(detail, want) {
+				t.Errorf("error detail %q missing %q", detail, want)
+			}
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("sync-schedulable true passes even without last-sync-at", func(t *testing.T) {
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: invDoc(testAcmeOrgID, `"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","sync-schedulable":true`),
+		}
+		resp := scheduleModifyPlan(t, api, state, plan, "inventory_id")
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("sync-schedulable=true refused: %v, want allowed", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("other organization with sync-schedulable false reports only the organization error", func(t *testing.T) {
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: invDoc(otherOrg, `"vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":null,"sync-schedulable":false`),
+		}
+		resp := scheduleModifyPlan(t, api, state, plan, "inventory_id")
+		if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Summary() != "Schedule target in another organization" {
+			t.Fatalf("diagnostics = %v, want only the organization error", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+}
+
+// TestSchedulePlanClearedTargetOrganizationAndTypeChange pins the organization and type-change gaps
+// when refresh cleared the old target: a replacement naming another organization's target fails with
+// no writes, and a change of type after the target was deleted checks the new type's target.
+func TestSchedulePlanClearedTargetOrganizationAndTypeChange(t *testing.T) {
+	const (
+		otherOrg = "0e9a6b9e-0000-4000-8000-0000000000be"
+		inv      = "5c1e0a3e-7d42-4b8f-9a10-000000000021"
+		pb       = "5c1e0a3e-7d42-4b8f-9a10-000000000022"
+		missing  = "5c1e0a3e-7d42-4b8f-9a10-000000000023"
+	)
+	cleared := func(typ string) modelStackweaverAnsibleSchedule {
+		s := scheduleStoredState("")
+		s.Type = types.StringValue(typ)
+		s.JobTemplateID = types.StringNull()
+		s.InventorySourceID = types.StringNull()
+		s.PlaybookID = types.StringNull()
+		s.WorkflowID = types.StringNull()
+		s.InventoryID = types.StringNull()
+		s.RunCount = types.Int64Value(4)
+		s.LastRunAt = types.StringValue("2026-12-01T00:00:00Z")
+		return s
+	}
+
+	t.Run("playbook in another organization after cleared target", func(t *testing.T) {
+		state := cleared("playbook_sync")
+		plan := state
+		plan.PlaybookID = types.StringValue(pb)
+		api := &modifyPlanAPI{config: "{}", targets: map[string]bool{"/ansible/playbooks/" + pb: true}, projectOrg: "other"}
+		resp := scheduleModifyPlan(t, api, state, plan, "playbook_id")
+		if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Summary() != "Schedule target in another organization" {
+			t.Fatalf("diagnostics = %v, want only the organization error", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("type change after cleared target to missing target", func(t *testing.T) {
+		state := cleared("job_template")
+		plan := state
+		plan.Type = types.StringValue("playbook_sync")
+		plan.PlaybookID = types.StringValue(missing)
+		api := &modifyPlanAPI{config: "{}"}
+		resp := scheduleModifyPlan(t, api, state, plan, "type", "playbook_id")
+		if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), missing+" does not exist") {
+			t.Fatalf("diagnostics = %v, want missing target refusal naming %s", resp.Diagnostics, missing)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("type change after cleared target to ineligible inventory", func(t *testing.T) {
+		state := cleared("job_template")
+		plan := state
+		plan.Type = types.StringValue("inventory_sync")
+		plan.InventoryID = types.StringValue(inv)
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: map[string]string{
+				"/ansible/inventories/" + inv: `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"old","inventory-type":"vcs","vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":"2025-01-01T00:00:00Z","sync-schedulable":false},"relationships":{"organization":{"data":{"id":"` + testAcmeOrgID + `","type":"organizations"}}}}}`,
+			},
+		}
+		resp := scheduleModifyPlan(t, api, state, plan, "type", "inventory_id")
+		if resp.Diagnostics.ErrorsCount() != 1 {
+			t.Fatalf("diagnostics = %v, want 1 eligibility refusal", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+
+	t.Run("type change after cleared target to other organization inventory", func(t *testing.T) {
+		state := cleared("job_template")
+		plan := state
+		plan.Type = types.StringValue("inventory_sync")
+		plan.InventoryID = types.StringValue(inv)
+		api := &modifyPlanAPI{
+			config: "{}",
+			bodies: map[string]string{
+				"/ansible/inventories/" + inv: `{"data":{"id":"` + inv + `","type":"ansible-inventories","attributes":{"name":"other","inventory-type":"vcs","vcs-connection-id":"c-1","vcs-repository":"r","inventory-path":"p","last-sync-at":"2026-12-01T00:00:00Z","sync-schedulable":true},"relationships":{"organization":{"data":{"id":"` + otherOrg + `","type":"organizations"}}}}}`,
+			},
+		}
+		resp := scheduleModifyPlan(t, api, state, plan, "type", "inventory_id")
+		if resp.Diagnostics.ErrorsCount() != 1 || resp.Diagnostics.Errors()[0].Summary() != "Schedule target in another organization" {
+			t.Fatalf("diagnostics = %v, want only the organization error", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
+}

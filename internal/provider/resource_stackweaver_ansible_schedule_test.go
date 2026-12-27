@@ -2346,3 +2346,82 @@ func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_clearedTargetGaps proves that after refresh clears a deleted
+// target, changing the schedule type to a missing target or an ineligible inventory_sync target
+// fails at plan while keeping the schedule and its run record.
+func TestAccStackweaverAnsibleSchedule_clearedTargetGaps(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	addr := "stackweaver_ansible_schedule.s"
+	const missingPlaybook = "5c1e0a3e-7d42-4b8f-9a10-00000000cafe"
+
+	inv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-gap")}, nil, "/ansible/inventories/%s")
+	src := testAccCreate(t, "/ansible/inventories/"+inv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-gap"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+	name := testAccName("sched-gap")
+
+	scheduleConfig := func(typ, targetLine string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %q
+  %s
+  cron_expression = "0 4 * * *"
+}
+`, org, name, typ, targetLine)
+	}
+
+	var scheduleID string
+	keepScheduleAndRunRecord := func() {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("after the refused plan the schedule answers %d, %v; want 200 under the same id", status, err)
+		}
+		if testAccAttribute(doc, "last-run-at") == nil {
+			t.Fatalf("the schedule lost its last-run record: %v", doc)
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: scheduleConfig("inventory_source", fmt.Sprintf("inventory_source_id = %q", src)),
+				Check: func(s *terraform.State) error {
+					scheduleID = s.RootModule().Resources[addr].Primary.ID
+					return testAccScheduleRunNow(scheduleID)
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+src, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config:      scheduleConfig("playbook_sync", fmt.Sprintf("playbook_id = %q", missingPlaybook)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+			{
+				PreConfig:   keepScheduleAndRunRecord,
+				Config:      scheduleConfig("inventory_sync", fmt.Sprintf("inventory_id = %q", inv)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
+			},
+			{
+				PreConfig: keepScheduleAndRunRecord,
+				Config:    fmt.Sprintf("provider \"stackweaver\" {\n  organization = %q\n}\n", org),
+			},
+		},
+	})
+}

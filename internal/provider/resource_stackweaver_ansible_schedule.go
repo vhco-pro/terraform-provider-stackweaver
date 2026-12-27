@@ -554,14 +554,11 @@ func scheduleTargetOrganizationRefusal(ctx context.Context, svc *stackweaver.Ans
 }
 
 // scheduleInventoryEligibility reads the inventory a replacement inventory_sync schedule's configuration
-// names and fails the plan unless Stackweaver would accept it as a target: a VCS inventory with a
-// connection, a repository and a path that has an applied sync (inventoryEligible,
-// core/services/ansible/scheduler.go:1016-1027 at 70610744d). The read does not expose the applied
-// sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
-// result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
-// first successful sync and is kept after a later failed one (R-31 F-02). An inventory synced only before
-// Stackweaver kept the sequence has a last-sync-at and a zero sequence, which this proxy cannot see (#73,
-// michielvha/stackweaver#1333).
+// names and fails the plan unless Stackweaver would accept it as a target. When the API reports
+// sync-schedulable, that boolean is authoritative, catching an inventory synced long ago whose
+// applied sync sequence is still zero and accepting one Stackweaver marks schedulable. Against an
+// older API that omits sync-schedulable, the check falls back to requiring a VCS inventory with a
+// connection, a repository, a path and a set last-sync-at.
 func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
@@ -574,6 +571,18 @@ func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Clien
 			return diags
 		}
 		diags.AddError("Error reading the schedule's inventory", err.Error())
+		return diags
+	}
+	if inv.SyncSchedulable != nil {
+		if !*inv.SyncSchedulable {
+			diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot take an inventory_sync schedule",
+				fmt.Sprintf("Inventory %s is not yet a valid target for this schedule's replacement: Stackweaver "+
+					"reports that it cannot be the target of an inventory_sync schedule (it must be a VCS inventory "+
+					"with a connection, a repository and a path that has completed its first sync). Replacing the "+
+					"schedule would delete it before Stackweaver refuses the new one, losing the schedule and its "+
+					"run record, so the plan stops here. Sync the inventory first, or choose an inventory whose "+
+					"sync_schedulable is true.", id))
+		}
 		return diags
 	}
 	if inv.Type != "vcs" || inv.VCSConnectionID == "" || inv.VCSRepository == "" || inv.InventoryPath == "" || inv.LastSyncAt == "" {
@@ -632,7 +641,6 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 	}
 	svc := stackweaver.NewAnsibleSchedulesService(client)
 	diags.Append(scheduleTargetRefusal(ctx, client, r.config.Organization, typ, targets)...)
-	diags.Append(scheduleInventorySyncRefusal(ctx, client, typ, targets.InventoryID)...)
 	if diags.HasError() {
 		return diags
 	}

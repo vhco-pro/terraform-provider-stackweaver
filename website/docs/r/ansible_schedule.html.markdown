@@ -161,12 +161,11 @@ Terraform's default order deletes the schedule before it creates the replacement
 Stackweaver refuses loses the schedule and its run record. Before any replacement whose new target is
 known at plan, a type change included, the plan reads that target and fails while it does not exist or
 belongs to another organization than the provider's, so the schedule stays: set an existing target of
-the organization, or create the target first. For an `inventory_sync` target the plan also checks that
-the inventory is a VCS inventory with a connection, a repository and a path, and that it has synced.
-Stackweaver's own check uses a sync record the API does not return, so the plan uses the inventory's
-last sync time instead; an inventory synced only before Stackweaver kept that record can pass the plan
-and still be refused at apply
-([michielvha/stackweaver#1333](https://github.com/michielvha/stackweaver/issues/1333)).
+the organization, or create the target first. For an `inventory_sync` target the plan also checks whether Stackweaver reports the inventory's
+`sync_schedulable` as true. Against an older Stackweaver that does not return `sync_schedulable`, the
+plan falls back to checking that the inventory is a VCS inventory with a connection, a repository and
+a path, and that it has a last sync time; on that older API, an inventory synced only before
+Stackweaver kept its sync record can pass the plan and still be refused at apply.
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
@@ -189,8 +188,9 @@ Three cases pass the plan and are refused only when the provider creates the new
 * A value other than `type` and the target that resolves during apply, such as a `name` taken from a
   resource created in the same run: the provider refuses an invalid one before it creates the new
   schedule, but by then Terraform's default order has removed the old one.
-* An `inventory_sync` inventory synced only before Stackweaver kept its sync record, which the plan
-  cannot tell apart (see above).
+* Against an older Stackweaver that does not return `sync_schedulable`, an `inventory_sync` inventory
+  synced only before Stackweaver kept its sync record (see above); or any inventory that loses
+  eligibility between a saved plan and apply.
 * An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
