@@ -51,7 +51,8 @@ Set either `vcs_provider` with `account_name`, or `installation_id`.
   with `account_name`.
 * `account_name` - (Optional) Account name of the connection, or the name of a Generic Git connection, compared without regard to letter case.
   Required with `vcs_provider`.
-* `installation_id` - (Optional) Installation ID of the connection.
+* `installation_id` - (Optional) Installation ID of the connection. Set instead of `vcs_provider`
+  and `account_name`.
 
 No matching connection is an error. When several connections match, the error lists them; look the
 connection up by `installation_id` instead.
@@ -61,15 +62,20 @@ connection up by `installation_id` instead.
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The VCS connection's ID.
+* `organization` - Name of the organization.
 * `vcs_provider` - VCS provider of the connection.
-* `account_name` - Account name of the connection, as Stackweaver stores it.
+* `account_name` - Account name of the connection, or the name of a Generic Git connection. Keeps
+  your configured spelling when looked up by `account_name`, and reports what Stackweaver stores
+  when looked up by `installation_id`.
 * `account_type` - Account type of the connection.
 * `installation_id` - Installation ID of the connection.
 * `url` - Server address of a Generic Git connection. Null for others.
-* `public_key` - Public half of a Generic Git connection's SSH key. Null for others.
+* `public_key` - Public half of a Generic Git connection's SSH key. Null for HTTPS connections and
+  other VCS providers.
 * `verified_at` - When a Generic Git connection last passed a test. Null until then, and for others.
-* `capabilities` - What the connection can do: `repository-listing`, `file-browsing`, `branch-listing`,
-  `pull-requests`, `commit-statuses` and `webhooks`. Null when the Stackweaver server does not report it.
+* `capabilities` - List of what the connection can do: `repository-listing`, `file-browsing`,
+  `branch-listing`, `pull-requests`, `commit-statuses` and `webhooks`. Null when the Stackweaver
+  server does not report it.
 * `health_status` - Health of the connection: `healthy`, `degraded`, `exhausted`, `failing` or
   `unknown`. Null when the Stackweaver server does not report it. Read
   [`stackweaver_vcs_connection_health`](vcs_connection_health.html) for the details.
