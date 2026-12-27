@@ -60,7 +60,8 @@ Wire contract lists the exact keys.
   relationships) with **pointer** attributes
   (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional. The provider sends
   an attribute only when its planned value is known and differs from the state (a removed string is
-  sent as `""`, a removed `port` as null). The state written after the update keeps every planned value that was known at plan
+  sent as `""`, a removed `port` as null); keeping another writer's fields requires Stackweaver
+  5.143.0 or later. The state written after the update keeps every planned value that was known at plan
   time and takes the response only for computed fields (`updated_at`) and planned-unknown attributes,
   so another writer's change to an unsent attribute does not fail the apply and shows as drift on the
   next refresh. A host a sync removed while the write waited answers 404; update reports it and the

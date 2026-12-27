@@ -140,8 +140,9 @@ In addition to all arguments above, the following attributes are exported:
 
 ## Updates and inventory syncs
 
-An update sends only the attributes whose value changed in the plan. A value another writer, such as an
-inventory sync, stored in an attribute you did not change is left as it is. The next refresh records
+An update sends only the attributes whose value changed in the plan. Against Stackweaver 5.143.0 or
+later, a value another writer, such as an inventory sync, stored in an attribute you did not change
+is left as it is. The next refresh records
 that value as drift ("Objects have changed outside of Terraform"). When the attribute is set in your
 configuration, the plan shows an update back to your value; when it is left out, Terraform has nothing
 to change and the plan can be empty, so look for the drift note rather than a proposed change.

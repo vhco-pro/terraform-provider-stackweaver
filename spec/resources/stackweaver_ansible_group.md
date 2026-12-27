@@ -53,7 +53,7 @@ marshalling; confirm exact keys against the handler at implement time.
 - **Update:** `PATCH /ansible/groups/:id` - same envelope (`type` `ansible-groups`, parent `type` `ansible-groups`) with **pointer** attributes
   (`name`, `description`, `variables`) plus the optional `parent` relationship; all optional. The
   provider sends an attribute, or the `parent` relationship, only when its planned value is known and
-  differs from the state. The state written after the update keeps every planned value that was known
+  differs from the state; keeping another writer's fields requires Stackweaver 5.143.0 or later. The state written after the update keeps every planned value that was known
   at plan time and takes the response only for computed fields (`updated_at`) and planned-unknown
   attributes, so another writer's change to an unsent attribute does not fail the apply and shows as
   drift on the next refresh. A group a sync removed while the write waited answers 404; update reports
