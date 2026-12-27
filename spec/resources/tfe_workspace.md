@@ -77,6 +77,10 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `run_image_id` | string | `run-image-id` | `""`, inherit | null is `""` |
 | `identity_binding_id` | string | `identity-binding-id` | `""`, inherit | null is `""` |
 | `provider_lock_mode` | string, `inherit`, `readonly` (plan-time check) | `provider-lock-mode` | `inherit` | as read; absent is `""` |
+| `auto_apply_policy` | string, `all-changes`, `creates-and-updates`, `creates-only` (plan-time check) | `auto-apply-policy` | none (server create default `all-changes`) | as read; absent on an older API is `""` |
+| `plan_expiry_hours` | int, 0 to 8760 (plan-time check) | `plan-expiry-hours` | none (server create default `336`; `0` disables expiry) | as read; absent on an older API is `0` |
+
+`auto_apply_policy` and `plan_expiry_hours` need the Stackweaver release after 5.192.0. They do not inherit from the project. On an older API that ignores them, an omitted configuration plans no change, and a configured value shows again on the next plan.
 
 A `CustomizeDiff` step plans a configured `""` over a set string as an in-place update known after
 apply (the SDKv2 plugin drops it otherwise), and the update takes the `""` from the raw configuration.
@@ -236,6 +240,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
     with its own pool B binding in one apply, resolves both at its own level, and the next plan is empty
     (`TestWorkspaceCreateWithOwnBindingUnderAnotherPoolsBinding`,
     `TestAccStackweaverWorkspace_createOwnBindingUnderAnotherPoolsBinding`, #59).
+12. `auto_apply_policy` and `plan_expiry_hours` validate allowed values at plan time, round-trip on
+    create, update and import (including `plan_expiry_hours = 0`), keep the server's values with an
+    empty plan when omitted or removed from configuration, and surface API refusals cleanly.
 
 ## Runtime criterion
 

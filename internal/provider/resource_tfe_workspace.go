@@ -1080,6 +1080,9 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	// returned after the workspace is read back so state holds what the server has.
 	if err := workspaceNativeUpdate(ctx, d, config, moved); err != nil {
 		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+			if !moved {
+				d.Partial(true)
+			}
 			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
 		}
 		return err
@@ -1355,14 +1358,15 @@ func hasAutoDestroyAtChange(d *schema.ResourceData) bool {
 // Stackweaver delta: native workspace settings
 // ---------------------------------------------------------------------------
 //
-// The four settings below are not part of the TFE API. They travel in one native
+// The six settings below are not part of the TFE API. They travel in one native
 // PATCH /workspaces/:id after the go-tfe create or update (nativePatch, native_seam.go) and are
 // read with a native GET after every read (nativeRead). They are Optional and Computed with no
 // default, so a configuration that does not name them, a TFE configuration included, plans no
 // change; removing one from the configuration keeps the server value. A configuration resets one
 // to inherit from the project by setting "" or, for run_timeout, 0, and for provider_lock_mode
-// "inherit". The API omits a run-timeout of
-// 0, which reads as 0.
+// "inherit". The API omits a run-timeout of 0, which reads as 0. auto_apply_policy and
+// plan_expiry_hours do not inherit from the project: on create the server defaults them to
+// "all-changes" and 336 hours, and plan_expiry_hours = 0 disables expiry.
 
 // workspaceNativeSettings maps each native setting to its wire key and type.
 var workspaceNativeSettings = []struct {
@@ -1373,6 +1377,8 @@ var workspaceNativeSettings = []struct {
 	{"run_image_id", "run-image-id", schema.TypeString},
 	{"identity_binding_id", "identity-binding-id", schema.TypeString},
 	{"provider_lock_mode", "provider-lock-mode", schema.TypeString},
+	{"auto_apply_policy", "auto-apply-policy", schema.TypeString},
+	{"plan_expiry_hours", "plan-expiry-hours", schema.TypeInt},
 }
 
 // workspaceNativeSchema returns the schema of the native settings.
@@ -1399,6 +1405,20 @@ func workspaceNativeSchema() map[string]*schema.Schema {
 			Optional:     true,
 			Computed:     true,
 			ValidateFunc: validation.StringInSlice([]string{"inherit", "readonly"}, false),
+		},
+		"auto_apply_policy": {
+			Type:         schema.TypeString,
+			Optional:     true,
+			Computed:     true,
+			Description:  "Plan actions that may apply automatically when auto_apply or auto_apply_run_trigger is enabled: all-changes, creates-and-updates or creates-only.",
+			ValidateFunc: validation.StringInSlice([]string{"all-changes", "creates-and-updates", "creates-only"}, false),
+		},
+		"plan_expiry_hours": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			Description:  "Hours a plan may wait for confirmation before it is discarded, from 0 to 8760. 0 disables expiry.",
+			ValidateFunc: validation.IntBetween(0, 8760),
 		},
 	}
 }
