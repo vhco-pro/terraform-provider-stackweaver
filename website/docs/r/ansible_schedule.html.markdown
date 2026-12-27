@@ -260,17 +260,35 @@ extra_vars = { environment = "staging" }
 limit      = "webservers"
 ```
 
-The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+On the first plan, the provider automatically upgrades stored state only when `config` is in the
+supported shape: empty (absent, blank, the JSON literal `null` or `{}`) or a JSON object containing
+only `extra_vars` (an object), `limit` (a string), `tags` (a string) and `skip_tags` (a string). For
+those states, the provider moves the stored values into the new attributes, so the plan shows no
+change once the configuration matches. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
 an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
 stored as a JSON number may have been rounded, for example 9007199254740993 stored as
 9007199254740992. The next refresh reads the number Stackweaver stores. To keep that number, write it
 as Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
 digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
-string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
-object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
-`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+string, which the first plan shows as an in-place update.
+
+Any other stored `config` (text that is not JSON, a JSON value that is not an object, any other key,
+an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that is not a string) fails
+the state upgrade with an error naming the schedule. Changing the Terraform configuration does not get
+past this error, because Terraform runs the state upgrade before it plans. To recover, remove the
+schedule from Terraform state and import it again using the schedule ID from the error (this leaves
+the schedule untouched in Stackweaver):
+
+```shell
+terraform state rm stackweaver_ansible_schedule.nightly
+terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e7a8b1c2d34
+```
+
+If Stackweaver still stores unsupported keys or mistyped values on that schedule, the import warns and
+names them; remove or correct them in Stackweaver before changing launch values or replacing the
+schedule (see [Import](#import)).
+
+A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
 place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. State upgraded this way cannot be read by a 0.6.x or earlier provider,

@@ -224,18 +224,22 @@ history. To inherit, apply `0` first and then `-1`.
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
-`config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
-first plan and moves the stored values into the new attributes, so the plan shows no change once your
-configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+`config = jsonencode({...})` with those arguments. On the first plan, the provider automatically
+upgrades stored schedule state only when `config` is in the supported shape: empty (absent, blank, the
+JSON literal `null` or `{}`) or a JSON object containing only `extra_vars` (an object), `limit` (a
+string), `tags` (a string) and `skip_tags` (a string), moving those values into the new attributes so
+the plan shows no change once your configuration matches. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
 an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
 stored as a JSON number may have been rounded, for example 9007199254740993 stored as
 9007199254740992. The next refresh reads the number Stackweaver stores. To keep it, write it as
 Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
 digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
-string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
-object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
-`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+string, which the first plan shows as an in-place update. Apart from those supported shapes, a stored
+`config` that is not JSON or not a JSON object, holds any other key, has an `extra_vars` that is not
+an object, or has a `limit`, `tags` or `skip_tags` that is not a string fails the state upgrade with
+an error naming the schedule. Changing the configuration does not get past this error; remove the
+schedule from Terraform state (`terraform state rm <resource_address>`) and import it again
+(`terraform import <resource_address> <id>`). A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
 place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. A 0.6.x or earlier provider cannot read the upgraded state, so keep

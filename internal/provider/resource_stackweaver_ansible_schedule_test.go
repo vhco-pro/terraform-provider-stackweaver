@@ -2425,3 +2425,67 @@ resource "stackweaver_ansible_schedule" "s" {
 		},
 	})
 }
+
+// TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery proves that a v0 state holding
+// an unsupported config key fails the state upgrade with recovery instructions naming terraform state
+// rm and terraform import, and that importing the schedule by ID recovers it cleanly.
+func TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
+	org := testAccOrganization()
+	name := testAccName("sched-up-err")
+	addr := "stackweaver_ansible_schedule.s"
+	var scheduleID string
+
+	resource.Test(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", ""),
+				Check: resource.ComposeTestCheckFunc(
+					testAccTurnOnTemplatePrompts,
+					func(s *terraform.State) error {
+						scheduleID = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				PreConfig: func() {
+					testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{"limit":"web","forks":5}'::jsonb where id = '%s'`, scheduleID))
+				},
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
+				},
+				RefreshState: true,
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", "  limit = \"web\"\n"),
+				ExpectError:              regexp.MustCompile(`(?s)forks.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`),
+			},
+			{
+				ProtoV6ProviderFactories: testAccStackweaverProviders(),
+				Config:                   testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", "  limit = \"web\"\n"),
+				ResourceName:             addr,
+				ImportState:              true,
+				ImportStateIdFunc: func(*terraform.State) (string, error) {
+					return scheduleID, nil
+				},
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if len(states) != 1 || states[0].ID != scheduleID || states[0].Attributes["limit"] != "web" {
+						return fmt.Errorf("imported %v, want schedule %s with limit web", states, scheduleID)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

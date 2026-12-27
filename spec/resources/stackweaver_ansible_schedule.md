@@ -60,19 +60,23 @@ The enable/disable/run-now actions are exposed as separate action calls, not lif
 
 The resource has no `config` attribute; the typed launch values build it. The schema version is 2. A
 state upgrader from version 1 (provider 0.7.x) turns the `extra_vars` string map into an object of the
-same strings; the next refresh reads the types Stackweaver holds. A state upgrader from version 0 parses
-the stored `config` string and moves its `extra_vars`, `limit`, `tags` and `skip_tags` keys into the
-typed attributes, each `extra_vars` value keeping the JSON type the config held (`json.Number` keeps a
-number's digits). A null, empty or blank `config`, the JSON literal `null` and `{}` (all forms provider
-0.4.1 could store for no launch values) upgrade to unset launch arguments. The API decodes numbers
+same strings; the next refresh reads the types Stackweaver holds. A state upgrader from version 0
+automatically upgrades stored state only when `config` is in the supported shape: empty (absent,
+blank, the JSON literal `null` or `{}`) or a JSON object containing only `extra_vars` (an object),
+`limit` (a string), `tags` (a string) and `skip_tags` (a string), moving those values into the typed
+attributes with each `extra_vars` value keeping the JSON type the config held (`json.Number` keeps a
+number's digits). The API decodes numbers
 through `float64` (`core/models/ansible_schedule.go:44-54` at `70610744d`), so a number above 2^53 that
 provider 0.4.1 or the API already rounded reads back rounded on the next refresh: a configuration
 writing the stored number plans nothing, and one writing the original digits as a quoted string
 replaces it with that string in place (`TestScheduleUpgradeThenRefreshReadsStoredNumber`; end to end,
 `TestAccStackweaverAnsibleSchedule_upgradeCorrectsRoundedNumber` and the rounded case of
-`TestAccStackweaverAnsibleVariables_upgrade`). Apart from those empty forms, text that is not JSON, a
-JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that
-is not a string fails the upgrade with an error naming the schedule, rather than dropping a value. A schedule of another type than `job_template` whose stored config holds launch values (an older API stored them without checking the type) upgrades with them in state; a configuration without launch values then updates it in place with `config: {}`, keeping its id, which Stackweaver needs before it runs the schedule (`scheduleLaunchOverrides`, `core/services/ansible/schedule_config.go` at `70610744d`). A schedule of another type whose stored config is empty upgrades to unset launch values and needs no update: the planned and stored launch values match, so no `config` is sent (R-20 F-05).
+`TestAccStackweaverAnsibleVariables_upgrade`). Apart from those supported shapes, text that is not
+JSON, a JSON value that is not an object, any other key, an `extra_vars` that is not an object, or a
+`limit`, `tags` or `skip_tags` that is not a string fails the upgrade with an error naming the
+schedule, stating that changing the configuration does not get past the upgrade, and instructing the
+operator to remove the schedule from Terraform state (`terraform state rm <resource_address>`) and
+import it again (`terraform import <resource_address> <id>`), rather than dropping a value. A schedule of another type than `job_template` whose stored config holds launch values (an older API stored them without checking the type) upgrades with them in state; a configuration without launch values then updates it in place with `config: {}`, keeping its id, which Stackweaver needs before it runs the schedule (`scheduleLaunchOverrides`, `core/services/ansible/schedule_config.go` at `70610744d`). A schedule of another type whose stored config is empty upgrades to unset launch values and needs no update: the planned and stored launch values match, so no `config` is sent (R-20 F-05).
 
 ## Wire contract
 

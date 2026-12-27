@@ -542,3 +542,89 @@ func TestScheduleUnknownTypedExtraVarsWaits(t *testing.T) {
 		t.Error("an unknown typed extra_vars counts as a set launch value at plan")
 	}
 }
+
+// TestScheduleStateUpgradeFailureGuidance pins that every failed v0 config state upgrade tells the
+// operator that changing the configuration does not get past the error and gives the exact state rm
+// and import recovery commands with the schedule ID, and that importing the schedule recovers cleanly.
+func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
+	for name, raw := range map[string]string{
+		"unknown key":         `{"limit":"web","forks":5}`,
+		"not json":            `not json`,
+		"non-object json":     `["a"]`,
+		"mistyped extra_vars": `{"extra_vars":"x"}`,
+		"mistyped limit":      `{"limit":42}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, resp := upgradeScheduleState(t, scheduleStateV0(types.StringValue(raw)))
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("config %s upgraded without error, want refusal", raw)
+			}
+			detail := resp.Diagnostics.Errors()[0].Detail()
+			for _, want := range []string{
+				"sch-1",
+				"Changing the configuration does not get past",
+				"terraform state rm",
+				"terraform import",
+			} {
+				if !strings.Contains(detail, want) {
+					t.Errorf("error detail %q missing %q", detail, want)
+				}
+			}
+		})
+	}
+
+	// Recovery: after removing the failed v0 resource from state, importing the same schedule by ID
+	// succeeds, warns about the unsupported key, and keeps the supported launch value.
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","config":{"limit":"web","forks":5}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+	got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
+		id := p.ID
+		*p = modelStackweaverAnsibleSchedule{ID: id}
+		nullStrings(p)
+	})
+	if diags.HasError() {
+		t.Fatalf("import recovery failed: %v", diags)
+	}
+	if got.Limit.ValueString() != "web" || got.JobTemplateID.ValueString() != "jt-1" {
+		t.Errorf("imported limit=%v job_template_id=%v, want web and jt-1", got.Limit, got.JobTemplateID)
+	}
+	if diags.WarningsCount() != 1 || !strings.Contains(diags.Warnings()[0].Detail(), "forks") {
+		t.Errorf("warnings = %v, want one naming forks", diags.Warnings())
+	}
+}
+
+// TestScheduleUpgradeDocRecovery pins that the resource documentation page limits the automatic v0
+// state upgrade promise to the supported config shape and documents the exact state rm and import
+// recovery commands.
+func TestScheduleUpgradeDocRecovery(t *testing.T) {
+	b, err := os.ReadFile("../../website/docs/r/ansible_schedule.html.markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	start := strings.Index(src, "## Upgrading from 0.6.x and earlier")
+	if start < 0 {
+		t.Fatal("missing upgrade section in website/docs/r/ansible_schedule.html.markdown")
+	}
+	end := strings.Index(src[start:], "\n## Import")
+	if end < 0 {
+		t.Fatal("missing Import section after upgrade section")
+	}
+	section := src[start : start+end]
+	flat := strings.Join(strings.Fields(section), " ")
+	if strings.Contains(flat, "The provider upgrades existing state on the first plan") {
+		t.Error("upgrade section still makes an unbounded promise to upgrade all existing state")
+	}
+	for _, want := range []string{
+		"terraform state rm stackweaver_ansible_schedule.",
+		"terraform import stackweaver_ansible_schedule.",
+		"does not get past",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("upgrade section missing %q", want)
+		}
+	}
+}

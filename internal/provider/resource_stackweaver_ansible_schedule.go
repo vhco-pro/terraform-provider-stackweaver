@@ -954,9 +954,21 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	return diags
 }
 
-// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
-// unparseable string or a key with no attribute fails, naming the schedule, rather than dropping
-// a value silently.
+// scheduleUpgradeRecovery tells the operator how to recover from a failed v0 config state upgrade:
+// Terraform runs UpgradeState before planning the configuration, so editing configuration cannot bypass it.
+func scheduleUpgradeRecovery(id string) string {
+	target := id
+	if target == "" {
+		target = "<schedule_id>"
+	}
+	return fmt.Sprintf("Changing the configuration does not get past this state upgrade. "+
+		"Remove the schedule from Terraform state (terraform state rm <resource_address>) "+
+		"and import it again (terraform import <resource_address> %s).", target)
+}
+
+// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. Only an empty
+// config or a JSON object holding extra_vars (object) and limit, tags or skip_tags (strings) is
+// upgraded automatically; anything else fails naming the schedule and how to recover.
 func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunchValues, error) {
 	if strings.TrimSpace(raw) == "" {
 		return scheduleLaunchValuesFromConfig(ctx, map[string]any{})
@@ -972,7 +984,7 @@ func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunc
 		}
 	}
 	if err != nil {
-		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w); replace config with extra_vars, limit, tags and skip_tags", id, err)
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w). %s", id, err, scheduleUpgradeRecovery(id))
 	}
 	var unknown []string
 	for k := range cfg {
@@ -986,11 +998,11 @@ func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunc
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags", id, strings.Join(unknown, ", "))
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags. %s", id, strings.Join(unknown, ", "), scheduleUpgradeRecovery(id))
 	}
 	lv, err := scheduleLaunchValuesFromConfig(ctx, cfg)
 	if err != nil {
-		return lv, fmt.Errorf("schedule %s: %w", id, err)
+		return lv, fmt.Errorf("schedule %s: %w. %s", id, err, scheduleUpgradeRecovery(id))
 	}
 	return lv, nil
 }
