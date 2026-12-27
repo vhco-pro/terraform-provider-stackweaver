@@ -685,6 +685,94 @@ func TestAgentPoolNativeRemovalKeepsTheServerValue(t *testing.T) {
 	}
 }
 
+// TestAgentPoolRenameWithOmittedNativeSettingsKeepsServerValues verifies that renaming a pool whose
+// native settings have non-default values on the server and are left out of the configuration sends
+// no native PATCH and keeps the server's values.
+func TestAgentPoolRenameWithOmittedNativeSettingsKeepsServerValues(t *testing.T) {
+	wantServer := map[string]any{
+		"keep-failed-jobs-for": 3600,
+		"cpu-limit":            "500m",
+		"memory-limit":         "1Gi",
+		"limits-required":      true,
+		"local-readthrough":    false,
+	}
+	wantState := map[string]string{
+		"name":                 "pool-b",
+		"keep_failed_jobs_for": "3600",
+		"cpu_limit":            "500m",
+		"memory_limit":         "1Gi",
+		"limits_required":      "true",
+		"local_readthrough":    "false",
+	}
+
+	for _, tc := range []struct {
+		name  string
+		prior map[string]string
+	}{
+		{
+			name: "prior state has server values",
+			prior: agentPoolPrior(map[string]string{
+				"keep_failed_jobs_for": "3600",
+				"cpu_limit":            "500m",
+				"memory_limit":         "1Gi",
+				"limits_required":      "true",
+				"local_readthrough":    "false",
+			}),
+		},
+		{
+			name: "prior state has default values while server has non-default values",
+			prior: agentPoolPrior(map[string]string{
+				"keep_failed_jobs_for": "0",
+				"cpu_limit":            "",
+				"memory_limit":         "",
+				"limits_required":      "false",
+				"local_readthrough":    "true",
+			}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &agentPoolAPI{
+				name:      "pool-a",
+				orgScoped: true,
+				native: map[string]any{
+					"keep-failed-jobs-for": 3600,
+					"cpu-limit":            "500m",
+					"memory-limit":         "1Gi",
+					"limits-required":      true,
+					"local-readthrough":    false,
+				},
+			}
+			meta := startAgentPoolAPI(t, api)
+
+			state, diags := agentPoolApply(t, meta, tc.prior, map[string]any{
+				"name":                "pool-b",
+				"organization":        "acme",
+				"organization_scoped": true,
+			})
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			w := writes(api.take())
+			if len(w) != 1 || !w[0].goTFE || w[0].method != http.MethodPatch || w[0].path != "/api/v2/agent-pools/apool-1" {
+				t.Fatalf("writes = %+v, want only go-tfe's PATCH and no native PATCH", w)
+			}
+			if api.name != "pool-b" {
+				t.Errorf("server name = %q, want pool-b", api.name)
+			}
+			for k, want := range wantServer {
+				if got := api.native[k]; fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Errorf("server %s = %v, want %v", k, got, want)
+				}
+			}
+			for k, want := range wantState {
+				if got := state.Attributes[k]; got != want {
+					t.Errorf("state %s = %q, want %q", k, got, want)
+				}
+			}
+		})
+	}
+}
+
 // --- acceptance tests ---
 
 func testAccAgentPoolNativeConfig(resourceType, name, settings string) string {
