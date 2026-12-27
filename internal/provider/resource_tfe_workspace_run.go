@@ -9,10 +9,12 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/go-tfe"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
@@ -72,10 +74,12 @@ var policyOverridePendingStatuses = map[tfe.RunStatus]bool{
 
 func resourceTFEWorkspaceRun() *schema.Resource {
 	return &schema.Resource{
-		Create:        resourceTFEWorkspaceRunCreate,
-		Delete:        resourceTFEWorkspaceRunDelete,
-		Read:          resourceTFEWorkspaceRunRead,
-		Update:        resourceTFEWorkspaceRunUpdate,
+		Create: resourceTFEWorkspaceRunCreate,
+		Delete: resourceTFEWorkspaceRunDelete,
+		Read:   resourceTFEWorkspaceRunRead,
+		Update: resourceTFEWorkspaceRunUpdate,
+		// Stackweaver delta: refuse run-option combinations the API refuses at plan time.
+		CustomizeDiff: workspaceRunCustomizeDiff,
 		SchemaVersion: 1,
 		Schema: map[string]*schema.Schema{
 			"workspace_id": {
@@ -85,14 +89,14 @@ func resourceTFEWorkspaceRun() *schema.Resource {
 			},
 			"apply": {
 				Type:         schema.TypeList,
-				Elem:         resourceTFEWorkspaceRunSchema(),
+				Elem:         workspaceRunBlockSchema(true),
 				Optional:     true,
 				AtLeastOneOf: []string{"apply", "destroy"},
 				MaxItems:     1,
 			},
 			"destroy": {
 				Type:     schema.TypeList,
-				Elem:     resourceTFEWorkspaceRunSchema(),
+				Elem:     workspaceRunBlockSchema(false),
 				Optional: true,
 				MaxItems: 1,
 			},
@@ -115,6 +119,10 @@ func resourceTFEWorkspaceRunDelete(d *schema.ResourceData, meta interface{}) err
 }
 
 func resourceTFEWorkspaceRunUpdate(d *schema.ResourceData, meta interface{}) error {
+	// Stackweaver delta: refuse late-resolved invalid run-option combinations before saving state.
+	if err := validateWorkspaceRunApplyOptions(d); err != nil {
+		return err
+	}
 	// update is a noop since this resource only creates a run during a destroy or an initial apply phase
 	return nil
 }
@@ -190,3 +198,131 @@ func resourceTFEWorkspaceRunSchema() *schema.Resource {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: run options
+// ---------------------------------------------------------------------------
+
+func workspaceRunBlockSchema(isApply bool) *schema.Resource {
+	r := resourceTFEWorkspaceRunSchema()
+	r.Schema["target_addrs"] = &schema.Schema{
+		Type:        schema.TypeList,
+		Optional:    true,
+		Elem:        &schema.Schema{Type: schema.TypeString},
+		Description: "Resource or module addresses to target in the run. Only those objects and their dependencies are planned and applied. Needs the Stackweaver release after 5.192.0.",
+	}
+	r.Schema["refresh"] = &schema.Schema{
+		Type:        schema.TypeBool,
+		Optional:    true,
+		Default:     true,
+		Description: "Whether to refresh state before planning. Set to false to skip refresh. Needs the Stackweaver release after 5.192.0.",
+	}
+	r.Schema["variables"] = &schema.Schema{
+		Type:        schema.TypeMap,
+		Optional:    true,
+		Sensitive:   true,
+		Elem:        &schema.Schema{Type: schema.TypeString},
+		Description: "Run-specific Terraform input variables as HCL expressions, taking precedence over workspace variables and non-priority variable sets. Values are never read back from the API and are stored in the Terraform state. Setting variables requires permission to write the workspace's variables. Needs the Stackweaver release after 5.192.0.",
+	}
+	if isApply {
+		r.Schema["replace_addrs"] = &schema.Schema{
+			Type:        schema.TypeList,
+			Optional:    true,
+			Elem:        &schema.Schema{Type: schema.TypeString},
+			Description: "Resource instance addresses to force-replace in the apply run. Needs the Stackweaver release after 5.192.0.",
+		}
+		r.Schema["refresh_only"] = &schema.Schema{
+			Type:        schema.TypeBool,
+			Optional:    true,
+			Default:     false,
+			Description: "Whether to run in refresh-only mode, updating state without modifying infrastructure. Cannot be used with refresh = false. Needs the Stackweaver release after 5.192.0.",
+		}
+	}
+	return r
+}
+
+func workspaceRunCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	raw := diff.GetRawConfig()
+	if raw != cty.NilVal && !raw.IsNull() {
+		return validateWorkspaceRunRawConfig(raw)
+	}
+	applyArgs, ok := diff.GetOk("apply")
+	if !ok {
+		return nil
+	}
+	list, ok := applyArgs.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	if !diff.NewValueKnown("apply.0.refresh_only") || !diff.NewValueKnown("apply.0.refresh") {
+		return nil
+	}
+	block, ok := list[0].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	refreshOnly, _ := block["refresh_only"].(bool)
+	refresh := true
+	if v, ok := block["refresh"].(bool); ok {
+		refresh = v
+	}
+	if refreshOnly && !refresh {
+		return fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
+	}
+	return nil
+}
+
+func validateWorkspaceRunRawConfig(raw cty.Value) error {
+	if raw == cty.NilVal || raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute("apply") {
+		return nil
+	}
+	applyVal := raw.GetAttr("apply")
+	if applyVal.IsNull() || !applyVal.IsKnown() {
+		return nil
+	}
+	if !applyVal.Type().IsListType() && !applyVal.Type().IsTupleType() {
+		return nil
+	}
+	if applyVal.LengthInt() == 0 {
+		return nil
+	}
+	block := applyVal.Index(cty.NumberIntVal(0))
+	if block.IsNull() || !block.IsKnown() || !block.Type().IsObjectType() {
+		return nil
+	}
+	if !block.Type().HasAttribute("refresh_only") || !block.Type().HasAttribute("refresh") {
+		return nil
+	}
+	refreshOnlyVal := block.GetAttr("refresh_only")
+	refreshVal := block.GetAttr("refresh")
+	if !refreshOnlyVal.IsKnown() || !refreshVal.IsKnown() {
+		return nil
+	}
+	refreshOnly := !refreshOnlyVal.IsNull() && refreshOnlyVal.True()
+	refresh := refreshVal.IsNull() || refreshVal.True()
+	if refreshOnly && !refresh {
+		return fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
+	}
+	return nil
+}
+
+func validateWorkspaceRunApplyOptions(d *schema.ResourceData) error {
+	applyArgs, ok := d.GetOk("apply")
+	if !ok {
+		return nil
+	}
+	list, ok := applyArgs.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	block, ok := list[0].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	_, err := extractWorkspaceRunOptions(block, false)
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------

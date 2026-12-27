@@ -62,6 +62,14 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+These work with the Stackweaver release after 5.192.0:
+
+- `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and `variables` on
+  `stackweaver_workspace_run` (and `tfe_workspace_run`). Leaving them out or at their defaults keeps
+  working on older APIs; setting any of them against an older API fails with a 422. `variables`
+  values are sensitive HCL expressions that are never read back from the API and stay in Terraform
+  state, and setting them needs permission to write the workspace's variables.
+
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
 - the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,

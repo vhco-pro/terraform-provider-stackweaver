@@ -183,6 +183,34 @@ resource "stackweaver_workspace_run" "ws_run_parent" {
 
 ```
 
+With run options (needs the Stackweaver release after 5.192.0):
+
+```hcl
+resource "stackweaver_workspace_run" "targeted" {
+  workspace_id = stackweaver_workspace.parent.id
+
+  apply {
+    manual_confirm = false
+    target_addrs   = ["module.network"]
+    replace_addrs  = ["null_resource.bootstrap[0]"]
+    refresh        = false
+    variables = {
+      region = "\"eu-west-1\""
+      count  = "2"
+    }
+  }
+
+  destroy {
+    manual_confirm = false
+    target_addrs   = ["module.network"]
+    refresh        = false
+    variables = {
+      region = "\"eu-west-1\""
+    }
+  }
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -204,6 +232,33 @@ Both `apply` and `destroy` block supports:
 * `wait_for_run` - (Optional) Whether or not to wait for a run to reach completion before considering this a success. When set to `false`, the provider considers the `stackweaver_workspace_run` resource to have been created immediately after the run has been queued. When set to `true`, the provider waits for a successful apply on the target workspace to have applied successfully (or if it resulted in a no-change plan). Defaults to `true`.
 * `message` - (Optional) A custom message to associate with the run. If omitted, the default run message is used. Defaults to `Triggered by stackweaver_workspace_run resource via terraform-provider-tfe on <date>`.
 
+The following run options need the Stackweaver release after 5.192.0. Leaving them out or at their
+defaults sends the same request as before; setting any of them against an older API fails with a
+422 error. Changing any argument in `apply` or `destroy` alone updates state without starting a new
+run, matching the other block arguments. Changes to `destroy` options apply when the resource is
+destroyed.
+
+Both `apply` and `destroy` blocks support:
+
+* `target_addrs` - (Optional) List of resource or module addresses to target in the run. Only those
+  objects and their dependencies are planned and applied.
+* `refresh` - (Optional) Whether to refresh state before planning. Set to `false` to skip the
+  refresh. Defaults to `true`.
+* `variables` - (Optional, Sensitive) Map of run-specific Terraform input variables, where each
+  value is an HCL expression (quote string literals, for example `"\"eu-west-1\""` or
+  `jsonencode("eu-west-1")`). Run variables override workspace variables and non-priority variable
+  sets for that run only. Setting `variables` requires permission to write the workspace's
+  variables; without it the API refuses the run with a 403 error. Values are never read back from
+  the API: Terraform hides them in output and keeps the configured values in the Terraform state,
+  so protect your state.
+
+The `apply` block also supports:
+
+* `replace_addrs` - (Optional) List of resource instance addresses to force-replace in the apply
+  run.
+* `refresh_only` - (Optional) Whether to run in refresh-only mode, updating state without changing
+  infrastructure. Defaults to `false`. Cannot be `true` when `refresh` is `false`.
+
 
 
 ## Attributes Reference
@@ -211,3 +266,8 @@ Both `apply` and `destroy` block supports:
 In addition to all arguments above, the following attributes are exported:
 
 * `id` - The ID of the run created by this resource. Note, if the resource was created without an `apply{}` configuration block, then this ID will not refer to a real run in Stackweaver.
+
+## Import
+
+`stackweaver_workspace_run` is a lifecycle trigger with no standalone server object and does not
+support `terraform import`.

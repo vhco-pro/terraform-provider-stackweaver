@@ -1,0 +1,1243 @@
+// Copyright (c) VH & Co BV.
+// SPDX-License-Identifier: MPL-2.0
+
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/go-cty/cty"
+	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+)
+
+// workspaceRunRequest records one request the fake runs API received.
+type workspaceRunRequest struct {
+	method string
+	path   string
+	body   string
+}
+
+// workspaceRunAPI serves one workspace (ws-1 in organization acme) and its runs to go-tfe.
+type workspaceRunAPI struct {
+	mu           sync.Mutex
+	requests     []workspaceRunRequest
+	nextRun      int
+	runs         map[string]*fakeRunState
+	createStatus int
+	createDetail string
+	createTitle  string
+	readHasDrift bool
+	redactedRead bool
+}
+
+type fakeRunState struct {
+	id         string
+	status     string
+	hasChanges bool
+	isDestroy  bool
+	confirm    bool
+	attrs      map[string]any
+}
+
+func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if r.URL.Path != "/api/v2/ping" {
+		a.requests = append(a.requests, workspaceRunRequest{
+			method: r.Method,
+			path:   r.URL.Path,
+			body:   string(b),
+		})
+	}
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+
+	write := func(status int, doc any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(doc)
+	}
+
+	switch {
+	case r.URL.Path == "/api/v2/ping":
+		w.Header().Set("TFP-API-Version", "2.5")
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/workspaces/ws-1":
+		write(http.StatusOK, map[string]any{
+			"data": map[string]any{
+				"id":   "ws-1",
+				"type": "workspaces",
+				"attributes": map[string]any{
+					"name": "app",
+				},
+				"relationships": map[string]any{
+					"organization": map[string]any{
+						"data": map[string]any{"id": "acme", "type": "organizations"},
+					},
+				},
+			},
+		})
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs":
+		if a.createStatus != 0 {
+			title := a.createTitle
+			if title == "" {
+				title = http.StatusText(a.createStatus)
+			}
+			write(a.createStatus, map[string]any{
+				"errors": []any{map[string]any{
+					"status": fmt.Sprint(a.createStatus),
+					"title":  title,
+					"detail": a.createDetail,
+				}},
+			})
+			return
+		}
+		var in struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(b, &in)
+		a.nextRun++
+		id := fmt.Sprintf("run-%d", a.nextRun)
+		isDestroy, _ := in.Data.Attributes["is-destroy"].(bool)
+		refreshOnly, _ := in.Data.Attributes["refresh-only"].(bool)
+		hasChanges := true
+		status := string(tfe.RunPlanned)
+		confirm := true
+		if refreshOnly && !a.readHasDrift {
+			hasChanges = false
+			status = string(tfe.RunPlannedAndFinished)
+			confirm = false
+		}
+		if a.runs == nil {
+			a.runs = map[string]*fakeRunState{}
+		}
+		a.runs[id] = &fakeRunState{
+			id:         id,
+			status:     status,
+			hasChanges: hasChanges,
+			isDestroy:  isDestroy,
+			confirm:    confirm,
+			attrs:      in.Data.Attributes,
+		}
+		write(http.StatusCreated, map[string]any{"data": a.runDoc(a.runs[id])})
+
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/task-stages"):
+		write(http.StatusOK, map[string]any{
+			"data": []any{},
+			"meta": map[string]any{
+				"pagination": map[string]any{
+					"current-page": 1,
+					"total-pages":  1,
+					"total-count":  0,
+				},
+			},
+		})
+
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/actions/apply"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v2/runs/")
+		id = strings.TrimSuffix(id, "/actions/apply")
+		run, ok := a.runs[id]
+		if !ok {
+			write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "Not Found"}}})
+			return
+		}
+		run.status = string(tfe.RunApplied)
+		run.confirm = false
+		w.WriteHeader(http.StatusAccepted)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/runs/"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v2/runs/")
+		run, ok := a.runs[id]
+		if !ok {
+			write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "Not Found"}}})
+			return
+		}
+		write(http.StatusOK, map[string]any{"data": a.runDoc(run)})
+
+	default:
+		write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "Not Found"}}})
+	}
+}
+
+func (a *workspaceRunAPI) runDoc(run *fakeRunState) map[string]any {
+	refresh := true
+	if v, ok := run.attrs["refresh"].(bool); ok {
+		refresh = v
+	}
+	refreshOnly, _ := run.attrs["refresh-only"].(bool)
+	attrs := map[string]any{
+		"status":       run.status,
+		"has-changes":  run.hasChanges,
+		"is-destroy":   run.isDestroy,
+		"refresh":      refresh,
+		"refresh-only": refreshOnly,
+		"actions": map[string]any{
+			"is-confirmable": run.confirm,
+		},
+	}
+	if a.redactedRead {
+		attrs["addresses-redacted"] = true
+		attrs["target-addrs"] = []string{"null_resource.redacted"}
+	} else if v, ok := run.attrs["target-addrs"]; ok {
+		attrs["target-addrs"] = v
+	}
+	if v, ok := run.attrs["replace-addrs"]; ok {
+		attrs["replace-addrs"] = v
+	}
+	// Stackweaver returns run variable keys with empty values and never returns values.
+	if rawVars, ok := run.attrs["variables"].([]any); ok {
+		var keysOnly []map[string]string
+		for _, item := range rawVars {
+			if m, ok := item.(map[string]any); ok {
+				k, _ := m["key"].(string)
+				keysOnly = append(keysOnly, map[string]string{"key": k, "value": ""})
+			}
+		}
+		attrs["variables"] = keysOnly
+	}
+	return map[string]any{
+		"id":         run.id,
+		"type":       "runs",
+		"attributes": attrs,
+		"relationships": map[string]any{
+			"workspace": map[string]any{
+				"data": map[string]any{"id": "ws-1", "type": "workspaces"},
+			},
+		},
+	}
+}
+
+func (a *workspaceRunAPI) take() []workspaceRunRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.requests
+	a.requests = nil
+	return out
+}
+
+func (a *workspaceRunAPI) runCreates() []workspaceRunRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []workspaceRunRequest
+	for _, req := range a.requests {
+		if req.method == http.MethodPost && req.path == "/api/v2/runs" {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+func startWorkspaceRunAPI(t *testing.T, api *workspaceRunAPI) ConfiguredClient {
+	t.Helper()
+	origMin, origMax := backoffMin, backoffMax
+	backoffMin, backoffMax = 1, 2
+	t.Cleanup(func() {
+		backoffMin, backoffMax = origMin, origMax
+	})
+
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ConfiguredClient{Client: tfeClient, Organization: "acme"}
+}
+
+// buildCtyValue converts Go maps/slices/primitives (and explicit cty.Value) into a cty.Value
+// matching ty, using null for omitted attributes.
+func buildCtyValue(t *testing.T, ty cty.Type, v any) cty.Value {
+	t.Helper()
+	if cv, ok := v.(cty.Value); ok {
+		return cv
+	}
+	if v == nil {
+		return cty.NullVal(ty)
+	}
+	switch {
+	case ty == cty.String:
+		return cty.StringVal(v.(string))
+	case ty == cty.Bool:
+		return cty.BoolVal(v.(bool))
+	case ty == cty.Number:
+		return cty.NumberVal(new(big.Float).SetInt64(int64(v.(int))))
+	case ty.IsObjectType():
+		m := v.(map[string]any)
+		vals := map[string]cty.Value{}
+		for name, at := range ty.AttributeTypes() {
+			raw, ok := m[name]
+			if !ok {
+				vals[name] = cty.NullVal(at)
+				continue
+			}
+			vals[name] = buildCtyValue(t, at, raw)
+		}
+		return cty.ObjectVal(vals)
+	case ty.IsListType():
+		elemTy := ty.ElementType()
+		switch slice := v.(type) {
+		case []string:
+			if len(slice) == 0 {
+				return cty.ListValEmpty(elemTy)
+			}
+			elems := make([]cty.Value, len(slice))
+			for i, s := range slice {
+				elems[i] = cty.StringVal(s)
+			}
+			return cty.ListVal(elems)
+		case []map[string]any:
+			if len(slice) == 0 {
+				return cty.ListValEmpty(elemTy)
+			}
+			elems := make([]cty.Value, len(slice))
+			for i, item := range slice {
+				elems[i] = buildCtyValue(t, elemTy, item)
+			}
+			return cty.ListVal(elems)
+		default:
+			t.Fatalf("unsupported list Go value %T for %s", v, ty.FriendlyName())
+		}
+	case ty.IsMapType():
+		elemTy := ty.ElementType()
+		m := v.(map[string]string)
+		if len(m) == 0 {
+			return cty.MapValEmpty(elemTy)
+		}
+		vals := make(map[string]cty.Value, len(m))
+		for k, s := range m {
+			vals[k] = cty.StringVal(s)
+		}
+		return cty.MapVal(vals)
+	default:
+		t.Fatalf("unsupported cty type %s", ty.FriendlyName())
+	}
+	return cty.NilVal
+}
+
+// workspaceRunPlan runs SDKv2 SimpleDiff for config against prior (nil for create).
+func workspaceRunPlan(t *testing.T, meta ConfiguredClient, prior *sdkterraform.InstanceState, config map[string]any) (*sdkterraform.InstanceDiff, cty.Value, error) {
+	t.Helper()
+	ctx := context.Background()
+	r := resourceTFEWorkspaceRun()
+	block := r.CoreConfigSchema()
+	ty := block.ImpliedType()
+	configVal := buildCtyValue(t, ty, config)
+
+	planState := &sdkterraform.InstanceState{RawConfig: configVal}
+	if prior != nil {
+		planState.ID = prior.ID
+		planState.Attributes = prior.Attributes
+	}
+	diff, err := r.SimpleDiff(ctx, planState, sdkterraform.NewResourceConfigShimmed(configVal, block), meta)
+	return diff, configVal, err
+}
+
+// workspaceRunApply plans and applies config against prior (nil for create).
+func workspaceRunApply(t *testing.T, meta ConfiguredClient, prior *sdkterraform.InstanceState, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	r := resourceTFEWorkspaceRun()
+	block := r.CoreConfigSchema()
+	ty := block.ImpliedType()
+
+	planDiff, configVal, err := workspaceRunPlan(t, meta, prior, config)
+	if err != nil {
+		return prior, diag.FromErr(err)
+	}
+	if planDiff == nil || planDiff.Empty() {
+		return prior, nil
+	}
+
+	priorVal := cty.NullVal(ty)
+	if prior != nil {
+		v, err := prior.AttrsAsObjectValue(ty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorVal = v
+	}
+	planState := &sdkterraform.InstanceState{RawConfig: configVal}
+	if prior != nil {
+		planState.ID = prior.ID
+		planState.Attributes = prior.Attributes
+	}
+	plannedState := planState.MergeDiff(planDiff)
+	plannedVal, err := plannedState.AttrsAsObjectValue(ty)
+	if err != nil {
+		t.Fatalf("planned value: %v", err)
+	}
+	if prior == nil {
+		m := plannedVal.AsValueMap()
+		m["id"] = cty.UnknownVal(cty.String)
+		plannedVal = cty.ObjectVal(m)
+	}
+
+	applyState, err := r.ShimInstanceStateFromValue(priorVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := schema.DiffFromValues(ctx, priorVal, plannedVal, configVal, r)
+	if err != nil {
+		t.Fatalf("apply diff: %v", err)
+	}
+	if d == nil {
+		d = &sdkterraform.InstanceDiff{Attributes: map[string]*sdkterraform.ResourceAttrDiff{}, RawConfig: configVal, RawPlan: plannedVal, RawState: priorVal}
+	}
+	for k, a := range d.Attributes {
+		a.RequiresNew = false
+		if _, ok := applyState.Attributes[k]; a.NewRemoved && !ok {
+			delete(d.Attributes, k)
+		}
+	}
+	return r.Apply(ctx, applyState, d, meta)
+}
+
+// workspaceRunDestroy runs Delete on state.
+func workspaceRunDestroy(t *testing.T, meta ConfiguredClient, state *sdkterraform.InstanceState) (*sdkterraform.InstanceState, diag.Diagnostics) {
+	t.Helper()
+	r := resourceTFEWorkspaceRun()
+	return r.Apply(context.Background(), state, &sdkterraform.InstanceDiff{Destroy: true}, meta)
+}
+
+func TestWorkspaceRunOptionsSchema(t *testing.T) {
+	p := Provider()
+	for _, name := range []string{"stackweaver_workspace_run", "tfe_workspace_run"} {
+		r, ok := p.ResourcesMap[name]
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		applyBlock := r.Schema["apply"].Elem.(*schema.Resource).Schema
+		destroyBlock := r.Schema["destroy"].Elem.(*schema.Resource).Schema
+
+		for _, blockName := range []string{"apply", "destroy"} {
+			block := applyBlock
+			if blockName == "destroy" {
+				block = destroyBlock
+			}
+
+			ta, ok := block["target_addrs"]
+			if !ok {
+				t.Fatalf("%s.%s.target_addrs is missing", name, blockName)
+			}
+			if ta.Type != schema.TypeList || !ta.Optional || ta.Required || ta.Computed || ta.ForceNew || ta.Description == "" {
+				t.Errorf("%s.%s.target_addrs schema = %+v", name, blockName, ta)
+			}
+			if elem, ok := ta.Elem.(*schema.Schema); !ok || elem.Type != schema.TypeString {
+				t.Errorf("%s.%s.target_addrs elem = %#v, want string", name, blockName, ta.Elem)
+			}
+
+			ref, ok := block["refresh"]
+			if !ok {
+				t.Fatalf("%s.%s.refresh is missing", name, blockName)
+			}
+			if ref.Type != schema.TypeBool || !ref.Optional || ref.Required || ref.Computed || ref.ForceNew || ref.Default != true || ref.Description == "" {
+				t.Errorf("%s.%s.refresh schema = %+v", name, blockName, ref)
+			}
+
+			vars, ok := block["variables"]
+			if !ok {
+				t.Fatalf("%s.%s.variables is missing", name, blockName)
+			}
+			if vars.Type != schema.TypeMap || !vars.Optional || vars.Required || vars.Computed || vars.ForceNew || !vars.Sensitive || vars.Description == "" {
+				t.Errorf("%s.%s.variables schema = %+v", name, blockName, vars)
+			}
+			if elem, ok := vars.Elem.(*schema.Schema); !ok || elem.Type != schema.TypeString {
+				t.Errorf("%s.%s.variables elem = %#v, want string", name, blockName, vars.Elem)
+			}
+		}
+
+		// apply-only attributes
+		ra, ok := applyBlock["replace_addrs"]
+		if !ok {
+			t.Fatalf("%s.apply.replace_addrs is missing", name)
+		}
+		if ra.Type != schema.TypeList || !ra.Optional || ra.Required || ra.Computed || ra.ForceNew || ra.Description == "" {
+			t.Errorf("%s.apply.replace_addrs schema = %+v", name, ra)
+		}
+		if elem, ok := ra.Elem.(*schema.Schema); !ok || elem.Type != schema.TypeString {
+			t.Errorf("%s.apply.replace_addrs elem = %#v, want string", name, ra.Elem)
+		}
+
+		ro, ok := applyBlock["refresh_only"]
+		if !ok {
+			t.Fatalf("%s.apply.refresh_only is missing", name)
+		}
+		if ro.Type != schema.TypeBool || !ro.Optional || ro.Required || ro.Computed || ro.ForceNew || ro.Default != false || ro.Description == "" {
+			t.Errorf("%s.apply.refresh_only schema = %+v", name, ro)
+		}
+
+		if _, exists := destroyBlock["replace_addrs"]; exists {
+			t.Errorf("%s.destroy must not expose replace_addrs", name)
+		}
+		if _, exists := destroyBlock["refresh_only"]; exists {
+			t.Errorf("%s.destroy must not expose refresh_only", name)
+		}
+	}
+}
+
+func TestWorkspaceRunOptionsPlanAndApplyValidation(t *testing.T) {
+	api := &workspaceRunAPI{}
+	meta := startWorkspaceRunAPI(t, api)
+
+	// refresh_only = true with refresh = false fails at plan time without contacting the API.
+	_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"refresh":        false,
+			"refresh_only":   true,
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "refresh_only") || !strings.Contains(err.Error(), "refresh") {
+		t.Fatalf("refresh_only=true with refresh=false plan error = %v, want error naming refresh_only and refresh", err)
+	}
+	if reqs := api.take(); len(reqs) != 0 {
+		t.Fatalf("plan refusal sent API requests: %+v", reqs)
+	}
+
+	// Valid combinations pass plan.
+	validCases := []struct {
+		name  string
+		apply map[string]any
+	}{
+		{
+			name:  "refresh_only with default refresh",
+			apply: map[string]any{"manual_confirm": false, "refresh_only": true},
+		},
+		{
+			name:  "refresh_only with explicit refresh true",
+			apply: map[string]any{"manual_confirm": false, "refresh_only": true, "refresh": true},
+		},
+		{
+			name:  "refresh false with default refresh_only",
+			apply: map[string]any{"manual_confirm": false, "refresh": false},
+		},
+		{
+			name:  "refresh_only with target_addrs",
+			apply: map[string]any{"manual_confirm": false, "refresh_only": true, "target_addrs": []string{"null_resource.a"}},
+		},
+		{
+			name:  "refresh_only with replace_addrs",
+			apply: map[string]any{"manual_confirm": false, "refresh_only": true, "replace_addrs": []string{"null_resource.a"}},
+		},
+		{
+			name:  "unknown refresh_only with refresh false passes plan",
+			apply: map[string]any{"manual_confirm": false, "refresh": false, "refresh_only": cty.UnknownVal(cty.Bool)},
+		},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
+				"workspace_id": "ws-1",
+				"apply":        []map[string]any{tc.apply},
+			}); err != nil {
+				t.Fatalf("expected plan to pass, got: %v", err)
+			}
+		})
+	}
+
+	// Late-resolved invalid combination at apply time fails before any API request.
+	r := resourceTFEWorkspaceRun()
+	d := schema.TestResourceDataRaw(t, r.Schema, map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []any{map[string]any{
+			"manual_confirm": false,
+			"refresh":        false,
+			"refresh_only":   true,
+			"wait_for_run":   false,
+		}},
+	})
+	if err := resourceTFEWorkspaceRunCreate(d, meta); err == nil || !strings.Contains(err.Error(), "refresh_only") {
+		t.Fatalf("apply-time refusal error = %v, want refresh_only error", err)
+	}
+	if reqs := api.take(); len(reqs) != 0 {
+		t.Fatalf("apply-time refusal sent API requests: %+v", reqs)
+	}
+
+	// Late-resolved invalid combination at update time also refuses before saving state.
+	if err := resourceTFEWorkspaceRunUpdate(d, meta); err == nil || !strings.Contains(err.Error(), "refresh_only") {
+		t.Fatalf("update-time refusal error = %v, want refresh_only error", err)
+	}
+
+	// Updating an existing resource to refresh_only=true with refresh=false fails at plan time.
+	prior, diags := workspaceRunApply(t, meta, nil, map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+		}},
+	})
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	_, _, err = workspaceRunPlan(t, meta, prior, map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+			"refresh":        false,
+			"refresh_only":   true,
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "refresh_only") || !strings.Contains(err.Error(), "refresh") {
+		t.Fatalf("update plan refusal error = %v, want error naming refresh_only and refresh", err)
+	}
+}
+
+func TestWorkspaceRunOptionsMuxedProviderSchema(t *testing.T) {
+	server, err := testAccMuxedProviders["tfe"]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range resp.Diagnostics {
+		if d.Severity == tfprotov6.DiagnosticSeverityError {
+			t.Fatalf("provider schema: %s: %s", d.Summary, d.Detail)
+		}
+	}
+	for _, resName := range []string{"stackweaver_workspace_run", "tfe_workspace_run"} {
+		rs, ok := resp.ResourceSchemas[resName]
+		if !ok {
+			t.Fatalf("resource %s missing from muxed provider schema", resName)
+		}
+		blocks := map[string]*tfprotov6.SchemaNestedBlock{}
+		for _, b := range rs.Block.BlockTypes {
+			blocks[b.TypeName] = b
+		}
+		for _, blockName := range []string{"apply", "destroy"} {
+			b, ok := blocks[blockName]
+			if !ok {
+				t.Fatalf("%s.%s block missing", resName, blockName)
+			}
+			attrs := map[string]*tfprotov6.SchemaAttribute{}
+			for _, a := range b.Block.Attributes {
+				attrs[a.Name] = a
+			}
+			v, ok := attrs["variables"]
+			if !ok || !v.Sensitive {
+				t.Errorf("%s.%s.variables must be present and sensitive in protocol schema", resName, blockName)
+			}
+			if _, ok := attrs["target_addrs"]; !ok {
+				t.Errorf("%s.%s.target_addrs missing in protocol schema", resName, blockName)
+			}
+			if _, ok := attrs["refresh"]; !ok {
+				t.Errorf("%s.%s.refresh missing in protocol schema", resName, blockName)
+			}
+			_, hasReplace := attrs["replace_addrs"]
+			_, hasRefreshOnly := attrs["refresh_only"]
+			wantApplyOnly := blockName == "apply"
+			if hasReplace != wantApplyOnly || hasRefreshOnly != wantApplyOnly {
+				t.Errorf("%s.%s replace_addrs=%v refresh_only=%v, want %v", resName, blockName, hasReplace, hasRefreshOnly, wantApplyOnly)
+			}
+		}
+	}
+}
+
+func TestWorkspaceRunOptionsWirePayloads(t *testing.T) {
+	t.Run("defaults keep stock wire bytes", func(t *testing.T) {
+		api := &workspaceRunAPI{}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   false,
+			}},
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if state.ID != "run-1" {
+			t.Fatalf("id = %q, want run-1", state.ID)
+		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("got %d run creates, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, omitted := range []string{"target-addrs", "replace-addrs", "refresh", "refresh-only", "variables"} {
+			if _, present := doc.Data.Attributes[omitted]; present {
+				t.Errorf("default create unexpectedly sent %q: %s", omitted, creates[0].body)
+			}
+		}
+	})
+
+	t.Run("empty lists and empty map omit wire keys", func(t *testing.T) {
+		api := &workspaceRunAPI{}
+		meta := startWorkspaceRunAPI(t, api)
+
+		_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   false,
+				"target_addrs":   []string{},
+				"replace_addrs":  []string{},
+				"variables":      map[string]string{},
+			}},
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("got %d run creates, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, omitted := range []string{"target-addrs", "replace-addrs", "refresh", "refresh-only", "variables"} {
+			if _, present := doc.Data.Attributes[omitted]; present {
+				t.Errorf("empty collections unexpectedly sent %q: %s", omitted, creates[0].body)
+			}
+		}
+	})
+
+	t.Run("apply options sent with exact wire keys", func(t *testing.T) {
+		api := &workspaceRunAPI{}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   false,
+				"target_addrs":   []string{"module.net", "null_resource.a"},
+				"replace_addrs":  []string{"null_resource.b[0]"},
+				"refresh":        false,
+				"variables": map[string]string{
+					"region": `"eu-west-1"`,
+					"count":  "2",
+				},
+			}},
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if state.ID != "run-1" {
+			t.Fatalf("id = %q, want run-1", state.ID)
+		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("got %d run creates, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes struct {
+					TargetAddrs  []string          `json:"target-addrs"`
+					ReplaceAddrs []string          `json:"replace-addrs"`
+					Refresh      *bool             `json:"refresh"`
+					RefreshOnly  *bool             `json:"refresh-only"`
+					Variables    []tfe.RunVariable `json:"variables"`
+				} `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		attrs := doc.Data.Attributes
+		if fmt.Sprint(attrs.TargetAddrs) != "[module.net null_resource.a]" {
+			t.Errorf("target-addrs = %v", attrs.TargetAddrs)
+		}
+		if fmt.Sprint(attrs.ReplaceAddrs) != "[null_resource.b[0]]" {
+			t.Errorf("replace-addrs = %v", attrs.ReplaceAddrs)
+		}
+		if attrs.Refresh == nil || *attrs.Refresh != false {
+			t.Errorf("refresh = %v, want false", attrs.Refresh)
+		}
+		if attrs.RefreshOnly != nil {
+			t.Errorf("refresh-only = %v, want omitted", *attrs.RefreshOnly)
+		}
+		wantVars := []tfe.RunVariable{
+			{Key: "count", Value: "2"},
+			{Key: "region", Value: `"eu-west-1"`},
+		}
+		if fmt.Sprint(attrs.Variables) != fmt.Sprint(wantVars) {
+			t.Errorf("variables = %+v, want %+v", attrs.Variables, wantVars)
+		}
+	})
+
+	t.Run("refresh_only without drift ends planned_and_finished", func(t *testing.T) {
+		api := &workspaceRunAPI{readHasDrift: false}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   true,
+				"refresh_only":   true,
+			}},
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if state.ID != "run-1" {
+			t.Fatalf("id = %q, want run-1", state.ID)
+		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("got %d run creates, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Data.Attributes["refresh-only"] != true {
+			t.Errorf("refresh-only = %v, want true", doc.Data.Attributes["refresh-only"])
+		}
+		if _, present := doc.Data.Attributes["refresh"]; present {
+			t.Errorf("refresh should be omitted when default true: %s", creates[0].body)
+		}
+	})
+
+	t.Run("refresh_only with drift confirms and applies", func(t *testing.T) {
+		api := &workspaceRunAPI{readHasDrift: true}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   true,
+				"refresh_only":   true,
+			}},
+		})
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if state.ID != "run-1" {
+			t.Fatalf("id = %q, want run-1", state.ID)
+		}
+		if api.runs["run-1"].status != string(tfe.RunApplied) {
+			t.Fatalf("run status = %q, want applied", api.runs["run-1"].status)
+		}
+	})
+
+	t.Run("destroy options sent on delete", func(t *testing.T) {
+		api := &workspaceRunAPI{}
+		meta := startWorkspaceRunAPI(t, api)
+
+		cfg := map[string]any{
+			"workspace_id": "ws-1",
+			"destroy": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   false,
+				"target_addrs":   []string{"null_resource.a"},
+				"refresh":        false,
+				"variables": map[string]string{
+					"env": `"staging"`,
+				},
+			}},
+		}
+		state, diags := workspaceRunApply(t, meta, nil, cfg)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		if creates := api.runCreates(); len(creates) != 0 {
+			t.Fatalf("destroy-only create sent %d runs, want 0", len(creates))
+		}
+
+		// Refresh of destroy-only keeps configured options and contacts no API.
+		r := resourceTFEWorkspaceRun()
+		refreshed, rdiags := r.RefreshWithoutUpgrade(context.Background(), state, meta)
+		if rdiags.HasError() {
+			t.Fatal(rdiags)
+		}
+		if reqs := api.take(); len(reqs) != 0 {
+			t.Fatalf("destroy-only refresh sent API requests: %+v", reqs)
+		}
+		if refreshed.Attributes["destroy.0.variables.env"] != `"staging"` {
+			t.Fatalf("destroy variables after refresh = %v", refreshed.Attributes)
+		}
+
+		// Plan after refresh is empty.
+		diff, _, err := workspaceRunPlan(t, meta, refreshed, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff != nil && !diff.Empty() {
+			t.Fatalf("destroy-only re-plan is not empty: %+v", diff.Attributes)
+		}
+
+		// Delete sends the destroy run with the configured options.
+		_, ddiags := workspaceRunDestroy(t, meta, refreshed)
+		if ddiags.HasError() {
+			t.Fatal(ddiags)
+		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("delete sent %d runs, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes struct {
+					IsDestroy    *bool             `json:"is-destroy"`
+					TargetAddrs  []string          `json:"target-addrs"`
+					ReplaceAddrs []string          `json:"replace-addrs"`
+					Refresh      *bool             `json:"refresh"`
+					RefreshOnly  *bool             `json:"refresh-only"`
+					Variables    []tfe.RunVariable `json:"variables"`
+				} `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		attrs := doc.Data.Attributes
+		if attrs.IsDestroy == nil || !*attrs.IsDestroy {
+			t.Errorf("is-destroy = %v, want true", attrs.IsDestroy)
+		}
+		if fmt.Sprint(attrs.TargetAddrs) != "[null_resource.a]" {
+			t.Errorf("target-addrs = %v", attrs.TargetAddrs)
+		}
+		if attrs.Refresh == nil || *attrs.Refresh != false {
+			t.Errorf("refresh = %v, want false", attrs.Refresh)
+		}
+		if len(attrs.ReplaceAddrs) != 0 || attrs.RefreshOnly != nil {
+			t.Errorf("destroy run must not send replace-addrs or refresh-only: %s", creates[0].body)
+		}
+		wantVars := []tfe.RunVariable{{Key: "env", Value: `"staging"`}}
+		if fmt.Sprint(attrs.Variables) != fmt.Sprint(wantVars) {
+			t.Errorf("variables = %+v, want %+v", attrs.Variables, wantVars)
+		}
+	})
+}
+
+func TestWorkspaceRunOptionsLifecycleAndNoopUpdate(t *testing.T) {
+	const canary = `"secret-canary-value-99"`
+	api := &workspaceRunAPI{redactedRead: true}
+	meta := startWorkspaceRunAPI(t, api)
+
+	initial := map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+			"target_addrs":   []string{`null_resource.a["k"]`},
+			"replace_addrs":  []string{"null_resource.b[0]"},
+			"refresh":        false,
+			"variables": map[string]string{
+				"token": canary,
+			},
+		}},
+	}
+	state, diags := workspaceRunApply(t, meta, nil, initial)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	// Refresh reads the run (where the API redacts addresses and returns empty variable values),
+	// and state preserves the configured options and variable values.
+	r := resourceTFEWorkspaceRun()
+	refreshed, rdiags := r.RefreshWithoutUpgrade(context.Background(), state, meta)
+	if rdiags.HasError() {
+		t.Fatal(rdiags)
+	}
+	if refreshed.Attributes["apply.0.variables.token"] != canary {
+		t.Fatalf("variables.token after refresh = %q, want configured value kept", refreshed.Attributes["apply.0.variables.token"])
+	}
+	if refreshed.Attributes["apply.0.target_addrs.0"] != `null_resource.a["k"]` {
+		t.Fatalf("target_addrs.0 after refresh = %q, want configured address kept", refreshed.Attributes["apply.0.target_addrs.0"])
+	}
+
+	// Re-plan after refresh is empty.
+	diff, _, err := workspaceRunPlan(t, meta, refreshed, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff != nil && !diff.Empty() {
+		t.Fatalf("re-plan after refresh is not empty: %+v", diff.Attributes)
+	}
+
+	// Changing run options alone plans an in-place update (no replacement) and starts NO new run.
+	api.take()
+	changed := map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+			"target_addrs":   []string{"null_resource.c"},
+			"refresh":        true,
+			"refresh_only":   true,
+			"variables": map[string]string{
+				"token": `"rotated-secret"`,
+			},
+		}},
+	}
+	diff, _, err = workspaceRunPlan(t, meta, refreshed, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff == nil || diff.Empty() {
+		t.Fatal("expected an in-place state update diff when changing run options")
+	}
+	if diff.RequiresNew() {
+		t.Fatalf("changing run options must not force replacement: %+v", diff.Attributes)
+	}
+
+	updated, udiags := workspaceRunApply(t, meta, refreshed, changed)
+	if udiags.HasError() {
+		t.Fatal(udiags)
+	}
+	if creates := api.runCreates(); len(creates) != 0 {
+		t.Fatalf("updating run options started %d new runs, want 0", len(creates))
+	}
+	if updated.ID != state.ID {
+		t.Fatalf("id changed from %q to %q on update", state.ID, updated.ID)
+	}
+
+	// Plan after update is empty.
+	diff, _, err = workspaceRunPlan(t, meta, updated, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff != nil && !diff.Empty() {
+		t.Fatalf("plan after update is not empty: %+v", diff.Attributes)
+	}
+
+	// Removing all run options plans an in-place update with no new run, then an empty plan.
+	api.take()
+	removed := map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+		}},
+	}
+	cleared, cdiags := workspaceRunApply(t, meta, updated, removed)
+	if cdiags.HasError() {
+		t.Fatal(cdiags)
+	}
+	if creates := api.runCreates(); len(creates) != 0 {
+		t.Fatalf("removing run options started %d new runs, want 0", len(creates))
+	}
+	diff, _, err = workspaceRunPlan(t, meta, cleared, removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff != nil && !diff.Empty() {
+		t.Fatalf("plan after removing run options is not empty: %+v", diff.Attributes)
+	}
+}
+
+func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
+	const secretCanary = "super-secret-canary-do-not-leak"
+
+	cases := []struct {
+		name   string
+		status int
+		detail string
+		want   string
+	}{
+		{
+			name:   "403 missing variable write permission",
+			status: http.StatusForbidden,
+			detail: "setting run variables requires permission to write workspace variables",
+			want:   "setting run variables requires permission to write workspace variables",
+		},
+		{
+			// go-tfe maps all 404 responses to tfe.ErrResourceNotFound ("resource not found").
+			name:   "404 workspace or route not found",
+			status: http.StatusNotFound,
+			detail: "workspace ws-1 was not found",
+			want:   "resource not found",
+		},
+		{
+			name:   "409 workspace locked",
+			status: http.StatusConflict,
+			detail: "workspace is locked by another run",
+			want:   "workspace is locked by another run",
+		},
+		{
+			name:   "413 request body too large",
+			status: http.StatusRequestEntityTooLarge,
+			detail: "request body exceeds maximum size",
+			want:   "request body exceeds maximum size",
+		},
+		{
+			name:   "422 unsupported option on older API",
+			status: http.StatusUnprocessableEntity,
+			detail: "No run was created, because it asks for options that are not supported yet: target-addrs (-target).",
+			want:   "No run was created, because it asks for options that are not supported yet: target-addrs (-target).",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &workspaceRunAPI{
+				createStatus: tc.status,
+				createDetail: tc.detail,
+			}
+			meta := startWorkspaceRunAPI(t, api)
+
+			_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+				"workspace_id": "ws-1",
+				"apply": []map[string]any{{
+					"manual_confirm": false,
+					"wait_for_run":   false,
+					"target_addrs":   []string{"null_resource.a"},
+					"variables": map[string]string{
+						"api_key": fmt.Sprintf("%q", secretCanary),
+					},
+				}},
+			})
+			if !diags.HasError() {
+				t.Fatalf("status %d produced no error", tc.status)
+			}
+			msg := fmt.Sprint(diags)
+			if !strings.Contains(msg, tc.want) {
+				t.Errorf("error %q does not contain %q", msg, tc.want)
+			}
+			if strings.Contains(msg, secretCanary) {
+				t.Errorf("error %q leaked variable value", msg)
+			}
+		})
+	}
+}
+
+// --- acceptance tests ---
+
+func TestAccStackweaverWorkspaceRun_runOptions(t *testing.T) {
+	testAccStackweaverPreCheck(t)
+
+	tfeClient, err := getClientUsingEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsName := testAccName("ws-run-opts")
+	ws, err := tfeClient.Workspaces.Create(ctx, testAccOrganization(), tfe.WorkspaceCreateOptions{
+		Name: tfe.String(wsName),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tfeClient.Workspaces.DeleteByID(ctx, ws.ID)
+	})
+	_ = createAndUploadConfigurationVersion(t, ws, tfeClient, "test-fixtures/basic-config")
+
+	const name = "stackweaver_workspace_run.test"
+	var firstRunID string
+
+	config := func(applyExtra string) string {
+		return fmt.Sprintf(`
+resource "stackweaver_workspace_run" "test" {
+  workspace_id = %q
+
+  apply {
+    manual_confirm = false
+    %s
+  }
+}
+`, ws.ID, applyExtra)
+	}
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config(`
+    refresh      = false
+    target_addrs = ["null_resource.foo"]
+    variables = {
+      example = "\"hello\""
+    }
+`),
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(name, "apply.0.refresh", "false"),
+					tfresource.TestCheckResourceAttr(name, "apply.0.target_addrs.0", "null_resource.foo"),
+					func(s *terraform.State) error {
+						id, err := testAccStateID(s, name)
+						if err != nil {
+							return err
+						}
+						firstRunID = id
+						return nil
+					},
+				),
+			},
+			{
+				Config: config(`
+    refresh      = false
+    target_addrs = ["null_resource.foo"]
+    variables = {
+      example = "\"hello\""
+    }
+`),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				// Changing a run option alone updates state without starting a new run.
+				Config: config(`
+    refresh      = true
+    refresh_only = true
+`),
+				Check: func(s *terraform.State) error {
+					id, err := testAccStateID(s, name)
+					if err != nil {
+						return err
+					}
+					if id != firstRunID {
+						return fmt.Errorf("run ID changed from %s to %s on an option-only update", firstRunID, id)
+					}
+					return nil
+				},
+			},
+			{
+				Config: config(`
+    refresh      = false
+    refresh_only = true
+`),
+				ExpectError: regexp.MustCompile(`refresh_only.*refresh`),
+			},
+		},
+	})
+}

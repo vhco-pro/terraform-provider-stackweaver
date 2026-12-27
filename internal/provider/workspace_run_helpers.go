@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"sort"
 	"time"
 
 	"github.com/hashicorp/go-tfe"
@@ -18,6 +19,12 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	runArgs := getRunArgs(d, isDestroyRun)
 	if runArgs == nil {
 		return nil
+	}
+
+	// Stackweaver delta: extract and validate run options before any backoff or API call.
+	runOpts, err := extractWorkspaceRunOptions(runArgs, isDestroyRun)
+	if err != nil {
+		return err
 	}
 
 	retryBOMin := runArgs["retry_backoff_min"].(int)
@@ -50,7 +57,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	manualConfirm := runArgs["manual_confirm"].(bool)
 	msg, _ := runArgs["message"].(string)
 
-	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, ws, msg)
+	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, ws, msg, runOpts)
 
 	if err != nil {
 		return err
@@ -148,7 +155,7 @@ func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{
 	return runArgs
 }
 
-func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string) (*tfe.Run, error) {
+func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string, opts workspaceRunOptions) (*tfe.Run, error) {
 	// In fire-and-forget mode (waitForRun=false), autoapply is set to !manualConfirm
 	// This should be intuitive, as "manual confirm" is the opposite of "auto apply"
 	//
@@ -166,6 +173,23 @@ func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDes
 
 	if message != "" {
 		runConfig.Message = tfe.String(message)
+	}
+
+	// Stackweaver delta: forward non-default run options so stock configs keep identical wire bytes.
+	if len(opts.TargetAddrs) > 0 {
+		runConfig.TargetAddrs = opts.TargetAddrs
+	}
+	if !isDestroyRun && len(opts.ReplaceAddrs) > 0 {
+		runConfig.ReplaceAddrs = opts.ReplaceAddrs
+	}
+	if !opts.Refresh {
+		runConfig.Refresh = tfe.Bool(false)
+	}
+	if !isDestroyRun && opts.RefreshOnly {
+		runConfig.RefreshOnly = tfe.Bool(true)
+	}
+	if len(opts.Variables) > 0 {
+		runConfig.Variables = opts.Variables
 	}
 
 	log.Printf("[DEBUG] Create run for workspace: %s", ws.ID)
@@ -543,3 +567,79 @@ func isCompleted(run *tfe.Run) bool {
 	_, found := applyDoneStatuses[run.Status]
 	return found
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: run options
+// ---------------------------------------------------------------------------
+
+type workspaceRunOptions struct {
+	TargetAddrs  []string
+	ReplaceAddrs []string
+	Refresh      bool
+	RefreshOnly  bool
+	Variables    []*tfe.RunVariable
+}
+
+func extractWorkspaceRunOptions(runArgs map[string]interface{}, isDestroyRun bool) (workspaceRunOptions, error) {
+	opts := workspaceRunOptions{
+		Refresh: true,
+	}
+	if v, ok := runArgs["refresh"].(bool); ok {
+		opts.Refresh = v
+	}
+	if !isDestroyRun {
+		if v, ok := runArgs["refresh_only"].(bool); ok {
+			opts.RefreshOnly = v
+		}
+		if opts.RefreshOnly && !opts.Refresh {
+			return workspaceRunOptions{}, fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
+		}
+		opts.ReplaceAddrs = stringSliceFromInterface(runArgs["replace_addrs"])
+	}
+	opts.TargetAddrs = stringSliceFromInterface(runArgs["target_addrs"])
+	opts.Variables = runVariablesFromInterface(runArgs["variables"])
+	return opts, nil
+}
+
+func stringSliceFromInterface(raw interface{}) []string {
+	items, ok := raw.([]interface{})
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func runVariablesFromInterface(raw interface{}) []*tfe.RunVariable {
+	m, ok := raw.(map[string]interface{})
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]*tfe.RunVariable, 0, len(keys))
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok {
+			out = append(out, &tfe.RunVariable{Key: k, Value: v})
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------
