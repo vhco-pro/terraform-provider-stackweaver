@@ -90,7 +90,7 @@ The following arguments are supported:
 * `token` - (Optional, Sensitive, Write-only) Token or password. Required with `token`.
 * `private_key` - (Optional, Sensitive, Write-only) SSH private key. Required with `ssh_key`, unless `generate_key` is `true`.
 * `passphrase` - (Optional, Sensitive, Write-only) Passphrase of `private_key`. Stackweaver decrypts the key with it once and does not store it.
-* `credential_version` - (Optional) Change this number to send `token`, or `private_key` and `passphrase`, again.
+* `credential_version` - (Optional) Change this number to send `token`, or `private_key` and `passphrase`, again. Required when setting `generate_key = false` with a private key on an imported SSH connection.
 * `generate_key` - (Optional) Whether Stackweaver generates the SSH key, so that the private key never leaves it. Defaults to `false`. Turning it on for a connection with a key of your own replaces the connection.
 * `known_hosts` - (Optional) OpenSSH `known_hosts` lines with the server's host keys. Required with an SSH address, except for `github.com`, `gitlab.com`, `bitbucket.org` and `ssh.dev.azure.com` on port 22, whose keys Stackweaver fills in. Compare the fingerprints with the ones the server's administrator publishes.
 * `ca_certificate` - (Optional) PEM certificates of the authority that signed an HTTPS server's certificate. Removing it removes the authority.
@@ -120,5 +120,6 @@ Import a connection by organization name and connection ID:
 terraform import stackweaver_vcs_connection.git my-org-name/0b8f8c1e-3d0f-4a55-9a0e-2f6d1c7b9e11
 ```
 
-The credential, `test_repository` and `generate_key` are not imported. Set `credential_version` when configuring
-`generate_key = false` with a private key on an imported SSH connection. The next apply sends the credential.
+The credential, `test_repository` and `generate_key` are not imported. Set `credential_version` and
+`test_repository` to send a configured token or private key on the next apply. A credential version
+is required when setting `generate_key = false` with a private key on an imported SSH connection.

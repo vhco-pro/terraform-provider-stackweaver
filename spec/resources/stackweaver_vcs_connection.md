@@ -26,14 +26,14 @@ resource in `internal/provider/resource_stackweaver_vcs_connection.go`.
 
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
-| `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | A trailing slash is ignored when comparing URLs. `name` is `account_name` on the wire. |
+| `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | The API cannot update these fields in place. A trailing slash is ignored when comparing URLs. `name` is `account_name` on the wire. |
 | `username` | string | Optional+Computed | - | `git` with `token` | no | |
 | `token`, `private_key`, `passphrase` | string | Optional | - | - | write-only | sent on create and when `credential_version` changes |
 | `credential_version` | int | Optional | - | - | no | Local. Required when setting `generate_key = false` with a private key on an imported SSH connection. |
 | `generate_key` | bool | Optional+Computed | `false` to `true` | `false`; null after an import | no | the API stages a generated key on an update, so turning it on replaces |
 | `known_hosts` | string | Optional+Computed | - | built-in keys of four hosts | no | compared by marker, type and key |
 | `ca_certificate` | string | Optional | - | - | no | compared by certificate; removal sends null |
-| `test_repository` | string | Optional | - | - | no | Required when creating without a generated key and when updating connection settings. |
+| `test_repository` | string | Optional | - | - | no | Required when creating without a generated key and when updating connection settings. The provider omits it when creating a connection that generates its key. |
 | `id`, `public_key`, `verified_at` | string | Computed | - | - | no | `verified_at` is null until a test passed |
 | `capabilities` | list(string) | Computed | - | - | no | |
 

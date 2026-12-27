@@ -367,13 +367,17 @@ func (r *resourceStackweaverVCSConnection) ModifyPlan(ctx context.Context, req r
 	if len(resp.RequiresReplace) != 0 {
 		return
 	}
-	if state.GenerateKey.IsNull() && plan.GenerateKey.Equal(types.BoolValue(false)) &&
-		plan.AuthMethod.ValueString() == stackweaver.GitAuthSSHKey && !config.PrivateKey.IsNull() && plan.CredentialVersion.IsNull() {
-		resp.Diagnostics.AddAttributeError(path.Root("credential_version"), "Credential version required",
-			"Set credential_version to send the private key when setting generate_key to false on an imported connection.")
-	}
+	validateVCSConnectionCredentialVersion(plan, state, config, &resp.Diagnostics)
 	if _, changed := vcsConnectionUpdateOptions(plan, state, config); changed && plan.TestRepository.IsNull() {
 		addVCSConnectionTestRepositoryError(&resp.Diagnostics)
+	}
+}
+
+func validateVCSConnectionCredentialVersion(plan, state, config modelStackweaverVCSConnectionResource, diags *diag.Diagnostics) {
+	if state.GenerateKey.IsNull() && plan.GenerateKey.Equal(types.BoolValue(false)) &&
+		plan.AuthMethod.ValueString() == stackweaver.GitAuthSSHKey && !config.PrivateKey.IsNull() && plan.CredentialVersion.IsNull() {
+		diags.AddAttributeError(path.Root("credential_version"), "Credential version required",
+			"Set credential_version to send the private key when setting generate_key to false on an imported connection.")
 	}
 }
 
@@ -396,7 +400,10 @@ func vcsConnectionUpdateOptions(plan, state, config modelStackweaverVCSConnectio
 	}
 	o.Username = changed(plan.Username, state.Username)
 	if !plan.KnownHosts.IsNull() {
-		o.KnownHosts = changed(plan.KnownHosts, state.KnownHosts)
+		hostKeys := changed(plan.KnownHosts, state.KnownHosts)
+		if hostKeys != nil && trustedHostKeys(*hostKeys) != trustedHostKeys(state.KnownHosts.ValueString()) {
+			o.KnownHosts = hostKeys
+		}
 	}
 	o.CACertificate = changed(plan.CACertificate, state.CACertificate)
 	if (!plan.CredentialVersion.IsUnknown() && !plan.CredentialVersion.Equal(state.CredentialVersion)) ||
@@ -414,8 +421,12 @@ func vcsConnectionUpdateOptions(plan, state, config modelStackweaverVCSConnectio
 func addVCSConnectionWriteError(diags *diag.Diagnostics, summary string, err error, options stackweaver.VCSGitConnectionOptions) {
 	var secrets []string
 	for _, secret := range []*string{options.Token, options.PrivateKey, options.Passphrase} {
-		if secret != nil && *secret != "" {
-			secrets = append(secrets, *secret)
+		if secret == nil || *secret == "" {
+			continue
+		}
+		secrets = append(secrets, *secret)
+		if trimmed := strings.TrimSpace(*secret); trimmed != "" && trimmed != *secret {
+			secrets = append(secrets, trimmed)
 		}
 	}
 	if options.PrivateKey != nil {
@@ -507,6 +518,10 @@ func (r *resourceStackweaverVCSConnection) Update(ctx context.Context, req resou
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	validateVCSConnectionCredentialVersion(plan, state, config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
