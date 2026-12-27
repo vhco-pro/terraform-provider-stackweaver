@@ -63,7 +63,9 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   the other objects with `stackweaver_effective_settings`, which covers only workspaces, job
   templates, inventory sources and inventories (`routes/routes.go:552-555` at `70610744d`). Each
   selection is changed where its `level` says it is made, inherited ones follow their parent, and
-  before the old binding is deleted each recorded selection must read the new binding's id. Terraform
+  before the old binding is deleted each recorded selection must read the new binding's id, and right
+  before the delete all consumers are checked again to confirm nothing selects the old binding while
+  selections stay unchanged during the switch. Terraform
   changes the selections of workspaces, projects, organizations, job templates, inventory sources and
   VCS inventories (`identity_binding_id` on each).
 - **Workspace pool move:** the API refuses a binding of another pool than the workspace runs on, and a

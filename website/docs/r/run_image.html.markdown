@@ -53,7 +53,7 @@ source that selected it, and each of them falls back to the image of the next le
 default. Changing `kind` or `organization` deletes the image through its replacement in the same way.
 
 To move selections to a new image of the same `kind` in the same organization without that
-fallback:
+fallback, let nobody change selections during the switch:
 
 1. Record every selection of the old image before you change anything:
    * Projects and organizations: read their selection directly, as `tofu_run_image_id` or
@@ -80,7 +80,11 @@ fallback:
    new image's ID, at the same `level` as before, not just
    something other than the old one: an empty value, a default or another image means that consumer
    would run in a different image.
-5. Remove the old image's block, and apply.
+5. Right before the delete, check every project, organization, workspace, job template and
+   inventory source again (not only the ones recorded in step 1) to confirm that nothing selects
+   the old image: deleting it clears every selection that exists at that moment, so keep
+   selections unchanged during the switch.
+6. Remove the old image's block, and apply.
 
 A change of `kind` or `organization` cannot keep the selections: a consumer selects only an image of
 its own organization, and a workspace only a `tofu` image, a job template or inventory source only an

@@ -61,7 +61,9 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   `ansible-run-image-id`), and workspaces, job templates and inventory sources with
   `stackweaver_effective_settings`, which covers only workspaces, job templates, inventory sources and
   inventories (`routes/routes.go:552-555`). Before the old image is deleted, each recorded selection
-  is read again and must be the new image's id, not merely another value. The `level`
+  is read again and must be the new image's id, not merely another value, and right before the delete
+  all consumers are checked again to confirm nothing selects the old image while selections stay
+  unchanged during the switch. The `level`
   `stackweaver_effective_settings` reports separates a direct selection, changed on the object
   itself, from an inherited one (`project` or `organization`), which follows the parent's change and
   is only verified.
