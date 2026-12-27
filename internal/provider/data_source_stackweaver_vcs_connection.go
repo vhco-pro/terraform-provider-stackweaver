@@ -40,6 +40,7 @@ type modelStackweaverVCSConnection struct {
 	AccountName    types.String `tfsdk:"account_name"`
 	AccountType    types.String `tfsdk:"account_type"`
 	InstallationID types.String `tfsdk:"installation_id"`
+	HealthStatus   types.String `tfsdk:"health_status"`
 }
 
 func (d *dataSourceStackweaverVCSConnection) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -77,6 +78,10 @@ func (d *dataSourceStackweaverVCSConnection) Schema(_ context.Context, _ datasou
 				Optional:    true,
 				Computed:    true,
 				Description: "Installation id of the connection. Set instead of `vcs_provider` and `account_name`.",
+			},
+			"health_status": schema.StringAttribute{
+				Computed:    true,
+				Description: "Health of the connection: `healthy`, `degraded`, `exhausted`, `failing` or `unknown`. Null when the Stackweaver server does not report it.",
 			},
 		},
 	}
@@ -192,6 +197,7 @@ func platformVCSConnectionState(cfg modelStackweaverVCSConnection, organization 
 		AccountName:    types.StringValue(found.AccountName),
 		AccountType:    types.StringValue(found.AccountType),
 		InstallationID: types.StringValue(found.InstallationID),
+		HealthStatus:   types.StringPointerValue(found.HealthStatus),
 	}
 	if !cfg.AccountName.IsNull() && !cfg.AccountName.IsUnknown() {
 		state.AccountName = cfg.AccountName

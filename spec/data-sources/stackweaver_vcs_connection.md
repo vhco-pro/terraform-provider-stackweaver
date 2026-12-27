@@ -32,11 +32,12 @@ runs in the provider (`platformFindVCSConnection`).
 | `installation_id` | string | Optional+Computed | - | - | no | instead of `vcs_provider` and `account_name` |
 | `id` | string | Computed | - | - | no | the connection id |
 | `account_type` | string | Computed | - | - | no | |
+| `health_status` | string | Computed | - | - | no | the API member `health-status`; null when the server does not report it |
 
 ## Wire contract
 
 - **Read:** `GET /organizations/:name/vcs-connections`, every connection on one page, snake_case
-  attributes `provider`, `account_name`, `account_type`, `installation_id`.
+  attributes `provider`, `account_name`, `account_type`, `installation_id`, and the read-only `health-status`.
 - Arguments must name exactly one lookup: `vcs_provider` with `account_name`, or `installation_id`.
   Anything else is a configuration error, before any request.
 - No match is an error; several matches are an error listing them.
@@ -49,6 +50,9 @@ runs in the provider (`platformFindVCSConnection`).
 2. Unit tests: case-insensitive match; two connections with the same account name on different
    providers resolved by `vcs_provider`; an ambiguous match listing both; no match; the schema passes
    the framework's `ValidateImplementation` (no reserved attribute name).
+
+3. `health_status` is the value the API reports, and null when the API omits it
+   (`TestVCSConnectionDataSourceHealthStatus`).
 
 ## Runtime criterion
 
