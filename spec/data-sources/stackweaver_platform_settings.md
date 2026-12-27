@@ -30,6 +30,7 @@ deployment block the operator configures for the whole installation.
 | `deployment` | object | Computed | - | - | no | see below |
 | `deployment.images_allowed_registries` | list(string) | Computed | - | - | no | null when the API sends null |
 | `deployment.hosted_default_max_concurrent_jobs` | int | Computed | - | - | no | 0 for unlimited |
+| `deployment.provider_lock_mode_default` | string | Computed | - | - | no | null when the server does not report it |
 | `deployment.run_timeout_default` / `sync_timeout` | int | Computed | - | - | no | seconds |
 | `deployment.job_log_max_bytes` / `cache_size_limit` | int | Computed | - | - | no | bytes |
 | `deployment.runner_rate_limit` / `job_rate_limit` | object | Computed | - | - | no | `{ rps, burst }` |

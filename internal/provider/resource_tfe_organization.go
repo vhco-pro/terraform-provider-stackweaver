@@ -357,14 +357,14 @@ func resourceTFEOrganizationDelete(d *schema.ResourceData, meta interface{}) err
 // Stackweaver delta: native organization settings
 // ---------------------------------------------------------------------------
 //
-// The nine settings below are not part of the TFE API. They travel in one native
+// The ten settings below are not part of the TFE API. They travel in one native
 // PATCH /organizations/:name after the go-tfe create or update (nativePatch, native_seam.go), to the
 // name go-tfe returned, and are read with a native GET after every read (nativeRead). They are
 // Optional and Computed with no default, so a configuration that does not name them, a TFE
 // configuration included, plans no change; removing one from the configuration keeps the server
 // value. A configuration resets one by setting its reset value: 0 for run_timeout and
 // cache_size_limit, "" for the run images, the identity binding, the default OpenTofu version
-// (sent as null, the API's clear) and the ad hoc module list.
+// (sent as null, the API's clear) and the ad hoc module list, and "inherit" for the provider lock mode.
 
 // organizationTFEAttributes are the attributes go-tfe's update sends.
 var organizationTFEAttributes = []string{
@@ -389,6 +389,7 @@ var organizationNativeSettings = []struct {
 	{"cache_size_limit", "cache-size-limit", schema.TypeInt},
 	{"ansible_job_retention_days", "ansible-job-retention-days", schema.TypeInt},
 	{"ansible_adhoc_modules", "ansible-adhoc-modules", schema.TypeString},
+	{"provider_lock_mode", "provider-lock-mode", schema.TypeString},
 }
 
 // organizationNativeSchema returns the schema of the native settings.
@@ -441,6 +442,12 @@ func organizationNativeSchema() map[string]*schema.Schema {
 			Type:     schema.TypeString,
 			Optional: true,
 			Computed: true,
+		},
+		"provider_lock_mode": {
+			Type:         schema.TypeString,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.StringInSlice([]string{"inherit", "update", "readonly"}, false),
 		},
 	}
 }

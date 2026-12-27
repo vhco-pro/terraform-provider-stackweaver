@@ -1355,12 +1355,13 @@ func hasAutoDestroyAtChange(d *schema.ResourceData) bool {
 // Stackweaver delta: native workspace settings
 // ---------------------------------------------------------------------------
 //
-// The three settings below are not part of the TFE API. They travel in one native
+// The four settings below are not part of the TFE API. They travel in one native
 // PATCH /workspaces/:id after the go-tfe create or update (nativePatch, native_seam.go) and are
 // read with a native GET after every read (nativeRead). They are Optional and Computed with no
 // default, so a configuration that does not name them, a TFE configuration included, plans no
 // change; removing one from the configuration keeps the server value. A configuration resets one
-// to inherit from the project by setting "" or, for run_timeout, 0. The API omits a run-timeout of
+// to inherit from the project by setting "" or, for run_timeout, 0, and for provider_lock_mode
+// "inherit". The API omits a run-timeout of
 // 0, which reads as 0.
 
 // workspaceNativeSettings maps each native setting to its wire key and type.
@@ -1371,6 +1372,7 @@ var workspaceNativeSettings = []struct {
 	{"run_timeout", "run-timeout", schema.TypeInt},
 	{"run_image_id", "run-image-id", schema.TypeString},
 	{"identity_binding_id", "identity-binding-id", schema.TypeString},
+	{"provider_lock_mode", "provider-lock-mode", schema.TypeString},
 }
 
 // workspaceNativeSchema returns the schema of the native settings.
@@ -1391,6 +1393,12 @@ func workspaceNativeSchema() map[string]*schema.Schema {
 			Type:     schema.TypeString,
 			Optional: true,
 			Computed: true,
+		},
+		"provider_lock_mode": {
+			Type:         schema.TypeString,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.StringInSlice([]string{"inherit", "readonly"}, false),
 		},
 	}
 }

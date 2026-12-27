@@ -183,6 +183,7 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewPlatformAdminsDataSource,
 		NewPlatformSettingsDataSource,
 		NewVCSConnectionDataSource,
+		NewVCSConnectionHealthDataSource,
 		NewWorkItemDataSource,
 		NewWorkItemsDataSource,
 		NewRunPlacementDataSource,
@@ -251,6 +252,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewPlatformAdminResource,
 		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
 		NewGitCredentialResource,
+		// Generic Git connections (stackweaver_* only, no tfe_ alias).
+		NewVCSConnectionResource,
 	}
 }
 

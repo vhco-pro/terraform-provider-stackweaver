@@ -69,6 +69,7 @@ value.
 - `cache_size_limit` (Number) The organization's cache size limit in bytes, `0` or more. Reset value: `0`, the deployment's limit. A limit above the deployment's ceiling needs a platform administrator token.
 - `default_terraform_version` (String) The OpenTofu version the organization's workspaces use when neither the workspace nor its project sets one. Reset value: `""`, which clears it back to the installation default.
 - `identity_binding_id` (String) The ID of the identity binding the organization's runs and jobs use. Reset value: `""`, the platform identity.
+- `provider_lock_mode` (String) Whether the organization's OpenTofu runs use only the committed `.terraform.lock.hcl`: `readonly` requires it and `update` lets runs change it. A project or workspace can add the requirement and not remove it. Reset value: `inherit`, the mode of the installation.
 - `run_timeout` (Number) The run timeout in seconds, from `0` to `86400`, that workspaces and job templates inherit when they and their project set none. Reset value: `0`, the deployment's timeout.
 - `tofu_run_image_id` (String) The ID of the run image the organization's OpenTofu runs run in. Reset value: `""`, the deployment's image.
 

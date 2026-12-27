@@ -64,6 +64,7 @@ type modelTFEProject struct {
 	RunTimeout        types.Int64  `tfsdk:"run_timeout"`
 	TofuRunImageID    types.String `tfsdk:"tofu_run_image_id"`
 	AnsibleRunImageID types.String `tfsdk:"ansible_run_image_id"`
+	ProviderLockMode  types.String `tfsdk:"provider_lock_mode"`
 	IdentityBindingID types.String `tfsdk:"identity_binding_id"`
 
 	AnsibleImageCollections types.Set `tfsdk:"ansible_image_collections"`
@@ -493,12 +494,12 @@ func (r *resourceTFEProject) ImportState(ctx context.Context, req resource.Impor
 // Stackweaver delta: native project settings
 // ---------------------------------------------------------------------------
 //
-// The six settings below are not part of the TFE API. They travel in one native
+// The seven settings below are not part of the TFE API. They travel in one native
 // PATCH /projects/:id after the go-tfe create or update (nativePatch, native_seam.go) and are read
 // with a native GET after every read (nativeRead). They are Optional and Computed with no default,
 // so a configuration that does not name them, a TFE configuration included, plans no change;
 // removing one from the configuration keeps the server value. A configuration resets one to
-// inherit from the organization by setting "" or, for run_timeout, 0. The image collections are the
+// inherit from the organization by setting "" or, for run_timeout, 0, and for provider_lock_mode "inherit". The image collections are the
 // project's own, and an empty set clears them.
 
 // collectionNameRegexp is a collection's full name as Stackweaver accepts it.
@@ -527,6 +528,13 @@ func projectNativeSchema() map[string]schema.Attribute {
 		"tofu_run_image_id":    str(`The run image of the project's OpenTofu runs; "" inherits from the organization.`),
 		"ansible_run_image_id": str(`The run image of the project's Ansible jobs; "" inherits from the organization.`),
 		"identity_binding_id":  str(`The identity binding the project's runs and jobs use; "" inherits from the organization.`),
+		"provider_lock_mode": schema.StringAttribute{
+			Description:   "Whether the project's OpenTofu runs use only the committed provider lock file: readonly, or inherit from the organization.",
+			Optional:      true,
+			Computed:      true,
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			Validators:    []validator.String{stringvalidator.OneOf("inherit", "readonly")},
+		},
 		"ansible_image_collections": schema.SetAttribute{
 			Description:   "The collections, each written namespace.name, that the project's Ansible jobs take from the job image instead of from the repository's requirements. At most 50; an empty set clears them.",
 			ElementType:   types.StringType,
@@ -610,6 +618,7 @@ func projectNativeValues(m *modelTFEProject) []projectNativeSetting {
 		{key: "tofu_run_image_id", wire: "tofu-run-image-id", str: &m.TofuRunImageID},
 		{key: "ansible_run_image_id", wire: "ansible-run-image-id", str: &m.AnsibleRunImageID},
 		{key: "identity_binding_id", wire: "identity-binding-id", str: &m.IdentityBindingID},
+		{key: "provider_lock_mode", wire: "provider-lock-mode", str: &m.ProviderLockMode},
 		{key: "ansible_image_collections", wire: "ansible-image-collections", set: &m.AnsibleImageCollections},
 	}
 }
