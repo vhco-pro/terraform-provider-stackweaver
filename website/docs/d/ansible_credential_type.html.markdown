@@ -11,7 +11,8 @@ description: |-
 Use this data source to read a custom Ansible credential type by its name within an organization. A
 credential type holds no secret.
 
-This is a native Stackweaver data source with no Terraform Enterprise equivalent.
+This is a native Stackweaver data source with no Terraform Enterprise equivalent. It needs Stackweaver 5.191.0
+or later.
 
 ## Example Usage
 

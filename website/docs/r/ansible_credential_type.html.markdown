@@ -12,7 +12,8 @@ Manages a custom Ansible credential type: the fields a credential of the type ha
 values reach a job, as environment variables, extra variables and files. The two documents have the
 format of AWX, so the inputs and injectors of an AWX credential type can be used as they are.
 
-This is a native Stackweaver resource with no Terraform Enterprise equivalent.
+This is a native Stackweaver resource with no Terraform Enterprise equivalent. It needs Stackweaver 5.191.0 or
+later.
 
 ## Example Usage
 

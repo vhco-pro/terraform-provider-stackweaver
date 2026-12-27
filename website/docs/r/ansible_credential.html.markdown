@@ -209,7 +209,8 @@ The following arguments are supported:
   `gcp`, `vmware`, `registry`, `custom`. Immutable - changing it forces a new credential. Any other value fails
   at apply with the API's error.
 * `credential_type_id` - (Optional) ID of the `stackweaver_ansible_credential_type` of a `custom`
-  credential, which requires it. Changing this forces a new credential.
+  credential, which requires it. Changing this forces a new credential. Custom credentials need Stackweaver
+  5.191.0 or later.
 * `inputs` - (Optional) Values of the custom type's fields that are not secret, as a map by field ID. Write
   `true` or `false` for a boolean field. A field left out has its default, or no value.
 * `secret_inputs` - (Optional, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral/write-only)) Values

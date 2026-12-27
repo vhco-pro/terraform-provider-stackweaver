@@ -118,7 +118,7 @@ The following arguments are supported:
   show output from Terraform runs using the enhanced UI when available.
   Defaults to `true`. Setting this to `false` ensures that all runs in this
   workspace will display their output as text logs.
-* `ssh_key_id` - (Optional) The ID of an SSH key to assign to the workspace.
+* `ssh_key_id` - (Optional) The ID of an SSH key to assign to the workspace. An organization or team-scoped API key needs [Admin permission](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin) to set, change or remove it.
 * `tag_names` - (Optional) A list of tag names for this workspace. Note that tags must only contain lowercase letters, numbers, colons, or hyphens.
 * `ignore_additional_tag_names` - (Optional) Explicitly ignores `tag_names`
 _not_ defined by config so they will not be overwritten by the configured

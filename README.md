@@ -102,6 +102,11 @@ older API. The changed-only updates of `stackweaver_ansible_schedule`,
 `stackweaver_ansible_job_template_variable` and `stackweaver_ansible_notification_template` rely on
 that release writing only the attributes it receives.
 
+Custom Ansible credential types work with Stackweaver 5.191.0 and later, whose API image is 0.17.272:
+`stackweaver_ansible_credential_type` with its data source, and `credential_type_id`, `inputs`,
+`secret_inputs` and `secret_inputs_version` on `stackweaver_ansible_credential`. `secret_inputs` is
+write-only and needs Terraform or OpenTofu 1.11 or later.
+
 The inventory project works with Stackweaver 5.152.7 and later, whose API image is 0.17.164:
 `project_id` on `stackweaver_ansible_inventory` and its data source is read from the inventory, so
 importing an inventory plans no change when the configuration names its project or leaves
@@ -352,6 +357,15 @@ An omitted `hostname_var` on `stackweaver_ansible_inventory_source` is now chose
 stores `auto` for a new AWS, Azure or GCP source. Earlier providers from 0.11.0 sent `public_ip`, and planned
 to change a source that had another address. Existing sources keep the address they have and plan no change.
 Set `hostname_var = "public_ip"` on a new source whose hosts you reach at their public address.
+
+### Upgrading Stackweaver to 5.191.0: API keys with Admin
+
+If the provider signs in with an organization or team-scoped API key, check the key's permission before you
+upgrade Stackweaver to 5.191.0. From that release a key needs Admin to change the organization, its members,
+teams and tokens, Git credentials, SSH keys, cloud identities and agent pools. An apply with a Write key fails
+with a 403 on those resources. The permission of a key cannot be edited, so create an Admin key and delete the
+old one. The provider's documentation
+[lists the resources](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin).
 
 ### Upgrading from 0.23.x and earlier: the source of a VCS inventory
 
