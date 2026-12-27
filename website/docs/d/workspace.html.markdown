@@ -50,6 +50,11 @@ In addition to all arguments above, the following attributes are exported:
 * `operations` - Indicates whether the workspace is using remote execution mode. Set to `false` to switch execution mode to local. `true` by default.
 * `plan_duration_average` - The average duration of plans for this workspace.
 * `policy_check_failures` - The number of policy check failures from the latest run.
+* `plan_scan_mode` - The workspace's plan security scan mode: `off`, `advisory` or `mandatory`.
+* `plan_scan_scanners` - The set of scanners the workspace's plans run, `trivy` and `checkov`.
+* `plan_scan_severity_threshold` - The lowest severity that fails a plan scan.
+* `plan_scan_checkov_severity` - The severity given to every Checkov finding.
+* `plan_scan_ignored_rules` - The set of rule IDs the plan scans ignore.
 * `project_id` - ID of the workspace's project
 * `project_remote_state` – (Optional) Whether the workspace should allow all workspaces in the project to access its state data during runs. If false, then only specifically approved workspaces can access its state (determined by the `remote_state_consumer_ids` argument). Cannot be true if `global_remote_state` is true.
 * `queue_all_runs` - Indicates whether the workspace will automatically perform runs

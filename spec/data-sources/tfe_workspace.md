@@ -50,6 +50,8 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
 | `vcs_repo` | list(object) | Computed | - | - | no | `{identifier, branch, ingress_submodules, oauth_token_id, tags_regex, github_app_installation_id}` |
 | `setting_overwrites`, `permissions`, `actions` | map(bool) | Computed | - | - | no | inherited-setting flags / caller permissions / available actions |
 | `created_at`, `updated_at` | string | Computed | - | - | no | RFC3339 |
+| `plan_scan_mode`, `plan_scan_severity_threshold`, `plan_scan_checkov_severity` | string | Computed | - | - | no | Stackweaver plan security scan settings, from the native read |
+| `plan_scan_scanners`, `plan_scan_ignored_rules` | set(string) | Computed | - | - | no | Stackweaver plan security scan settings, from the native read |
 
 ## Wire contract
 
@@ -57,6 +59,9 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
   `GET /organizations/:org/workspaces/:name?include=effective_tag_bindings`; falls back to
   `Workspaces.Read` on `ErrInvalidIncludeValue`. Remote-state consumers via
   `readWorkspaceStateConsumers` when the workspace is neither globally nor project shared.
+- **Stackweaver delta, plan security scan settings:** after the lookup, a native
+  `GET /api/v2/workspaces/:id` reads the `plan-scan-*` attributes. A failed native read is logged as a
+  warning and leaves the scan attributes empty, so the TFE attributes still read.
 - **Create/Update/Delete:** n/a - read-only data source.
 - **JSON:API type:** `workspaces`. `effective-tag-bindings` relation → `effective_tags` map;
   `auto-destroy-activity-duration` and `auto-destroy-at` are nullable on the wire. No divergence from
@@ -74,6 +79,9 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
 5. **Quirk (do not assert before the read):** `tag_names` is Optional-not-Computed-only (Optional+Computed)
    and can be known-null at plan; assert the clearly-Computed fields (`id`, `effective_tags`,
    `description`, `project_id`) rather than input-shaped ones.
+
+6. **Stackweaver delta:** the data source reads the workspace's plan security scan settings as
+   configured on the resource (`TestAccStackweaverWorkspace_planScanSettings`, first step).
 
 ## Runtime criterion
 
