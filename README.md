@@ -70,6 +70,9 @@ These work with the Stackweaver release after 5.192.0:
   `registry_storage_limit`, `registry_max_concurrent_publishes` and
   `registry_max_concurrent_publishes_per_organization` on `stackweaver_platform_settings`. On an older API
   the data source attributes read as null and the new registry routes answer 404.
+- `deletion_retention_days` on `stackweaver_organization` and its data source (1 to 365 days; defaults to
+  30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
+  when omitted.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 

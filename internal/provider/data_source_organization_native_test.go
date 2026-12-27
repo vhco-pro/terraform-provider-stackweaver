@@ -184,6 +184,46 @@ func TestOrganizationDataSourceNativeReadFailureWarns(t *testing.T) {
 	if v, ok := state.Attributes["registry_storage_limit"]; ok {
 		t.Errorf("registry_storage_limit = %q, want null", v)
 	}
+	if v, ok := state.Attributes["deletion_retention_days"]; ok {
+		t.Errorf("deletion_retention_days = %q, want null", v)
+	}
+}
+
+func TestOrganizationDataSourceDeletionRetentionDays(t *testing.T) {
+	r := dataSourceTFEOrganization()
+	a, ok := r.Schema["deletion_retention_days"]
+	if !ok {
+		t.Fatal("attribute deletion_retention_days is missing from organization data source")
+	}
+	if !a.Computed || a.Optional || a.Required {
+		t.Error("deletion_retention_days must be Computed only")
+	}
+
+	api := &orgDataSourceAPI{
+		name:       "acme",
+		externalID: "org-uuid-1",
+		email:      "admin@example.com",
+		native:     map[string]any{"deletion-retention-days": int64(30)},
+	}
+	meta := startOrgDataSourceAPI(t, api)
+
+	state, diags := orgDataSourceRead(t, meta, map[string]any{"name": "acme"})
+	if len(diags) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diags)
+	}
+	if state.Attributes["deletion_retention_days"] != "30" {
+		t.Errorf("deletion_retention_days = %q, want 30", state.Attributes["deletion_retention_days"])
+	}
+
+	// Older API without deletion-retention-days leaves the attribute unset.
+	delete(api.native, "deletion-retention-days")
+	state, diags = orgDataSourceRead(t, meta, map[string]any{"name": "acme"})
+	if len(diags) != 0 {
+		t.Fatalf("diagnostics = %v, want none", diags)
+	}
+	if v, ok := state.Attributes["deletion_retention_days"]; ok {
+		t.Errorf("deletion_retention_days = %q on older API, want null", v)
+	}
 }
 
 // --- acceptance tests ---
@@ -207,6 +247,31 @@ data "stackweaver_organization" "test" {
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "name", org),
 					tfresource.TestCheckResourceAttr(addr, "registry_storage_limit", "1048576"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccStackweaverOrganizationDataSource_deletionRetentionDays(t *testing.T) {
+	levelAccPreCheck(t)
+	org := levelAccOrganization(t)
+	const addr = "data.stackweaver_organization.test"
+
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: orgAccConfig(org, "deletion_retention_days = 14") + `
+data "stackweaver_organization" "test" {
+  name       = stackweaver_organization.test.name
+  depends_on = [stackweaver_organization.test]
+}
+`,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(addr, "name", org),
+					tfresource.TestCheckResourceAttr(addr, "deletion_retention_days", "14"),
 				),
 			},
 		},

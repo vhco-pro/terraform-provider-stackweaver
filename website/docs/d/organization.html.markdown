@@ -31,6 +31,7 @@ data "stackweaver_organization" "example" {
 - `collaborator_auth_policy` (String) Authentication policy (`password` or `two_factor_mandatory`).
 - `cost_estimation_enabled` (Boolean) Stored for compatibility; Stackweaver has no cost estimation feature.
 - `default_project_id` (String) ID of the organization's `default` project. Workspaces created without a project are created in it.
+- `deletion_retention_days` (Number) How many days a deleted workspace, project or organization can be restored before it is purged (`1` to `365`). Needs the Stackweaver release after 5.192.0; null on an older server.
 - `email` (String) Admin email address.
 - `enforce_hyok` (Boolean) Not supported by Stackweaver; always `false`.
 - `external_id` (String) The organization's UUID.

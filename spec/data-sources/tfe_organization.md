@@ -30,7 +30,8 @@ is Computed: `external_id`, `email`, `collaborator_auth_policy`, `cost_estimatio
 `default_project_id`, `owners_team_saml_role_id`, `two_factor_conformant`,
 `send_passing_statuses_for_untriggered_speculative_plans`, `aggregated_commit_status_enabled`,
 `assessments_enforced`, `speculative_plan_management_enabled`, `enforce_hyok`, `max_ttl_enabled`,
-and `registry_storage_limit` (bytes; `0` uses the deployment default; null on an older server or when the native read fails with a warning).
+`registry_storage_limit` (bytes; `0` uses the deployment default; null on an older server or when the native read fails with a warning),
+and `deletion_retention_days` (days, 1 to 365, for which a deleted workspace, project or organization can be restored; null on an older server or when the native read fails with a warning).
 
 ## Wire contract
 

@@ -100,6 +100,10 @@ func dataSourceTFEOrganization() *schema.Resource {
 				Type:     schema.TypeInt,
 				Computed: true,
 			},
+			"deletion_retention_days": {
+				Type:     schema.TypeInt,
+				Computed: true,
+			},
 		},
 	}
 }
@@ -153,6 +157,7 @@ func dataSourceTFEOrganizationRead(d *schema.ResourceData, meta interface{}) err
 // organization data source to its JSON:API wire key.
 var organizationDataSourceNativeIntSettings = []struct{ key, wire string }{
 	{"registry_storage_limit", "registry-storage-limit"},
+	{"deletion_retention_days", "deletion-retention-days"},
 }
 
 func dataSourceTFEOrganizationReadContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
