@@ -17,6 +17,10 @@ default. To limit a key to a host and path, or to trust another host, use
 
 The key must be a private key without a passphrase. Stackweaver refuses any other value.
 
+An organization or team-scoped API key needs
+[Admin permission](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin) to manage an SSH key and to assign
+one to a workspace.
+
 ## Example Usage
 
 ```hcl

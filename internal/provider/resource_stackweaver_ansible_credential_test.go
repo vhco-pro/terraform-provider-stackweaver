@@ -34,7 +34,7 @@ func testAccImportOrgID(addr string) resource.ImportStateIdFunc {
 
 // stackweaverCredentialTypes are the types the credential API accepts
 // (backend/internal/api/v2/handlers/ansible/credentials.go at d3c04fd82).
-var stackweaverCredentialTypes = []string{"ssh", "vault", "machine-ssh", "aws", "azure", "gcp", "vmware", "registry"}
+var stackweaverCredentialTypes = []string{"ssh", "vault", "machine-ssh", "aws", "azure", "custom", "gcp", "vmware", "registry"}
 
 // TestCredentialTypeDescriptionMatchesAPI pins D4: the documented types are exactly the API's.
 func TestCredentialTypeDescriptionMatchesAPI(t *testing.T) {

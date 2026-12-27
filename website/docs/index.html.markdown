@@ -61,6 +61,25 @@ Any other token, such as an organization token or a user token minted without th
 refused. For `stackweaver_platform_admin` and `stackweaver_platform_admins` the provider's error
 names the token you need. The checkbox is offered only when the token is minted in the Stackweaver UI.
 
+### Organization API key with Admin
+
+An organization API key has **Read**, **Write** or **Admin** permission. From Stackweaver 5.191.0, a key needs
+Admin to create, change or delete what administers the organization. The same holds for a team-scoped key.
+These resources need it, also under a `tfe_*` name:
+
+| Area | Resources |
+| --- | --- |
+| Organization | `stackweaver_organization`, `stackweaver_organization_default_settings`, `stackweaver_organization_membership`, `stackweaver_organization_token`, `stackweaver_audit_trail_token` |
+| Teams | `stackweaver_team`, `stackweaver_team_members`, `stackweaver_team_organization_member`, `stackweaver_team_organization_members`, `stackweaver_team_access`, `stackweaver_team_project_access`, `stackweaver_team_token`, `stackweaver_team_notification_configuration` |
+| Git and cloud access | `stackweaver_git_credential`, `stackweaver_ssh_key`, `ssh_key_id` on `stackweaver_workspace`, `stackweaver_aws_oidc_configuration`, `stackweaver_azure_oidc_configuration`, `stackweaver_gcp_oidc_configuration`, `stackweaver_vault_oidc_configuration` |
+| Agent pools | `stackweaver_agent_pool`, `stackweaver_agent_pool_allowed_projects`, `stackweaver_agent_pool_allowed_workspaces`, `stackweaver_agent_pool_excluded_workspaces`, `stackweaver_agent_token`, `stackweaver_run_image`, `stackweaver_pull_secret`, `stackweaver_identity_binding` |
+
+With a Write key, an apply that changes one of them fails with a 403. Reading them works with any
+permission. Write is enough for workspaces, projects, variables, runs and Ansible resources.
+
+The permission of a key cannot be edited: create a new key and delete the old one. A key never does more
+than its owner may. User tokens, organization tokens and team tokens are not affected.
+
 ## `tfe_*` aliases and migrating from terraform-provider-tfe
 
 Every Stackweaver-compatible resource is available under **both** its native `stackweaver_*` name and

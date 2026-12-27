@@ -90,6 +90,13 @@ type modelStackweaverAnsibleCredential struct {
 	AzureClientSecret  types.String `tfsdk:"azure_client_secret"`
 	GCPServiceAccount  types.String `tfsdk:"gcp_service_account"`
 
+	// The type and the values of a custom credential. SecretInputs is write-only: only the configuration
+	// holds it, never a plan or state.
+	CredentialTypeID    types.String `tfsdk:"credential_type_id"`
+	Inputs              types.Map    `tfsdk:"inputs"`
+	SecretInputs        types.Map    `tfsdk:"secret_inputs"`
+	SecretInputsVersion types.Int64  `tfsdk:"secret_inputs_version"`
+
 	// Presence readbacks for the five secrets the API reports on.
 	HasSSHPrivateKey  types.Bool `tfsdk:"has_ssh_private_key"`
 	HasSSHPassphrase  types.Bool `tfsdk:"has_ssh_passphrase"`
@@ -300,7 +307,7 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Default:     stringdefault.StaticString(""),
 			},
 			"credential_type": schema.StringAttribute{
-				Description: "Credential type: one of ssh, vault, machine-ssh, aws, azure, gcp, vmware, registry. A registry credential holds a container registry username and a password or token in `password`; launchers pull run images with it and it never reaches a job. Immutable: changing it forces a new credential.",
+				Description: "Credential type: one of ssh, vault, machine-ssh, aws, azure, gcp, vmware, registry, custom. A custom credential is one of the type in credential_type_id. A registry credential holds a container registry username and a password or token in `password`; launchers pull run images with it and it never reaches a job. Immutable: changing it forces a new credential.",
 				Required:    true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -403,6 +410,30 @@ func (r *resourceStackweaverAnsibleCredential) Schema(_ context.Context, _ resou
 				Optional:    true,
 				Sensitive:   true,
 			},
+			"credential_type_id": schema.StringAttribute{
+				Description: "ID of the stackweaver_ansible_credential_type of a credential of type custom. Changing this forces a new credential.",
+				Optional:    true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
+			},
+			"inputs": schema.MapAttribute{
+				Description: "Values of a custom credential's fields that are not secret, by field ID. A field left out has its default, or no value. Terraform keeps them in state.",
+				Optional:    true,
+				ElementType: types.StringType,
+			},
+			"secret_inputs": schema.MapAttribute{
+				Description: "Values of a custom credential's secret fields, by field ID. Write-only: Terraform keeps them in no plan and no state, and needs version 1.11 or later. They are sent when the credential is created and when secret_inputs_version changes; a secret field left out is cleared then.",
+				Optional:    true,
+				Sensitive:   true,
+				WriteOnly:   true,
+				ElementType: types.StringType,
+			},
+			"secret_inputs_version": schema.Int64Attribute{
+				Description: "Version of secret_inputs. Change it to send secret_inputs again.",
+				Optional:    true,
+			},
 			"has_ssh_private_key": schema.BoolAttribute{
 				Description: "Whether an SSH private key is stored.",
 				Computed:    true,
@@ -458,6 +489,7 @@ func (r *resourceStackweaverAnsibleCredential) ValidateConfig(ctx context.Contex
 		resp.Diagnostics.AddAttributeError(path.Root("vault_id"), "Setting of a vault credential",
 			"vault_id applies only to a credential of type vault.")
 	}
+	config.checkCustom(&resp.Diagnostics)
 	if isMachineCredential(config.CredentialType) {
 		return
 	}
@@ -525,7 +557,7 @@ func (r *resourceStackweaverAnsibleCredential) ModifyPlan(ctx context.Context, r
 			Organization: prior.Organization.ValueString(), ProjectID: prior.ProjectID.ValueString(), OrganizationWide: prior.OrganizationWide.ValueBool(),
 		})...)
 		// Another organization, type or vault ID makes a new credential, which the prior scope does not bind.
-		exists = config.Organization.Equal(prior.Organization) && config.CredentialType.Equal(prior.CredentialType) && config.VaultID.Equal(prior.VaultID)
+		exists = config.Organization.Equal(prior.Organization) && config.CredentialType.Equal(prior.CredentialType) && config.VaultID.Equal(prior.VaultID) && config.CredentialTypeID.Equal(prior.CredentialTypeID)
 	} else if raw, diags := req.Private.GetKey(ctx, credentialScopePrivateKey); len(raw) > 0 {
 		resp.Diagnostics.Append(diags...)
 		if err := json.Unmarshal(raw, &replaced); err != nil {
@@ -651,6 +683,12 @@ func (r *resourceStackweaverAnsibleCredential) Create(ctx context.Context, req r
 		AWSSecretAccessKey:  plan.AWSSecretAccessKey.ValueString(),
 		AzureClientSecret:   plan.AzureClientSecret.ValueString(),
 		GCPServiceAccount:   plan.GCPServiceAccount.ValueString(),
+		CredentialTypeID:    plan.CredentialTypeID.ValueString(),
+	}
+	secrets := configuredSecrets(ctx, req.Config, &resp.Diagnostics)
+	options.Inputs, options.InputsVersion = r.customValues(ctx, &plan, nil, secrets, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Create ansible credential %s", options.Name))
@@ -700,7 +738,12 @@ func (r *resourceStackweaverAnsibleCredential) Read(ctx context.Context, req res
 
 	// Overlay readable fields; secrets/organization are preserved from state
 	// because the API does not return them.
+	imported := state.Name.IsNull()
 	state.applyReadable(cred)
+	r.readCustom(ctx, &state, cred, imported, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	project := types.StringNull()
 	switch {
 	case !cred.ProjectKnown:
@@ -762,6 +805,11 @@ func (r *resourceStackweaverAnsibleCredential) Update(ctx context.Context, req r
 		return
 	}
 	plan.setConnection(&options, &state, passphrase)
+	secrets := configuredSecrets(ctx, req.Config, &resp.Diagnostics)
+	options.Inputs, options.InputsVersion = r.customValues(ctx, &plan, &state, secrets, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	// The scope is sent only when it changes, so any other edit leaves a credential where someone put it.
 	// State that an earlier provider wrote does not say whether the credential is organization-wide, so

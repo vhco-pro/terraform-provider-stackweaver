@@ -71,7 +71,7 @@ Provider consequences:
 | `organization_wide` | bool | Optional+Computed | no | `false` | no | `true` sends `relationships.project.data: null`; conflicts with `project_id`; left out, it stays |
 | `name` | string | Required | no | - | no | unique within the org |
 | `description` | string | Optional+Computed | no | `""` | no | |
-| `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
+| `credential_type` | string | Required | yes | - | no | `ssh`\|`vault`\|`machine-ssh`\|`aws`\|`azure`\|`gcp`\|`vmware`\|`registry`\|`custom`; not in the update request → immutable. No provider-side validator: the API's 400 "Invalid credential type" reaches the diagnostic. A `registry` credential holds a container registry `username` and a password or token in the sensitive `password`; authorized launchers receive it to pull run images, and it never reaches a job |
 | `username` | string | Optional+Computed | no | `""` | no | readable |
 | `azure_tenant_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
 | `azure_client_id` | string | Optional+Computed | no | `""` | no | readable (not a secret) |
@@ -91,6 +91,10 @@ Provider consequences:
 | `azure_client_secret` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `gcp_service_account` | string | Optional | no | - | **yes** | sensitive; kept in Terraform state; Stackweaver stores it encrypted and credential reads never return it; no `has_*` presence attribute |
 | `has_ssh_private_key` | bool | Computed | - | - | no | presence readback |
+| `credential_type_id` | string | Optional | yes | - | no | the `credential-type` relationship; required by `custom` and refused on any other type |
+| `inputs` | map(string) | Optional | no | - | no | values of the fields that are not secret, by field ID; `true` and `false` for a boolean field; an update sends those that changed, and the default or null for one that was removed |
+| `secret_inputs` | map(string) | Optional, write-only | no | - | **yes** | in no plan and no state; sent on create and when `secret_inputs_version` changes, with null for each secret field left out |
+| `secret_inputs_version` | int | Optional | no | - | no | not sent to the API |
 | `has_ssh_passphrase` | bool | Computed | - | - | no | presence readback |
 | `has_password` | bool | Computed | - | - | no | presence readback |
 | `has_vault_password` | bool | Computed | - | - | no | presence readback |
@@ -158,6 +162,13 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 9. `vault_id` on a `vault` credential is stored, read back after a refresh and an import, and plans no change
    afterwards; changing or removing it plans a replacement, whose scope is planned as for a changed
    `credential_type`; on another type it is refused before a plan.
+
+10. A `custom` credential is written with the `inputs-version` of the type it was checked with, so the API
+    refuses it with 409 when the type changed since. A value of a secret field in `inputs`, and a value in
+    `secret_inputs` for a field that is not secret, are refused before anything is sent. A field that
+    `inputs` leaves out shows in state only when it holds something else than its default; an import
+    reads every value and no secret (`TestAccStackweaverAnsibleCredential_custom`, which also searches the
+    state file for the secrets).
 
 ## Runtime criterion
 

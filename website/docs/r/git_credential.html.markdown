@@ -19,6 +19,8 @@ A credential serves only the runs of the workspaces it is granted to: every work
 organization (`global`), the workspaces of the granted projects, and the granted workspaces.
 
 Managing credentials needs the organization owner role or a team with permission to manage VCS settings.
+An organization or team-scoped API key also needs
+[Admin permission](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin).
 
 This is a native Stackweaver resource with no Terraform Enterprise equivalent. `tfe_ssh_key` manages
 SSH key credentials through the Terraform Enterprise API.
