@@ -259,6 +259,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
 | `stackweaver_ansible_credential_type` | custom Ansible credential type by name within an organization ([spec](./data-sources/stackweaver_ansible_credential_type.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
+| `stackweaver_organization_usage` | monthly execution usage and member count for an organization ([spec](./data-sources/stackweaver_organization_usage.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
 
 ### Native ephemeral resources (1)

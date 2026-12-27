@@ -62,6 +62,9 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+The `stackweaver_organization_usage` data source needs the Stackweaver release after 5.192.0. On an
+older API reading it fails with a 404.
+
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
 - the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,
