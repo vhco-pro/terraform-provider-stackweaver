@@ -35,11 +35,14 @@ runs in the provider (`platformFindVCSConnection`).
 | `url`, `public_key`, `verified_at` | string | Computed | - | - | no | set for a Generic Git connection only |
 | `capabilities` | list(string) | Computed | - | - | no | null when the server does not report it |
 | `health_status` | string | Computed | - | - | no | the API member `health-status`; null when the server does not report it |
+| `organization_scoped` | bool | Computed | - | - | no | the API member `organization-scoped`; null when the server does not report it |
+| `project_ids` | set(string) | Computed | - | - | no | IDs from `relationships.allowed-projects`; null when the server does not report it |
 
 ## Wire contract
 
 - **Read:** `GET /organizations/:name/vcs-connections`, every connection on one page, snake_case
-  attributes `provider`, `account_name`, `account_type`, `installation_id`, and the read-only `health-status`.
+  attributes `provider`, `account_name`, `account_type`, `installation_id`, the read-only
+  `health-status` and `organization-scoped` attributes, and the `allowed-projects` relationship.
 - Arguments must name exactly one lookup: `vcs_provider` with `account_name`, or `installation_id`.
   Anything else is a configuration error, before any request.
 - No match is an error; several matches are an error listing them.
@@ -55,6 +58,8 @@ runs in the provider (`platformFindVCSConnection`).
 
 3. `health_status` is the value the API reports, and null when the API omits it
    (`TestVCSConnectionDataSourceHealthStatus`).
+4. `organization_scoped` and `project_ids` report the connection's scope, and null when an older
+   API omits them (`TestVCSConnectionDataSourceScope`).
 
 ## Runtime criterion
 

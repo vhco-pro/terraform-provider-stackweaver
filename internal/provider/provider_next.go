@@ -254,6 +254,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewGitCredentialResource,
 		// Generic Git connections (stackweaver_* only, no tfe_ alias).
 		NewVCSConnectionResource,
+		// VCS connection project scope (stackweaver_* only, no tfe_ alias).
+		NewVCSConnectionScopeResource,
 	}
 }
 

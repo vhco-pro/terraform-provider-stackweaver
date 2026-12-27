@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -34,17 +35,19 @@ type dataSourceStackweaverVCSConnection struct {
 }
 
 type modelStackweaverVCSConnection struct {
-	ID             types.String `tfsdk:"id"`
-	Organization   types.String `tfsdk:"organization"`
-	VCSProvider    types.String `tfsdk:"vcs_provider"`
-	AccountName    types.String `tfsdk:"account_name"`
-	AccountType    types.String `tfsdk:"account_type"`
-	InstallationID types.String `tfsdk:"installation_id"`
-	HealthStatus   types.String `tfsdk:"health_status"`
-	URL            types.String `tfsdk:"url"`
-	PublicKey      types.String `tfsdk:"public_key"`
-	VerifiedAt     types.String `tfsdk:"verified_at"`
-	Capabilities   types.List   `tfsdk:"capabilities"`
+	ID                 types.String `tfsdk:"id"`
+	Organization       types.String `tfsdk:"organization"`
+	VCSProvider        types.String `tfsdk:"vcs_provider"`
+	AccountName        types.String `tfsdk:"account_name"`
+	AccountType        types.String `tfsdk:"account_type"`
+	InstallationID     types.String `tfsdk:"installation_id"`
+	HealthStatus       types.String `tfsdk:"health_status"`
+	URL                types.String `tfsdk:"url"`
+	PublicKey          types.String `tfsdk:"public_key"`
+	VerifiedAt         types.String `tfsdk:"verified_at"`
+	Capabilities       types.List   `tfsdk:"capabilities"`
+	OrganizationScoped types.Bool   `tfsdk:"organization_scoped"`
+	ProjectIDs         types.Set    `tfsdk:"project_ids"`
 }
 
 func (d *dataSourceStackweaverVCSConnection) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -103,6 +106,15 @@ func (d *dataSourceStackweaverVCSConnection) Schema(_ context.Context, _ datasou
 				Computed:    true,
 				ElementType: types.StringType,
 				Description: "What the connection can do: `repository-listing`, `file-browsing`, `branch-listing`, `pull-requests`, `commit-statuses` and `webhooks`. Null when the Stackweaver server does not report it.",
+			},
+			"organization_scoped": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether the connection is available to every project of the organization. Null when the Stackweaver server does not report it.",
+			},
+			"project_ids": schema.SetAttribute{
+				Computed:    true,
+				ElementType: types.StringType,
+				Description: "IDs of the projects allowed to use the connection when `organization_scoped` is false. Null when the Stackweaver server does not report it.",
 			},
 		},
 	}
@@ -212,20 +224,35 @@ func (d *dataSourceStackweaverVCSConnection) Read(ctx context.Context, req datas
 // source that changes a value the configuration set; a lookup by installation id reports the API's.
 func platformVCSConnectionState(cfg modelStackweaverVCSConnection, organization string, found *stackweaver.PlatformVCSConnection) modelStackweaverVCSConnection {
 	state := modelStackweaverVCSConnection{
-		ID:             types.StringValue(found.ID),
-		Organization:   types.StringValue(organization),
-		VCSProvider:    types.StringValue(found.Provider),
-		AccountName:    types.StringValue(found.AccountName),
-		AccountType:    types.StringValue(found.AccountType),
-		InstallationID: types.StringValue(found.InstallationID),
-		HealthStatus:   types.StringPointerValue(found.HealthStatus),
-		URL:            stringOrNull(found.URL),
-		PublicKey:      stringOrNull(found.PublicKey),
-		VerifiedAt:     types.StringPointerValue(found.VerifiedAt),
-		Capabilities:   capabilityList(found.Capabilities),
+		ID:                 types.StringValue(found.ID),
+		Organization:       types.StringValue(organization),
+		VCSProvider:        types.StringValue(found.Provider),
+		AccountName:        types.StringValue(found.AccountName),
+		AccountType:        types.StringValue(found.AccountType),
+		InstallationID:     types.StringValue(found.InstallationID),
+		HealthStatus:       types.StringPointerValue(found.HealthStatus),
+		URL:                stringOrNull(found.URL),
+		PublicKey:          stringOrNull(found.PublicKey),
+		VerifiedAt:         types.StringPointerValue(found.VerifiedAt),
+		Capabilities:       capabilityList(found.Capabilities),
+		OrganizationScoped: types.BoolPointerValue(found.OrganizationScoped),
+		ProjectIDs:         vcsConnectionProjectSet(found.ProjectIDs),
 	}
 	if !cfg.AccountName.IsNull() && !cfg.AccountName.IsUnknown() {
 		state.AccountName = cfg.AccountName
 	}
 	return state
+}
+
+// vcsConnectionProjectSet keeps a nil slice (an older API without allowed-projects) null, and maps
+// a reported empty slice to an empty set.
+func vcsConnectionProjectSet(ids []string) types.Set {
+	if ids == nil {
+		return types.SetNull(types.StringType)
+	}
+	elems := make([]attr.Value, 0, len(ids))
+	for _, id := range ids {
+		elems = append(elems, types.StringValue(id))
+	}
+	return types.SetValueMust(types.StringType, elems)
 }

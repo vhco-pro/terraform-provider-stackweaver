@@ -79,7 +79,7 @@ func TestPlatformVCSConnectionDataSourceSchema(t *testing.T) {
 	if _, ok := s.Attributes["provider"]; ok {
 		t.Error("the schema has a provider attribute, which Terraform reserves")
 	}
-	for _, k := range []string{"id", "organization", "vcs_provider", "account_name", "account_type", "installation_id", "health_status"} {
+	for _, k := range []string{"id", "organization", "vcs_provider", "account_name", "account_type", "installation_id", "health_status", "organization_scoped", "project_ids"} {
 		if _, ok := s.Attributes[k]; !ok {
 			t.Errorf("the schema has no %q attribute", k)
 		}
