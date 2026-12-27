@@ -4,6 +4,7 @@
 package stackweaver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,8 @@ type platformTestServer struct {
 }
 
 func (s *platformTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.ReadAll(r.Body)
+	sent, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(sent))
 	s.mu.Lock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI())
 	s.mu.Unlock()
@@ -510,5 +512,117 @@ func TestPlatformReadRunPlacement(t *testing.T) {
 	want := PlacementRecord{Attempt: 2, Driver: "kubernetes", PlacementID: "pod-1", Image: "ghcr.io/x/tofu:1", ImageDigest: "sha256:2", ImageLevel: "workspace", Node: "node-a"}
 	if *p != want {
 		t.Fatalf("placement = %+v, want %+v (nulls kept as nil)", *p, want)
+	}
+}
+
+func TestPlatformReadSettingsRegistryLimits(t *testing.T) {
+	const withRegistry = `{"data":{"id":"platform","type":"platform-settings","attributes":{
+  "organization-creation":"everyone",
+  "deployment":{"images-allowed-registries":[],"hosted-default-max-concurrent-jobs":4,"run-timeout-default":3600,"sync-timeout":600,"job-log-max-bytes":10485760,"cache-size-limit":1073741824,
+    "registry-storage-limit":53687091200,"registry-max-concurrent-publishes":4,"registry-max-concurrent-publishes-per-organization":2,
+    "runner-rate-limit":{"rps":20,"burst":40},"job-rate-limit":{"rps":5,"burst":10},"mirror":null}}}}`
+
+	body := platformSettingsNoMirror
+	svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{200, body} })
+	ctx := context.Background()
+
+	s, err := svc.ReadSettings(ctx)
+	if err != nil {
+		t.Fatalf("ReadSettings without registry limits: %v", err)
+	}
+	if s.Deployment.RegistryStorageLimit != nil || s.Deployment.RegistryMaxConcurrentPublishes != nil || s.Deployment.RegistryMaxConcurrentPublishesPerOrganization != nil {
+		t.Fatalf("older API settings = %+v, want nil registry limit pointers", s.Deployment)
+	}
+
+	body = withRegistry
+	s, err = svc.ReadSettings(ctx)
+	if err != nil {
+		t.Fatalf("ReadSettings with registry limits: %v", err)
+	}
+	if s.Deployment.RegistryStorageLimit == nil || *s.Deployment.RegistryStorageLimit != 53687091200 {
+		t.Errorf("RegistryStorageLimit = %v, want 53687091200", s.Deployment.RegistryStorageLimit)
+	}
+	if s.Deployment.RegistryMaxConcurrentPublishes == nil || *s.Deployment.RegistryMaxConcurrentPublishes != 4 {
+		t.Errorf("RegistryMaxConcurrentPublishes = %v, want 4", s.Deployment.RegistryMaxConcurrentPublishes)
+	}
+	if s.Deployment.RegistryMaxConcurrentPublishesPerOrganization == nil || *s.Deployment.RegistryMaxConcurrentPublishesPerOrganization != 2 {
+		t.Errorf("RegistryMaxConcurrentPublishesPerOrganization = %v, want 2", s.Deployment.RegistryMaxConcurrentPublishesPerOrganization)
+	}
+}
+
+func TestPlatformAdminOrganization(t *testing.T) {
+	var sentBody string
+	svc, ts := newPlatformTestService(t, func(r *http.Request) platformTestReply {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/admin/organizations/acme":
+			return platformTestReply{200, `{"data":{"id":"acme","type":"organizations","attributes":{"name":"acme","registry-storage-limit":107374182400}}}`}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/admin/organizations/older":
+			return platformTestReply{200, `{"data":{"id":"older","type":"organizations","attributes":{"name":"older"}}}`}
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/admin/organizations/acme":
+			b, _ := io.ReadAll(r.Body)
+			sentBody = string(b)
+			return platformTestReply{200, `{"data":{"id":"acme","type":"organizations","attributes":{"name":"acme","registry-storage-limit":214748364800}}}`}
+		case r.URL.Path == "/api/v2/admin/organizations/missing":
+			return platformTestReply{404, `{"errors":[{"status":"404","title":"Not Found","detail":"Organization not found"}]}`}
+		case r.URL.Path == "/api/v2/admin/organizations/forbidden":
+			return platformTestReply{404, platformNoDetail404}
+		case r.URL.Path == "/api/v2/admin/organizations/invalid":
+			return platformTestReply{422, `{"errors":[{"status":"422","title":"Unprocessable Entity","detail":"registry-storage-limit must be 0 or greater"}]}`}
+		default:
+			return platformTestReply{404, platformNoDetail404}
+		}
+	})
+	ctx := context.Background()
+
+	org, err := svc.ReadAdminOrganization(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ReadAdminOrganization: %v", err)
+	}
+	if org.Name != "acme" || org.RegistryStorageLimit == nil || *org.RegistryStorageLimit != 107374182400 {
+		t.Fatalf("org = %+v", org)
+	}
+
+	older, err := svc.ReadAdminOrganization(ctx, "older")
+	if err != nil {
+		t.Fatalf("ReadAdminOrganization older: %v", err)
+	}
+	if older.Name != "older" || older.RegistryStorageLimit != nil {
+		t.Fatalf("older org = %+v, want nil RegistryStorageLimit", older)
+	}
+
+	limit := int64(214748364800)
+	updated, err := svc.UpdateAdminOrganization(ctx, "acme", AdminOrganizationUpdateOptions{RegistryStorageLimit: &limit})
+	if err != nil {
+		t.Fatalf("UpdateAdminOrganization: %v", err)
+	}
+	if updated.RegistryStorageLimit == nil || *updated.RegistryStorageLimit != 214748364800 {
+		t.Fatalf("updated = %+v", updated)
+	}
+	wantBody := `{"data":{"attributes":{"registry-storage-limit":214748364800},"type":"organizations"}}`
+	if sentBody != wantBody {
+		t.Errorf("PATCH body = %s, want %s", sentBody, wantBody)
+	}
+
+	if _, err := svc.ReadAdminOrganization(ctx, "forbidden"); !errors.Is(err, ErrPlatformAdminTokenRequired) {
+		t.Errorf("non-admin read = %v, want ErrPlatformAdminTokenRequired", err)
+	}
+	if _, err := svc.UpdateAdminOrganization(ctx, "forbidden", AdminOrganizationUpdateOptions{RegistryStorageLimit: &limit}); !errors.Is(err, ErrPlatformAdminTokenRequired) {
+		t.Errorf("non-admin update = %v, want ErrPlatformAdminTokenRequired", err)
+	}
+
+	_, err = svc.ReadAdminOrganization(ctx, "missing")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Detail != "Organization not found" {
+		t.Errorf("missing org read = %v, want 404 APIError with detail", err)
+	}
+
+	_, err = svc.UpdateAdminOrganization(ctx, "invalid", AdminOrganizationUpdateOptions{RegistryStorageLimit: &limit})
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "registry-storage-limit must be 0 or greater") {
+		t.Errorf("invalid update = %v, want 422 APIError with detail", err)
+	}
+
+	got := ts.seen()
+	if len(got) < 3 || got[0] != "GET /api/v2/admin/organizations/acme" || got[2] != "PATCH /api/v2/admin/organizations/acme" {
+		t.Errorf("requests = %v", got)
 	}
 }

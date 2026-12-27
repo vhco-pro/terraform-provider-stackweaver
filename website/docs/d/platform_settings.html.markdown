@@ -52,6 +52,9 @@ The `deployment` block contains:
 * `sync_timeout` - Timeout of a sync in seconds.
 * `job_log_max_bytes` - Largest job log kept, in bytes.
 * `cache_size_limit` - Size limit of the cache, in bytes.
+* `registry_storage_limit` - Default registry storage limit of an organization when it sets none, in bytes. Needs the Stackweaver release after 5.192.0; null when the server does not report it.
+* `registry_max_concurrent_publishes` - Maximum registry publishes one API replica handles at once. Needs the Stackweaver release after 5.192.0; null when the server does not report it.
+* `registry_max_concurrent_publishes_per_organization` - Maximum registry publishes of one organization one API replica handles at once. Needs the Stackweaver release after 5.192.0; null when the server does not report it.
 * `runner_rate_limit` - Request budget of a launcher on the runner control plane, with `rps` and
   `burst`.
 * `job_rate_limit` - Request budget of a job on the runner control plane, with `rps` and `burst`.

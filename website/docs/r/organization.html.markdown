@@ -70,6 +70,7 @@ value.
 - `default_terraform_version` (String) The OpenTofu version the organization's workspaces use when neither the workspace nor its project sets one. Reset value: `""`, which clears it back to the installation default.
 - `identity_binding_id` (String) The ID of the identity binding the organization's runs and jobs use. Reset value: `""`, the platform identity.
 - `provider_lock_mode` (String) Whether the organization's OpenTofu runs use only the committed `.terraform.lock.hcl`: `readonly` requires it and `update` lets runs change it. A project or workspace can add the requirement and not remove it. Reset value: `inherit`, the mode of the installation.
+- `registry_storage_limit` (Number) The organization's private registry storage limit in bytes, `0` or more. Needs the Stackweaver release after 5.192.0. Reset value: `0`, the installation's default. An organization owner can set a limit only up to the installation's default; to set a higher limit as a platform administrator, use `stackweaver_admin_organization_settings`.
 - `run_timeout` (Number) The run timeout in seconds, from `0` to `86400`, that workspaces and job templates inherit when they and their project set none. Reset value: `0`, the deployment's timeout.
 - `tofu_run_image_id` (String) The ID of the run image the organization's OpenTofu runs run in. Reset value: `""`, the deployment's image.
 

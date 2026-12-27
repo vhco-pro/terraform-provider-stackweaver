@@ -387,6 +387,7 @@ var organizationNativeSettings = []struct {
 	{"ansible_run_image_id", "ansible-run-image-id", schema.TypeString},
 	{"identity_binding_id", "identity-binding-id", schema.TypeString},
 	{"cache_size_limit", "cache-size-limit", schema.TypeInt},
+	{"registry_storage_limit", "registry-storage-limit", schema.TypeInt},
 	{"ansible_job_retention_days", "ansible-job-retention-days", schema.TypeInt},
 	{"ansible_adhoc_modules", "ansible-adhoc-modules", schema.TypeString},
 	{"provider_lock_mode", "provider-lock-mode", schema.TypeString},
@@ -427,6 +428,12 @@ func organizationNativeSchema() map[string]*schema.Schema {
 			Computed: true,
 		},
 		"cache_size_limit": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			Computed:     true,
+			ValidateFunc: validation.IntAtLeast(0),
+		},
+		"registry_storage_limit": {
 			Type:         schema.TypeInt,
 			Optional:     true,
 			Computed:     true,

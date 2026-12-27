@@ -62,6 +62,15 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+These work with the Stackweaver release after 5.192.0:
+
+- `registry_storage_limit` on `stackweaver_organization` and its data source, the
+  `stackweaver_admin_organization_settings` resource (which needs a platform administrator token), the
+  `stackweaver_registry_storage` and `stackweaver_registry_provider_versions` data sources, and
+  `registry_storage_limit`, `registry_max_concurrent_publishes` and
+  `registry_max_concurrent_publishes_per_organization` on `stackweaver_platform_settings`. On an older API
+  the data source attributes read as null and the new registry routes answer 404.
+
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
 - the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,

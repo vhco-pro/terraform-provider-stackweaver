@@ -190,6 +190,9 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
 		NewGitCredentialDataSource,
 		NewAnsibleCredentialTypeDataSource,
+		// Private registry storage and provider versions (stackweaver_* only, no tfe_ alias).
+		NewRegistryStorageDataSource,
+		NewRegistryProviderVersionsDataSource,
 	}
 }
 
@@ -250,6 +253,7 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewRunImageResource,
 		// Platform administration (stackweaver_* only, no tfe_ alias).
 		NewPlatformAdminResource,
+		NewAdminOrganizationSettingsResource,
 		// Private Git module credentials (stackweaver_* only, no tfe_ alias).
 		NewGitCredentialResource,
 		// Generic Git connections (stackweaver_* only, no tfe_ alias).

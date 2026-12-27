@@ -37,6 +37,7 @@ data "stackweaver_organization" "example" {
 - `id` (String) The organization's UUID. Use `external_id` instead.
 - `max_ttl_enabled` (Boolean) Not supported by Stackweaver; always `false`.
 - `owners_team_saml_role_id` (String) Not supported by Stackweaver; always empty.
+- `registry_storage_limit` (Number) The organization's private registry storage limit in bytes (`0` means the installation's default). Needs the Stackweaver release after 5.192.0; null on an older server.
 - `send_passing_statuses_for_untriggered_speculative_plans` (Boolean) Whether a passing commit status is posted for workspaces a pull request does not trigger.
 - `speculative_plan_management_enabled` (Boolean) Whether a newer commit on a branch cancels the pending speculative plans of older commits on that branch.
 - `two_factor_conformant` (Boolean) Always `false`: Stackweaver does not yet read two-factor status from the identity provider.

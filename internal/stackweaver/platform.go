@@ -129,23 +129,91 @@ func platformCollectPages[R any](c *Client, path string, query url.Values, maxPa
 	}
 }
 
-// platformAdminDo sends a request to an admin route. Unlike Client.do it keeps the detail of a
+// platformAdminDo sends a request to an admin route without a body.
+func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]byte, error) {
+	return c.platformAdminDoBody(ctx, method, path, nil)
+}
+
+// platformAdminDoBody sends a request to an admin route. Unlike Client.do it keeps the detail of a
 // 404: an error document without detail is the refusal of a caller without the role and becomes
 // ErrPlatformAdminTokenRequired, one with detail is an administrator's answer and becomes an
 // *APIError carrying it.
-func (c *Client) platformAdminDo(ctx context.Context, method, path string) ([]byte, error) {
-	status, body, err := c.send(ctx, method, path, nil)
+func (c *Client) platformAdminDoBody(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	status, respBody, err := c.send(ctx, method, path, body)
 	if err != nil {
 		return nil, err
 	}
 	if status >= 200 && status < 300 {
-		return body, nil
+		return respBody, nil
 	}
-	apiErr := newAPIError(status, body).during(method, path)
+	apiErr := newAPIError(status, respBody).during(method, path)
 	if status == http.StatusNotFound && apiErr.Detail == "" && apiErr.Title != "" {
 		return nil, ErrPlatformAdminTokenRequired
 	}
 	return nil, apiErr
+}
+
+// AdminOrganization is an organization as the administrator routes return it. RegistryStorageLimit
+// is nil when an older API omits the attribute.
+type AdminOrganization struct {
+	ID                   string
+	Name                 string
+	RegistryStorageLimit *int64
+}
+
+// AdminOrganizationUpdateOptions carries the attributes PATCH /admin/organizations/:name writes.
+type AdminOrganizationUpdateOptions struct {
+	RegistryStorageLimit *int64
+}
+
+func (s *PlatformService) decodeAdminOrganization(body []byte) (*AdminOrganization, error) {
+	var resource struct {
+		ID         string `json:"id"`
+		Attributes struct {
+			Name                 string `json:"name"`
+			RegistryStorageLimit *int64 `json:"registry-storage-limit"`
+		} `json:"attributes"`
+	}
+	if err := s.client.jsonapi.Unmarshal(body, &resource); err != nil {
+		return nil, err
+	}
+	return &AdminOrganization{
+		ID:                   resource.ID,
+		Name:                 resource.Attributes.Name,
+		RegistryStorageLimit: resource.Attributes.RegistryStorageLimit,
+	}, nil
+}
+
+// ReadAdminOrganization reads an organization through the platform administrator route.
+func (s *PlatformService) ReadAdminOrganization(ctx context.Context, name string) (*AdminOrganization, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("stackweaver: ReadAdminOrganization requires an organization name")
+	}
+	body, err := s.client.platformAdminDo(ctx, http.MethodGet, "/admin/organizations/"+url.PathEscape(name))
+	if err != nil {
+		return nil, err
+	}
+	return s.decodeAdminOrganization(body)
+}
+
+// UpdateAdminOrganization updates administrator-managed settings of an organization.
+func (s *PlatformService) UpdateAdminOrganization(ctx context.Context, name string, opts AdminOrganizationUpdateOptions) (*AdminOrganization, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("stackweaver: UpdateAdminOrganization requires an organization name")
+	}
+	attrs := map[string]any{}
+	if opts.RegistryStorageLimit != nil {
+		attrs["registry-storage-limit"] = *opts.RegistryStorageLimit
+	}
+	payload, err := s.client.jsonapi.Marshal("organizations", attrs)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.client.platformAdminDoBody(ctx, http.MethodPatch, "/admin/organizations/"+url.PathEscape(name), payload)
+	if err != nil {
+		return nil, err
+	}
+	return s.decodeAdminOrganization(body)
 }
 
 // LookupAdminUser finds the user with email, which must be one full address; the API matches it
@@ -310,13 +378,18 @@ type PlatformDeployment struct {
 	ImagesAllowedRegistries        []string `json:"images-allowed-registries"`
 	HostedDefaultMaxConcurrentJobs int64    `json:"hosted-default-max-concurrent-jobs"`
 	// ProviderLockModeDefault is nil when the API does not report it.
-	ProviderLockModeDefault *string            `json:"provider-lock-mode-default"`
-	RunTimeoutDefault       int64              `json:"run-timeout-default"`
-	SyncTimeout             int64              `json:"sync-timeout"`
-	JobLogMaxBytes          int64              `json:"job-log-max-bytes"`
-	CacheSizeLimit          int64              `json:"cache-size-limit"`
-	RunnerRateLimit         PlatformRateBudget `json:"runner-rate-limit"`
-	JobRateLimit            PlatformRateBudget `json:"job-rate-limit"`
+	ProviderLockModeDefault *string `json:"provider-lock-mode-default"`
+	RunTimeoutDefault       int64   `json:"run-timeout-default"`
+	SyncTimeout             int64   `json:"sync-timeout"`
+	JobLogMaxBytes          int64   `json:"job-log-max-bytes"`
+	CacheSizeLimit          int64   `json:"cache-size-limit"`
+	// RegistryStorageLimit, RegistryMaxConcurrentPublishes and
+	// RegistryMaxConcurrentPublishesPerOrganization are nil when the API does not report them.
+	RegistryStorageLimit                          *int64             `json:"registry-storage-limit"`
+	RegistryMaxConcurrentPublishes                *int64             `json:"registry-max-concurrent-publishes"`
+	RegistryMaxConcurrentPublishesPerOrganization *int64             `json:"registry-max-concurrent-publishes-per-organization"`
+	RunnerRateLimit                               PlatformRateBudget `json:"runner-rate-limit"`
+	JobRateLimit                                  PlatformRateBudget `json:"job-rate-limit"`
 	// Mirror is nil when the deployment configures no mirror.
 	Mirror *PlatformMirror `json:"mirror"`
 }

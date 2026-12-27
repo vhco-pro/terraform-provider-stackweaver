@@ -19,22 +19,24 @@ settings. Held out of v0.1 with the resource; the backing read is end-to-end pro
 
 ## Client approach
 
-`go-tfe-clean`. `Organizations.Read` → `GET /api/v2/organizations/:name`, stock shape. Registration
-only: `"tfe_organization": dataSourceTFEOrganization()` in the SDKv2 `DataSourcesMap`.
+`go-tfe-clean` for upstream attributes, plus one native `GET /organizations/:name` (`nativeRead`)
+for Stackweaver-only organization settings. Registration only: `"tfe_organization": dataSourceTFEOrganization()`
+in the SDKv2 `DataSourcesMap`.
 
 ## Schema
 
-As upstream. `name` is Optional (falls back to the provider's `organization`); every other attribute
+As upstream, plus Stackweaver-only computed attributes. `name` is Optional (falls back to the provider's `organization`); every other attribute
 is Computed: `external_id`, `email`, `collaborator_auth_policy`, `cost_estimation_enabled`,
 `default_project_id`, `owners_team_saml_role_id`, `two_factor_conformant`,
 `send_passing_statuses_for_untriggered_speculative_plans`, `aggregated_commit_status_enabled`,
-`assessments_enforced`, `speculative_plan_management_enabled`, `enforce_hyok`, `max_ttl_enabled`.
+`assessments_enforced`, `speculative_plan_management_enabled`, `enforce_hyok`, `max_ttl_enabled`,
+and `registry_storage_limit` (bytes; `0` uses the deployment default; null on an older server or when the native read fails with a warning).
 
 ## Wire contract
 
-- **Read:** `Organizations.Read` → `GET /api/v2/organizations/:name`. Readable with an
-  organization-scoped token for its own organization, or a user token for any organization the user
-  belongs to.
+- **Read:** `Organizations.Read` -> `GET /api/v2/organizations/:name`, followed by a native `GET /api/v2/organizations/:name`
+  for Stackweaver-only attributes. Readable with an organization-scoped token for its own organization, or a user token for any organization the user belongs to.
+  If the native read fails after `go-tfe` succeeded, the data source keeps the upstream attributes and returns a warning.
 
 ## Acceptance criteria (these ARE the test)
 
