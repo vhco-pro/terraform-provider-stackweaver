@@ -56,9 +56,11 @@ platform administrator checkbox, of a user who is a platform administrator:
 * the `stackweaver_organizations` data source with `admin = true`
 * `stackweaver_platform_admin`
 * `stackweaver_platform_admins`
+* `stackweaver_admin_organization_settings`
 
 Any other token, such as an organization token or a user token minted without the checkbox, is
-refused. For `stackweaver_platform_admin` and `stackweaver_platform_admins` the provider's error
+refused. For `stackweaver_platform_admin`, `stackweaver_platform_admins` and
+`stackweaver_admin_organization_settings` the provider's error
 names the token you need. The checkbox is offered only when the token is minted in the Stackweaver UI.
 
 ### Organization API key with Admin

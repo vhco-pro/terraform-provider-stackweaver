@@ -276,7 +276,7 @@ func newGitCredTestHarness(t *testing.T) *gitCredTestHarness {
 	api := newGitCredTestAPI()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,8 +74,13 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `identity_binding_id` | string | `identity-binding-id` | `""` | null is `""` |
 | `provider_lock_mode` | string, `inherit`, `update`, `readonly` (plan-time check) | `provider-lock-mode` | `inherit` | as read; absent is `""` |
 | `cache_size_limit` | int bytes, 0 or more (plan-time check) | `cache-size-limit` | `0`, the deployment's | as read |
+| `registry_storage_limit` | int bytes, 0 or more (plan-time check) | `registry-storage-limit` | `0`, the deployment's | as read; absent is 0 |
+| `deletion_retention_days` | int days, 1 to 365 (plan-time check) | `deletion-retention-days` | none (a new organization gets 30) | as read; absent is 0 |
 | `ansible_job_retention_days` | int, 0 or more (plan-time check) | `ansible-job-retention-days` | none (`0` keeps forever; a new organization gets 90) | as read |
 | `ansible_adhoc_modules` | string, comma-separated as on the wire | `ansible-adhoc-modules` | `""`, the built-in list | as read |
+
+Set `registry_storage_limit` in either this resource or `stackweaver_admin_organization_settings` for an
+organization. Omit it from the other resource.
 
 The SDKv2 plugin drops a planned change from a set value to `""` on a Computed string, so a
 `CustomizeDiff` step calls `SetNew("")` when the raw configuration holds `""` and state does not; the
@@ -100,9 +105,10 @@ configuration.
   read with a native `GET` of the same path. After a create, a refused native PATCH is a warning naming
   the settings and the state holds the values read back, so the organization is never tainted; on
   update it is an error. Every native PATCH needs permission to manage the organization ("You do not
-  have permission to update this organization"), and a `cache_size_limit` above the deployment's
-  ceiling also needs a platform administrator token ("cache-size-limit above the deployment's <n>
-  bytes is set by a platform administrator only"). The API's refusals reach the diagnostic unchanged.
+  have permission to update this organization"), and a `cache_size_limit` or `registry_storage_limit`
+  above the deployment's ceiling also needs a platform administrator (for `registry_storage_limit`
+  without organization membership, use `stackweaver_admin_organization_settings`). The API's refusals
+  reach the diagnostic unchanged.
 - **Delete:** `Organizations.Delete` → `DELETE /api/v2/organizations/:name`.
 - **Import:** by organization name (upstream importer, unchanged).
 

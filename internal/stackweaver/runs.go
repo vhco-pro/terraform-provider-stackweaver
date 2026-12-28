@@ -31,7 +31,7 @@ func (c *Client) CreateRun(ctx context.Context, options tfe.RunCreateOptions) (*
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		apiErr := newAPIError(status, response).during(http.MethodPost, path)
+		apiErr := c.apiError(status, response, http.MethodPost, path)
 		return nil, redactRunCreateError(apiErr, options.Variables)
 	}
 

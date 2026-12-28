@@ -156,7 +156,7 @@ func (s *VCSConnectionScopeService) do(ctx context.Context, method, path string,
 	if status >= 200 && status < 300 {
 		return respBody, nil
 	}
-	apiErr := newAPIError(status, respBody).during(method, path)
+	apiErr := s.client.apiError(status, respBody, method, path)
 	if status == http.StatusNotFound && apiErr.documented() {
 		return nil, &vcsScopeNotFoundError{apiErr: apiErr}
 	}

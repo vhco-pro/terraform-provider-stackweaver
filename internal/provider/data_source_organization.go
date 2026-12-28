@@ -9,16 +9,21 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"net/url"
 
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func dataSourceTFEOrganization() *schema.Resource {
 	return &schema.Resource{
-		Read: dataSourceTFEOrganizationRead,
+		// Stackweaver delta: ReadContext allows a failed native settings read to return a warning
+		// while keeping the upstream attributes (see the native block below).
+		ReadContext: dataSourceTFEOrganizationReadContext,
 
 		Schema: map[string]*schema.Schema{
 			"name": {
@@ -89,6 +94,18 @@ func dataSourceTFEOrganization() *schema.Resource {
 				Type:     schema.TypeBool,
 				Computed: true,
 			},
+
+			// Stackweaver delta: native organization settings (see the native block below).
+			"registry_storage_limit": {
+				Description: "Private registry storage limit in bytes. Zero uses the installation default. Null if the server does not report a value.",
+				Type:        schema.TypeInt,
+				Computed:    true,
+			},
+			"deletion_retention_days": {
+				Description: "Number of days a deleted workspace, project or organization can be restored. Null if the server does not report a value.",
+				Type:        schema.TypeInt,
+				Computed:    true,
+			},
 		},
 	}
 }
@@ -133,3 +150,43 @@ func dataSourceTFEOrganizationRead(d *schema.ResourceData, meta interface{}) err
 
 	return nil
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native organization settings on the data source
+// ---------------------------------------------------------------------------
+
+// organizationDataSourceNativeIntSettings maps each computed native integer attribute of the
+// organization data source to its JSON:API wire key.
+var organizationDataSourceNativeIntSettings = []struct{ key, wire string }{
+	{"registry_storage_limit", "registry-storage-limit"},
+	{"deletion_retention_days", "deletion-retention-days"},
+}
+
+func dataSourceTFEOrganizationReadContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	if err := dataSourceTFEOrganizationRead(d, meta); err != nil {
+		return diag.FromErr(err)
+	}
+	config := meta.(ConfiguredClient)
+	name := d.Get("name").(string)
+	attrs, err := config.nativeRead(ctx, "/organizations/"+url.PathEscape(name))
+	if err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Organization native settings not read",
+			Detail: fmt.Sprintf("Stackweaver returned organization %s, but reading its native settings failed: %s. "+
+				"The Stackweaver-only settings are left null; the next read tries again.", name, err),
+		}}
+	}
+	for _, s := range organizationDataSourceNativeIntSettings {
+		if n, ok := nativeInt(attrs, s.wire); ok {
+			if err := d.Set(s.key, int(n)); err != nil {
+				return diag.FromErr(err)
+			}
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------
