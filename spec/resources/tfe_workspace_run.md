@@ -55,15 +55,15 @@ Stackweaver run options. The native client sends those options when the provider
   (sorted by key as `[{"key","value"}]`). If all options are omitted or at their defaults, the
   provider keeps using stock `go-tfe` `Runs.Create`, with the same request as before. In wait mode,
   the provider polls via `Runs.Read`, confirms the run via `Runs.Apply` when needed, and waits for
-  completion. With `replace_addrs` set, plan errors can still trigger retries. Apply errors return
-  the failed run ID and stop retries.
+  completion. With `replace_addrs` set, the provider retries a failure only when it can confirm it
+  happened before apply. Other failures return the failed run ID and stop retries.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` -> `is-destroy` on the
   wire, plus any configured `target-addrs`, `refresh: false`, and `variables`. `replace_addrs` and
   `refresh_only` are absent from the `destroy` schema because Stackweaver refuses them on destroy runs.
-- **Validation:** The plan refuses null list or map members and `apply.0.refresh_only = true` with
-  `apply.0.refresh = false`. Options unknown during planning must resolve before they are stored
-  or used to start a run. A destroy run with malformed options in state is refused before contacting
-  the API.
+- **Validation:** The plan refuses empty address strings, null list or map members, and
+  `apply.0.refresh_only = true` with `apply.0.refresh = false`. Options unknown during planning must
+  resolve before the provider stores them or uses them to start a run. The provider refuses to queue
+  a destroy run with malformed options in state.
 - **Read:** for an apply resource, `Runs.Read(id)` -> `GET /runs/:id`; a destroy-only resource has no
   server object to read (returns without touching state). Read does not overwrite configured block
   options or `variables` (whose values are never returned by the API), so state keeps the configured

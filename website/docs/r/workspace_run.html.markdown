@@ -183,7 +183,9 @@ resource "stackweaver_workspace_run" "ws_run_parent" {
 
 ```
 
-With run options (needs the Stackweaver release after 5.192.0):
+With run options, available in the Stackweaver release after 5.192.0. The workspace configuration
+declares `region` and `instance_count` and has a `terraform_data.bootstrap[0]` instance in
+`module.network`.
 
 ```hcl
 resource "stackweaver_workspace_run" "targeted" {
@@ -192,11 +194,11 @@ resource "stackweaver_workspace_run" "targeted" {
   apply {
     manual_confirm = false
     target_addrs   = ["module.network"]
-    replace_addrs  = ["null_resource.bootstrap[0]"]
+    replace_addrs  = ["module.network.terraform_data.bootstrap[0]"]
     refresh        = false
     variables = {
-      region = "\"eu-west-1\""
-      count  = "2"
+      region         = jsonencode("eu-west-1")
+      instance_count = "2"
     }
   }
 
@@ -205,7 +207,7 @@ resource "stackweaver_workspace_run" "targeted" {
     target_addrs   = ["module.network"]
     refresh        = false
     variables = {
-      region = "\"eu-west-1\""
+      region = jsonencode("eu-west-1")
     }
   }
 }
@@ -255,8 +257,8 @@ Both `apply` and `destroy` blocks support:
 The `apply` block also supports:
 
 * `replace_addrs` - (Optional) List of resource instance addresses to force-replace in the apply
-  run. Automatic retries after an apply error are disabled when `replace_addrs` is set, so a failed
-  apply never queues a second replacement run; plan retries remain active.
+  run. With `replace_addrs` set, the provider retries only when it can confirm the failure happened
+  before apply.
 * `refresh_only` - (Optional) Whether to run in refresh-only mode, updating state without changing
   infrastructure. Defaults to `false`. Cannot be `true` when `refresh` is `false`.
 

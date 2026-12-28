@@ -332,6 +332,9 @@ func validateRunOptionCollections(raw cty.Value, block string, allowUnknown bool
 			if member.IsNull() || !member.IsKnown() || !member.Type().Equals(cty.String) {
 				return fmt.Errorf("%s must contain non-null strings known before starting or saving a run", path)
 			}
+			if name != "variables" && member.AsString() == "" {
+				return fmt.Errorf("%s must contain non-empty strings", path)
+			}
 		}
 	}
 	return nil

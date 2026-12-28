@@ -92,8 +92,16 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return err
 	}
 
+	hasReplacements := len(runOpts.ReplaceAddrs) > 0
+	if hasReplacements && run.Status == tfe.RunErrored &&
+		run.StatusTimestamps != nil && !run.StatusTimestamps.ApplyingAt.IsZero() {
+		return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, hasReplacements)
+	}
 	if (run.Status == tfe.RunErrored) || (run.Status == tfe.RunStatus(tfe.PolicySoftFailed)) {
 		if retry && currentRetryAttempts < retryMaxAttempts {
+			if err := verifyPlanRetry(config.Client, run, hasReplacements); err != nil {
+				return err
+			}
 			currentRetryAttempts++
 			log.Printf("[INFO] Run errored during plan, retrying run, retry count: %d", currentRetryAttempts)
 			return createWorkspaceRun(d, meta, isDestroyRun, currentRetryAttempts)
@@ -140,7 +148,26 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return err
 	}
 
-	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, len(runOpts.ReplaceAddrs) > 0)
+	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, hasReplacements)
+}
+
+// A user can confirm an apply before the provider observes the plan. For a
+// replacement run, retry an ambiguous errored status only after verifying the plan failed.
+func verifyPlanRetry(client *tfe.Client, run *tfe.Run, hasReplacements bool) error {
+	if !hasReplacements || run.Status != tfe.RunErrored {
+		return nil
+	}
+	if run.Plan == nil || run.Plan.ID == "" {
+		return fmt.Errorf("run %s errored without a plan to verify. Review the run before retrying replace_addrs", run.ID)
+	}
+	plan, err := client.Plans.Read(ctx, run.Plan.ID)
+	if err != nil {
+		return fmt.Errorf("verifying plan failure before retrying run %s with replace_addrs: %w", run.ID, err)
+	}
+	if plan.Status != tfe.PlanErrored {
+		return fmt.Errorf("run %s errored without a confirmed plan failure. Review the run before retrying replace_addrs", run.ID)
+	}
+	return nil
 }
 
 func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{} {

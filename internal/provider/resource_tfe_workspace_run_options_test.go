@@ -37,27 +37,31 @@ type workspaceRunRequest struct {
 
 // workspaceRunAPI serves one workspace (ws-1 in organization acme) and its runs.
 type workspaceRunAPI struct {
-	mu            sync.Mutex
-	requests      []workspaceRunRequest
-	nextRun       int
-	applyCount    int
-	runs          map[string]*fakeRunState
-	createStatus  int
-	createDetail  string
-	createTitle   string
-	readHasDrift  bool
-	redactedRead  bool
-	planOutcomes  []string
-	applyOutcomes []string
+	mu                   sync.Mutex
+	requests             []workspaceRunRequest
+	nextRun              int
+	applyCount           int
+	runs                 map[string]*fakeRunState
+	createStatus         int
+	createDetail         string
+	createTitle          string
+	readHasDrift         bool
+	redactedRead         bool
+	planOutcomes         []string
+	applyOutcomes        []string
+	firstRunApplyStarted bool
+	omitApplyTimestamp   bool
 }
 
 type fakeRunState struct {
-	id         string
-	status     string
-	hasChanges bool
-	isDestroy  bool
-	confirm    bool
-	attrs      map[string]any
+	id           string
+	status       string
+	hasChanges   bool
+	isDestroy    bool
+	confirm      bool
+	planFailed   bool
+	applyStarted bool
+	attrs        map[string]any
 }
 
 func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,15 +144,23 @@ func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.runs == nil {
 			a.runs = map[string]*fakeRunState{}
 		}
+		applyStarted := a.nextRun == 1 && a.firstRunApplyStarted
 		a.runs[id] = &fakeRunState{
-			id:         id,
-			status:     status,
-			hasChanges: hasChanges,
-			isDestroy:  isDestroy,
-			confirm:    confirm,
-			attrs:      in.Data.Attributes,
+			id:           id,
+			status:       status,
+			hasChanges:   hasChanges,
+			isDestroy:    isDestroy,
+			confirm:      confirm,
+			planFailed:   status == string(tfe.RunErrored) && !applyStarted,
+			applyStarted: applyStarted,
+			attrs:        in.Data.Attributes,
 		}
-		write(http.StatusCreated, map[string]any{"data": a.runDoc(a.runs[id])})
+		created := *a.runs[id]
+		if created.applyStarted {
+			created.status = string(tfe.RunPending)
+			created.applyStarted = false
+		}
+		write(http.StatusCreated, map[string]any{"data": a.runDoc(&created)})
 
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/task-stages"):
 		write(http.StatusOK, map[string]any{
@@ -171,6 +183,7 @@ func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.applyCount++
+		run.applyStarted = true
 		run.status = string(tfe.RunApplied)
 		if idx := a.applyCount - 1; idx < len(a.applyOutcomes) && a.applyOutcomes[idx] != "" {
 			run.status = a.applyOutcomes[idx]
@@ -186,6 +199,20 @@ func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(http.StatusOK, map[string]any{"data": a.runDoc(run)})
+
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/plans/plan-"):
+		run := a.runs[strings.TrimPrefix(r.URL.Path, "/api/v2/plans/plan-")]
+		if run == nil {
+			http.NotFound(w, r)
+			return
+		}
+		status := tfe.PlanFinished
+		if run.planFailed {
+			status = tfe.PlanErrored
+		}
+		write(http.StatusOK, map[string]any{"data": map[string]any{
+			"id": "plan-" + run.id, "type": "plans", "attributes": map[string]any{"status": status},
+		}})
 
 	default:
 		write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "Not Found"}}})
@@ -207,6 +234,9 @@ func (a *workspaceRunAPI) runDoc(run *fakeRunState) map[string]any {
 		"actions": map[string]any{
 			"is-confirmable": run.confirm,
 		},
+	}
+	if run.applyStarted && !a.omitApplyTimestamp {
+		attrs["status-timestamps"] = map[string]string{"applying-at": "2026-01-01T00:00:00Z"}
 	}
 	if a.redactedRead {
 		attrs["addresses-redacted"] = true
@@ -233,6 +263,9 @@ func (a *workspaceRunAPI) runDoc(run *fakeRunState) map[string]any {
 		"type":       "runs",
 		"attributes": attrs,
 		"relationships": map[string]any{
+			"plan": map[string]any{
+				"data": map[string]any{"id": "plan-" + run.id, "type": "plans"},
+			},
 			"workspace": map[string]any{
 				"data": map[string]any{"id": "ws-1", "type": "workspaces"},
 			},
@@ -270,11 +303,12 @@ func startWorkspaceRunAPI(t *testing.T, api *workspaceRunAPI) ConfiguredClient {
 
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	const token = "test-token-workspace-run-options"
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: token, HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	native, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	native, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: token, HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,17 +661,21 @@ func TestWorkspaceRunOptionsCollectionMembers(t *testing.T) {
 	meta := startWorkspaceRunAPI(t, api)
 
 	for _, tc := range []struct {
+		name          string
 		block, option string
 		value         cty.Value
 	}{
-		{"apply", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
-		{"apply", "replace_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
-		{"apply", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
-		{"destroy", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
-		{"destroy", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
+		{"null", "apply", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"null", "apply", "replace_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"null", "apply", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
+		{"null", "destroy", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"null", "destroy", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
+		{"empty string", "apply", "target_addrs", cty.ListVal([]cty.Value{cty.StringVal("")})},
+		{"empty string", "apply", "replace_addrs", cty.ListVal([]cty.Value{cty.StringVal("")})},
+		{"empty string", "destroy", "target_addrs", cty.ListVal([]cty.Value{cty.StringVal("")})},
 	} {
 		path := tc.block + ".0." + tc.option
-		t.Run(path, func(t *testing.T) {
+		t.Run(path+"/"+tc.name, func(t *testing.T) {
 			_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
 				"workspace_id": "ws-1",
 				tc.block: []map[string]any{{
@@ -650,6 +688,49 @@ func TestWorkspaceRunOptionsCollectionMembers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty variable values pass plan", func(t *testing.T) {
+		_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm": false,
+				"variables":      map[string]string{"example": ""},
+			}},
+			"destroy": []map[string]any{{
+				"manual_confirm": false,
+				"variables":      map[string]string{"example": ""},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("plan with empty variable values: %v", err)
+		}
+	})
+
+	t.Run("late-resolved empty destroy target fails create and update", func(t *testing.T) {
+		r := resourceTFEWorkspaceRun()
+		raw := buildCtyValue(t, r.CoreConfigSchema().ImpliedType(), map[string]any{
+			"workspace_id": "ws-1",
+			"destroy": []map[string]any{{
+				"manual_confirm": false,
+				"target_addrs":   []string{""},
+			}},
+		})
+		state := &sdkterraform.InstanceState{RawConfig: raw}
+		for _, action := range []struct {
+			name string
+			call func(*schema.ResourceData, interface{}) error
+		}{
+			{"create", resourceTFEWorkspaceRunCreate},
+			{"update", resourceTFEWorkspaceRunUpdate},
+		} {
+			t.Run(action.name, func(t *testing.T) {
+				err := action.call(r.Data(state), meta)
+				if err == nil || !strings.Contains(err.Error(), "destroy.0.target_addrs") {
+					t.Errorf("error = %v, want an error naming destroy.0.target_addrs", err)
+				}
+			})
+		}
+	})
 
 	t.Run("unknown members can resolve after planning", func(t *testing.T) {
 		_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
@@ -1152,6 +1233,41 @@ func TestWorkspaceRunOptionsLifecycleAndNoopUpdate(t *testing.T) {
 }
 
 func TestWorkspaceRunOptionsReplaceAddrsRetryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		omitApplyTimestamp bool
+	}{
+		{"with apply timestamp", false},
+		{"without apply timestamp", true},
+	} {
+		t.Run("apply error before first poll/"+tc.name, func(t *testing.T) {
+			api := &workspaceRunAPI{
+				planOutcomes:         []string{string(tfe.RunErrored), string(tfe.RunPlannedAndFinished)},
+				firstRunApplyStarted: true,
+				omitApplyTimestamp:   tc.omitApplyTimestamp,
+			}
+			meta := startWorkspaceRunAPI(t, api)
+
+			_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+				"workspace_id": "ws-1",
+				"apply": []map[string]any{{
+					"manual_confirm":    true,
+					"retry":             true,
+					"retry_attempts":    1,
+					"retry_backoff_min": 1,
+					"retry_backoff_max": 2,
+					"replace_addrs":     []string{"aws_db_instance.primary"},
+				}},
+			})
+			if creates := api.runCreates(); len(creates) != 1 {
+				t.Fatalf("queued %d runs after an early apply failure, want 1", len(creates))
+			}
+			if msg := fmt.Sprint(diags); !diags.HasError() || !strings.Contains(msg, "run-1") {
+				t.Errorf("diagnostics = %v, want the failed run ID run-1", diags)
+			}
+		})
+	}
+
 	t.Run("apply error with replace_addrs does not retry and returns failed run ID", func(t *testing.T) {
 		api := &workspaceRunAPI{
 			applyOutcomes: []string{string(tfe.RunErrored), string(tfe.RunApplied)},
@@ -1273,10 +1389,11 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 	const secretCanary = "super-secret-canary-do-not-leak"
 
 	cases := []struct {
-		name   string
-		status int
-		detail string
-		want   string
+		name       string
+		status     int
+		detail     string
+		want       string
+		expression string
 	}{
 		{
 			name:   "403 missing variable write permission",
@@ -1314,6 +1431,34 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			detail: fmt.Sprintf("invalid run variable api_key: %q (evaluated as %s)", secretCanary, secretCanary),
 			want:   "invalid run variable api_key: [redacted] (evaluated as [redacted])",
 		},
+		{
+			name:       "422 variable error echoes a reformatted object and its password",
+			status:     http.StatusUnprocessableEntity,
+			expression: fmt.Sprintf(`{"password":%q,"ports":[49223]}`, secretCanary),
+			detail:     fmt.Sprintf(`invalid run variable api_key: { "password": %q } (received %s on port 49223)`, secretCanary, secretCanary),
+			want:       `invalid run variable api_key: { "[redacted]": "[redacted]" } (received [redacted] on port [redacted])`,
+		},
+		{
+			name:       "422 invalid expression keeps only safe detail",
+			status:     http.StatusUnprocessableEntity,
+			expression: fmt.Sprintf(`{ password = %q`, secretCanary),
+			detail:     "invalid run variable api_key: password " + secretCanary,
+			want:       "run creation failed. The API error could contain a sensitive variable value",
+		},
+		{
+			name:       "422 short numeric variable matches whole tokens",
+			status:     http.StatusUnprocessableEntity,
+			expression: "1",
+			detail:     "workspace ws-1 rejected api_key value 1 at terraform_data.example[1] (limit 10)",
+			want:       "workspace ws-1 rejected api_key value [redacted] at terraform_data.example[1] (limit 10)",
+		},
+		{
+			name:       "422 boolean variable matches whole tokens",
+			status:     http.StatusUnprocessableEntity,
+			expression: "true",
+			detail:     "workspace ws-true rejected api_key value true for terraform_data.true_label",
+			want:       "workspace ws-true rejected api_key value [redacted] for terraform_data.true_label",
+		},
 	}
 
 	for _, tc := range cases {
@@ -1323,6 +1468,10 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 				createDetail: tc.detail,
 			}
 			meta := startWorkspaceRunAPI(t, api)
+			expression := tc.expression
+			if expression == "" {
+				expression = fmt.Sprintf("%q", secretCanary)
+			}
 
 			_, diags := workspaceRunApply(t, meta, nil, map[string]any{
 				"workspace_id": "ws-1",
@@ -1331,7 +1480,7 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 					"wait_for_run":   false,
 					"target_addrs":   []string{"null_resource.a"},
 					"variables": map[string]string{
-						"api_key": fmt.Sprintf("%q", secretCanary),
+						"api_key": expression,
 					},
 				}},
 			})
