@@ -16,6 +16,7 @@ import (
 
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -299,7 +300,10 @@ func validateRunOptionCollections(raw cty.Value, block string, allowUnknown bool
 			return fmt.Errorf("%s must be known before starting or saving a run", path)
 		}
 		for it := value.ElementIterator(); it.Next(); {
-			_, member := it.Element()
+			key, member := it.Element()
+			if name == "variables" && !hclsyntax.ValidIdentifier(key.AsString()) {
+				return fmt.Errorf("%s must have valid Terraform variable keys", path)
+			}
 			if !member.IsKnown() && allowUnknown {
 				continue
 			}

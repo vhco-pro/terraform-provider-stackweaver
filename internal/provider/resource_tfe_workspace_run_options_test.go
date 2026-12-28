@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -1476,13 +1477,13 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			notWant:    "s3cret",
 		},
 		{
-			name:       "403 malformed CIDR names the variable and gives an HCL hint",
+			name:       "403 valid list needs variable write permission",
 			status:     http.StatusForbidden,
-			key:        "cidr",
-			expression: "10.0.0.0/8",
-			detail:     "setting run variables requires permission to write workspace variables",
-			want:       fmt.Sprintf(safeDetail, `"cidr"`),
-			notWant:    "permission to write workspace variables",
+			key:        "tags",
+			expression: `["a"]`,
+			detail:     "Setting run variables requires permission to write workspace variables.",
+			want:       "Check that the token has permission to queue runs and write workspace variables.",
+			notWant:    "Setting run variables requires permission",
 		},
 		{
 			name:       "422 names all variables whose values could be echoed",
@@ -1606,6 +1607,52 @@ func TestWorkspaceRunOptionsRejectsInvalidVariableKey(t *testing.T) {
 	}
 	if creates := api.runCreates(); len(creates) != 0 {
 		t.Errorf("got %d run creates with an invalid variable key, want 0", len(creates))
+	}
+}
+
+func TestWorkspaceRunOptionsRejectsMapCountKey(t *testing.T) {
+	for _, block := range []string{"apply", "destroy"} {
+		t.Run(block, func(t *testing.T) {
+			_, _, err := workspaceRunPlan(t, ConfiguredClient{}, nil, map[string]any{
+				"workspace_id": "ws-1",
+				block: []map[string]any{{
+					"manual_confirm": false,
+					"variables":      map[string]string{"%": `["a"]`},
+				}},
+			})
+			want := block + ".0.variables must have valid Terraform variable keys"
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "%") {
+				t.Errorf("plan error = %v, want %q without the invalid key", err, want)
+			}
+		})
+	}
+}
+
+func TestWorkspaceRunOptionsRejectsLateResolvedDestroyVariableKey(t *testing.T) {
+	const invalidKey = "invalid&key"
+	r := resourceTFEWorkspaceRun()
+	raw := buildCtyValue(t, r.CoreConfigSchema().ImpliedType(), map[string]any{
+		"workspace_id": "ws-1",
+		"destroy": []map[string]any{{
+			"manual_confirm": false,
+			"variables":      map[string]string{invalidKey: `["a"]`},
+		}},
+	})
+	state := &sdkterraform.InstanceState{RawConfig: raw}
+	for _, action := range []struct {
+		name string
+		call func(*schema.ResourceData, interface{}) error
+	}{
+		{"create", resourceTFEWorkspaceRunCreate},
+		{"update", resourceTFEWorkspaceRunUpdate},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			err := action.call(r.Data(state), ConfiguredClient{})
+			const want = "destroy.0.variables must have valid Terraform variable keys"
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), invalidKey) {
+				t.Errorf("save error = %v, want %q without the invalid key", err, want)
+			}
+		})
 	}
 }
 
@@ -1746,6 +1793,21 @@ resource "stackweaver_workspace_run" "test" {
 				ExpectError: regexp.MustCompile(`apply\.0\.variables must have valid Terraform variable keys`),
 			},
 			{
+				Config: config(true, false) + fmt.Sprintf(`
+resource "stackweaver_workspace_run" "invalid_destroy" {
+  workspace_id = %q
+
+  destroy {
+    manual_confirm = false
+    variables = {
+      "%%" = jsonencode(["a"])
+    }
+  }
+}
+`, ws.ID),
+				ExpectError: regexp.MustCompile(`destroy\.0\.variables must have valid Terraform variable keys`),
+			},
+			{
 				Config: config(true, false) + `
 resource "stackweaver_workspace_run" "replace" {
   workspace_id = stackweaver_workspace_run.test.workspace_id
@@ -1802,6 +1864,76 @@ resource "stackweaver_workspace_run" "refresh_only" {
 			},
 		},
 	})
+}
+
+func TestAccStackweaverWorkspaceRun_forbiddenRunVariables(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("set TF_ACC to run this acceptance test")
+	}
+	testAccStackweaverPreCheck(t)
+
+	admin, err := getClientUsingEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	org := testAccOrganization()
+	ws, err := admin.Workspaces.Create(ctx, org, tfe.WorkspaceCreateOptions{
+		Name: tfe.String(testAccName("ws-run-forbidden")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.Workspaces.DeleteByID(ctx, ws.ID); err != nil {
+			t.Errorf("deleting run workspace: %v", err)
+		}
+	})
+	team, err := admin.Teams.Create(ctx, org, tfe.TeamCreateOptions{
+		Name: tfe.String(testAccName("run-reader")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.Teams.Delete(ctx, team.ID); err != nil {
+			t.Errorf("deleting run reader team: %v", err)
+		}
+	})
+	_, err = admin.TeamAccess.Add(ctx, tfe.TeamAccessAddOptions{
+		Access: tfe.Access(tfe.AccessRead), Team: team, Workspace: ws,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := admin.TeamTokens.Create(ctx, team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.TeamTokens.Delete(ctx, team.ID); err != nil {
+			t.Errorf("revoking run reader token: %v", err)
+		}
+	})
+	reader, err := getClientWithToken(token.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := newNativeClient("", token.Token, defaultSSLSkipVerify)
+	if native == nil {
+		t.Fatal("could not configure the native client with the team token")
+	}
+	_, diags := workspaceRunApply(t, ConfiguredClient{Client: reader, Stackweaver: native}, nil, map[string]any{
+		"workspace_id": ws.ID,
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+			"variables":      map[string]string{"tags": `["a"]`},
+		}},
+	})
+	const want = "API error 403: run creation was forbidden. Check that the token has permission to queue runs and write workspace variables."
+	if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), want) {
+		t.Fatalf("run diagnostic = %v, want %q", diags, want)
+	}
 }
 
 func workspaceRunOptionsState(client *tfe.Client, workspaceID string) (map[string]string, string, error) {

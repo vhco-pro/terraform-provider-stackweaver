@@ -92,6 +92,10 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 	}
 	if len(unsafeKeys) > 0 {
 		safe.Title, safe.Code = "", ""
+		if safe.StatusCode == http.StatusForbidden {
+			safe.Detail = "run creation was forbidden. Check that the token has permission to queue runs and write workspace variables."
+			return &safe
+		}
 		safe.Detail = "run creation failed. The API error could contain sensitive values for " + strings.Join(unsafeKeys, ", ") +
 			". Check that each value is an HCL expression, for example jsonencode(...)."
 		return &safe
