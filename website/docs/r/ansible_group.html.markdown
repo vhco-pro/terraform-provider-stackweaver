@@ -49,11 +49,10 @@ resource "stackweaver_ansible_group" "nginx" {
 ## VCS and constructed inventories
 
 A VCS inventory takes its groups from its repository file. On a VCS inventory the API refuses
-creating a group, renaming it, and changing its `parent_id`. The plan cannot see the inventory's type,
-so it passes, and the apply fails with the API's `409 Conflict` message when the provider sends the
-write. Its description and variables can still change. A
-constructed inventory refuses creating a group or changing its `parent_id`, because its build
-derives every group.
+creating a group, renaming it, and changing its `parent_id` during apply. Its description and
+variables can still change. A constructed inventory also refuses creating a group or changing
+its `parent_id`, because its build derives every group. A move into either inventory type fails
+at plan and keeps the original group.
 
 Keep the groups of a VCS inventory in its repository file, not in Terraform, and manage groups
 with this resource in static or dynamic inventories.
@@ -76,13 +75,12 @@ The following arguments are supported:
   same run. Stackweaver creates it only in an inventory that accepts
   manual groups (static or dynamic, not VCS or constructed), only under a parent
   of that inventory, and only when no group of that inventory has the same name.
-  The plan checks none of these: like the VCS refusal above, the API refuses the
-  create during apply, and in Terraform's default order a refused move
-  has already deleted the old group, with its host memberships and its children's
-  parent links. Before you move a group, check the destination inventory's `type`,
-  that any `parent_id` is one of its groups, and that its group names do not
-  include this group's `name`. A successful move deletes the source group too:
-  its host memberships are removed and its child groups become top-level, and the
+  The plan reads the destination's type. Before moving a group, check that any `parent_id`
+  belongs to the destination and that the name is free there. If the API refuses the
+  parent or the name during apply, Terraform's default order has already deleted the old
+  group, its host memberships and its children's parent links. A successful move also
+  deletes the source group.
+  Its host memberships are removed and its child groups become top-level, and the
   new group starts without hosts or children. Record the memberships and child
   groups before you move it, and add them again for the destination.
 * `name` - (Required) Name of the group, unique within the inventory, 1 to 255
@@ -141,7 +139,9 @@ In addition to all arguments above, the following attributes are exported:
 ## Updates and inventory syncs
 
 An update sends only the attributes whose value changed in the plan. A value another writer, such as an
-inventory sync, stored in an attribute you did not change is left as it is. The next refresh records
+inventory sync, stored in an attribute you did not change is left as it is. Keeping another writer's
+unsent fields needs Stackweaver 5.143.0 or later: against an older API the server still reads and
+rewrites the whole row, so a concurrent change to an unsent field can be lost. The next refresh records
 that value as drift ("Objects have changed outside of Terraform"). When the attribute is set in your
 configuration, the plan shows an update back to your value; when it is left out, Terraform has nothing
 to change and the plan can be empty, so look for the drift note rather than a proposed change.

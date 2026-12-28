@@ -91,7 +91,7 @@ func (s *RunnerSettingsService) ReadHostedCapacity(ctx context.Context, org stri
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, body).during(http.MethodGet, path)
+		return nil, s.client.apiError(status, body, http.MethodGet, path)
 	}
 	var r struct {
 		ID         string `json:"id"`
@@ -124,25 +124,30 @@ type EffectiveSetting struct {
 
 // ReadEffectiveSettings reads the effective settings of the object at objectPath (for example
 // "/workspaces/ws-1"), keyed by the API's dash-cased setting name. Only the settings the API
-// returns for that object are present.
+// returns for that object are present. Plain attributes beside the settings are ignored.
 func (s *RunnerSettingsService) ReadEffectiveSettings(ctx context.Context, objectPath string) (map[string]EffectiveSetting, error) {
 	body, err := s.client.do(ctx, http.MethodGet, objectPath+"/effective-settings", nil)
 	if err != nil {
 		return nil, err
 	}
 	var r struct {
-		Attributes map[string]*struct {
-			Value json.RawMessage `json:"value"`
-			Level *string         `json:"level"`
-		} `json:"attributes"`
+		Attributes map[string]json.RawMessage `json:"attributes"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &r); err != nil {
 		return nil, err
 	}
 	out := make(map[string]EffectiveSetting, len(r.Attributes))
-	for name, v := range r.Attributes {
-		if v == nil {
+	for name, raw := range r.Attributes {
+		// Only an object is a setting; the API may put plain members, such as agent-pool-name, beside them.
+		if raw = bytes.TrimSpace(raw); len(raw) == 0 || raw[0] != '{' {
 			continue
+		}
+		var v struct {
+			Value json.RawMessage `json:"value"`
+			Level *string         `json:"level"`
+		}
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, fmt.Errorf("stackweaver: decode effective setting %s: %w", name, err)
 		}
 		e := EffectiveSetting{Value: bytes.TrimSpace(v.Value)}
 		if v.Level != nil {

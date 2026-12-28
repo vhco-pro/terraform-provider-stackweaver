@@ -90,7 +90,7 @@ type AnsibleJobTemplate struct {
 
 // AnsibleJobTemplateCreateOptions are the fields accepted when creating a job
 // template. Pointer fields are sent only when non-nil so the server applies its
-// defaults (e.g. forks 0 -> 5, enabled -> true, job-slice-count -> 1). Create
+// defaults (e.g. enabled -> true, job-slice-count -> 1). Create
 // does not accept allow-callbacks/launch-on-webhook/host-config-key.
 type AnsibleJobTemplateCreateOptions struct {
 	Organization  string

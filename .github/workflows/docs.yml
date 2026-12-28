@@ -1,0 +1,37 @@
+# Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0
+name: Docs
+
+# ci.yml ignores website/** so docs-only pushes do not run Go CI or tag main.
+# Check Terraform Registry frontmatter separately whenever docs pages change.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - "website/docs/**"
+      - "scripts/check_docs_frontmatter.py"
+      - "scripts/test_check_docs_frontmatter.py"
+      - "scripts/requirements.txt"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  frontmatter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Registry frontmatter
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-checks"
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install --require-hashes -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" -m unittest discover -s scripts -p 'test_check_docs_frontmatter.py' -v
+          "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_docs_frontmatter.py website/docs

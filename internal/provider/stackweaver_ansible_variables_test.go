@@ -349,7 +349,7 @@ func testRecordingClient(t *testing.T) (ConfiguredClient, *atomic.Int32) {
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +500,7 @@ resource "stackweaver_ansible_job_template" "jt" {
   playbook_id  = stackweaver_ansible_playbook.pb.id
   inventory_id = stackweaver_ansible_inventory.inv.id
   name         = %[2]q
+  forks        = 5
 %[9]s}
 
 resource "stackweaver_ansible_schedule" "s" {
@@ -1247,7 +1248,7 @@ func testAccVarsUpgradeRounded(t *testing.T, org string, vcs []string, version s
 
 // testAccVarsUpgradeRefused: a schedule whose stored config holds a key other than the four launch values,
 // which 0.4.0 accepted and the current API refuses to create, stops the upgrade with an error naming the
-// schedule and the key.
+// schedule and counting the keys.
 func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 	name := testAccName("vars-up-ref")
 	const addr = "stackweaver_ansible_schedule.s"
@@ -1281,7 +1282,7 @@ func testAccVarsUpgradeRefused(t *testing.T, org string, vcs []string) {
 			ProtoV6ProviderFactories: testAccStackweaverProviders(),
 			Config:                   testAccVarsConfig(org, name, vcs[0], vcs[1], "", map[string]string{"schedule": `{ a = "x" }`}, ""),
 			PlanOnly:                 true,
-			ExpectError:              regexp.MustCompile(`schedule\s+[0-9a-f-]{36}:\s+config\s+has\s+keys\s+with\s+no\s+attribute\s+\(other\)`),
+			ExpectError:              regexp.MustCompile(`schedule\s+[0-9a-f-]{36}:\s+config\s+has\s+1\s+unsupported\s+key\s+with\s+no\s+attribute`),
 		},
 		{
 			// Put the stored config back so the old provider destroys a schedule it can read.

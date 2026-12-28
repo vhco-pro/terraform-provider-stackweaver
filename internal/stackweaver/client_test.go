@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/hashicorp/go-tfe"
 )
 
 const (
@@ -68,7 +70,7 @@ func (s *recordingServer) requests() []string {
 // newRetryTestClient returns a client of srv whose waits are recorded instead of slept.
 func newRetryTestClient(t *testing.T, srv *httptest.Server) (*Client, *[]time.Duration) {
 	t.Helper()
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +198,7 @@ func TestClientCancelDuringBusyBackoff(t *testing.T) {
 	rs := &recordingServer{answers: []answer{{409, busyDetail, busyCode}}}
 	srv := httptest.NewServer(rs)
 	defer srv.Close()
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +457,7 @@ func TestErrorsNameTheRequestOnly(t *testing.T) {
 		}
 	}
 
-	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "sw-test-bearer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,5 +495,217 @@ func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
 				t.Errorf("%s answered 404 %q: %v, want the status and the request", method, body, err)
 			}
 		}
+	}
+}
+
+func TestAPIErrorIncludesDistinctDetails(t *testing.T) {
+	const answer = `{"errors":[
+		{"code":"launch-value-refused","title":"Conflict","detail":"The template does not prompt for limit."},
+		{"code":"inventory-busy","detail":"The template does not prompt for tags.","meta":{"value":"private-value"}},
+		{"detail":"The template does not prompt for limit."},
+		{"title":"Conflict"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+	c, waits := newRetryTestClient(t, srv)
+	_, err := c.do(t.Context(), http.MethodPatch, "/ansible/schedules/s1", nil)
+	want := "stackweaver: API error 409: The template does not prompt for limit.\nThe template does not prompt for tags."
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+	if len(*waits) != 0 {
+		t.Errorf("retried %d times, want none because only the first code controls retries", len(*waits))
+	}
+}
+
+func TestWriteNotFoundKeepsDetailAndMatchesErrNotFound(t *testing.T) {
+	const detail = "Organization not found"
+	const body = `{"errors":[{"status":"404","title":"Not Found","detail":"Organization not found"}]}`
+	svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, body} })
+
+	// Reads keep returning bare ErrNotFound.
+	_, err := svc.client.do(t.Context(), http.MethodGet, "/organizations/acme", nil)
+	if err != ErrNotFound { //nolint:errorlint // This assertion requires the exact sentinel.
+		t.Fatalf("GET 404 = %#v, want bare ErrNotFound", err)
+	}
+
+	// Writes keep the *APIError and its detail while still matching errors.Is(err, ErrNotFound).
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		var payload []byte
+		if method != http.MethodDelete {
+			payload = []byte(`{"data":{"type":"organizations","attributes":{}}}`)
+		}
+		_, err := svc.client.do(t.Context(), method, "/organizations/acme", payload)
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s 404: errors.Is(err, ErrNotFound) = false, err = %v", method, err)
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Detail != detail {
+			t.Errorf("%s 404: err = %#v, want *APIError with status 404 and detail %q", method, err, detail)
+		}
+		if err == nil || !strings.Contains(err.Error(), detail) {
+			t.Errorf("%s 404: err.Error() = %v, want detail %q", method, err, detail)
+		}
+		if !Refused(err) {
+			t.Errorf("%s 404: Refused(err) = false, want true", method)
+		}
+	}
+
+	// Undocumented 404 on a write still does not match ErrNotFound.
+	svcUndoc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, "404 page not found"} })
+	_, err = svcUndoc.client.do(t.Context(), http.MethodPatch, "/organizations/acme", []byte(`{}`))
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("PATCH undocumented 404 = %v, must not match ErrNotFound", err)
+	}
+}
+
+func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
+	const sentinel = "sw-sentinel-token-9f8e7d6c5b4a"
+	cases := []struct {
+		name      string
+		token     string
+		status    int
+		body      string
+		call      func(ctx context.Context, c *Client) error
+		wantParts []string
+	}{
+		{
+			name:   "do detail",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"rejected Bearer ` + sentinel + ` for organization acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1}, nil)
+			},
+			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
+		},
+		{
+			name:   "short token in detail",
+			token:  "sw!42",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"title":"Forbidden","detail":"rejected Bearer sw!42 for organization acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1}, nil)
+			},
+			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
+		},
+		{
+			name:   "do title without detail",
+			status: http.StatusUnauthorized,
+			body:   `{"errors":[{"status":"401","title":"bad credential ` + sentinel + ` on gateway"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.ReadAttributes(ctx, "/organizations/acme")
+				return err
+			},
+			wantParts: []string{"bad credential ", "[REDACTED]", " on gateway"},
+		},
+		{
+			name:   "platformAdminDoBody",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"admin denied token ` + sentinel + ` on route"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewPlatformService(c).ReadAdminOrganization(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"admin denied token ", "[REDACTED]", " on route"},
+		},
+		{
+			name:   "registry ReadStorage",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"storage denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRegistryService(c).ReadStorage(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"storage denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "registry ListProviderVersions",
+			status: http.StatusNotFound,
+			body:   `{"errors":[{"status":"404","title":"Not Found","detail":"missing provider for ` + sentinel + ` in acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRegistryService(c).ListProviderVersions(ctx, "acme", "private", "acme", "demo")
+				return err
+			},
+			wantParts: []string{"missing provider for ", "[REDACTED]", " in acme"},
+		},
+		{
+			name:   "organization usage",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"usage denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewOrganizationUsageService(c).Read(ctx, "acme", "")
+				return err
+			},
+			wantParts: []string{"usage denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "VCS connection scope",
+			status: http.StatusConflict,
+			body:   `{"errors":[{"status":"409","title":"Conflict","detail":"scope denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewVCSConnectionScopeService(c).Read(ctx, "c1")
+				return err
+			},
+			wantParts: []string{"scope denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "run creation",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"errors":[{"status":"422","title":"Invalid","detail":"run denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.CreateRun(ctx, tfe.RunCreateOptions{Workspace: &tfe.Workspace{ID: "ws-1"}})
+				return err
+			},
+			wantParts: []string{"run denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "runner ReadHostedCapacity",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"capacity denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRunnerSettingsService(c).ReadHostedCapacity(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"capacity denied ", "[REDACTED]", " for acme"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := tc.token
+			if token == "" {
+				token = sentinel
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/vnd.api+json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: token, HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tc.call(t.Context(), c)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Error("error leaked configured token")
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error missing %q", part)
+				}
+			}
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				if strings.Contains(apiErr.Detail, token) || strings.Contains(apiErr.Title, token) {
+					t.Error("APIError fields leaked configured token")
+				}
+			}
+		})
 	}
 }

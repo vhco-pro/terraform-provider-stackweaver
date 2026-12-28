@@ -36,13 +36,15 @@ const apiPrefix = "/api/v2"
 // wired up yet. Native waves replace these with real implementations.
 var ErrNotImplemented = errors.New("stackweaver: not implemented")
 
-// ErrNotFound is the sentinel returned by do for a 404 with an error document (APIError.documented). Resources
-// detect it (via errors.Is) to distinguish a deleted/absent resource from a real
-// error, so Read can drop the resource from state instead of failing the plan.
+// ErrNotFound is the sentinel matched (via errors.Is) by a 404 with an error document
+// (APIError.documented). Reads return ErrNotFound directly; writes return an *APIError that keeps
+// the API's explanation and wraps ErrNotFound so callers checking errors.Is(err, ErrNotFound) keep
+// working.
 var ErrNotFound = errors.New("stackweaver: resource not found")
 
-// APIError is the typed error returned for every other non-2xx response, a 404 without an error
-// document included. It carries the HTTP status plus the decoded JSON:API error envelope when present.
+// APIError is the typed error returned for non-2xx responses (except documented 404 reads, which
+// return ErrNotFound). It carries the HTTP status plus the decoded JSON:API error envelope when
+// present.
 type APIError struct {
 	StatusCode int
 	// Code is the JSON:API error code, such as inventory-busy, when the API sends one.
@@ -51,6 +53,16 @@ type APIError struct {
 	Detail string
 	// Request is the method and path of the refused request, without the query.
 	Request string
+	// notFound marks a documented 404 answer to a write so errors.Is matches ErrNotFound.
+	notFound bool
+}
+
+// Unwrap lets errors.Is match ErrNotFound on a documented 404 returned by a write.
+func (e *APIError) Unwrap() error {
+	if e.notFound {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Error implements the error interface.
@@ -195,8 +207,9 @@ func NewClient(cfg Config) (*Client, error) {
 // do executes an authenticated request against baseURL+apiPrefix+path. body is an
 // already-encoded request body (nil for GET/DELETE). On success it returns the
 // raw response body; callers decode it with the codec their endpoint uses. Error
-// mapping: a 404 with an error document (APIError.documented) becomes ErrNotFound (so resources can
-// detect deletion), any other non-2xx becomes an *APIError carrying the decoded error envelope.
+// mapping: a 404 with an error document (APIError.documented) becomes ErrNotFound for reads and a
+// documented *APIError wrapping ErrNotFound for writes; any other non-2xx becomes an *APIError
+// carrying the decoded error envelope.
 //
 // send retries what is worth another attempt; the final error keeps the API's detail.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -206,9 +219,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 	}
 
 	if status < 200 || status >= 300 {
-		apiErr := newAPIError(status, respBody).during(method, path)
+		apiErr := c.apiError(status, respBody, method, path)
 		if status == http.StatusNotFound && apiErr.documented() {
-			return nil, ErrNotFound
+			if method == http.MethodGet || method == http.MethodHead {
+				return nil, ErrNotFound
+			}
+			apiErr.notFound = true
 		}
 		return nil, apiErr
 	}
@@ -272,8 +288,8 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
 }
 
-// documented reports whether the first error of the answer has a title or a detail. Every error of
-// Stackweaver's own handlers has; a gateway's page and the router's answer for an unknown route have not.
+// documented reports whether the answer has a readable JSON:API error. Stackweaver handlers
+// send one. Gateway pages and unknown routes may return something else.
 func (e *APIError) documented() bool {
 	return e.Title != "" || e.Detail != ""
 }
@@ -298,8 +314,34 @@ func (e *APIError) during(method, path string) *APIError {
 	return e
 }
 
-// newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body
-// when possible; any other body leaves only the status.
+const redactedToken = "[REDACTED]"
+
+// redactToken removes the configured bearer token and its trimmed form as sent by HTTP.
+func redactToken(s, token string) string {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return s
+	}
+	if trimmed != token {
+		return strings.NewReplacer(token, redactedToken, trimmed, redactedToken).Replace(s)
+	}
+	return strings.ReplaceAll(s, token, redactedToken)
+}
+
+// apiError decodes a non-2xx response into an *APIError for method and path, redacting the
+// client's configured token from every field formatted into errors.
+func (c *Client) apiError(status int, body []byte, method, path string) *APIError {
+	apiErr := newAPIError(status, body).during(method, path)
+	apiErr.Detail = redactToken(apiErr.Detail, c.token)
+	apiErr.Title = redactToken(apiErr.Title, c.token)
+	apiErr.Code = redactToken(apiErr.Code, c.token)
+	apiErr.Request = redactToken(apiErr.Request, c.token)
+	return apiErr
+}
+
+// newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body when possible; any
+// other body leaves only the status. It keeps the first code and title and the distinct human-readable
+// details, because the raw body and error metadata may contain request values.
 func newAPIError(status int, body []byte) *APIError {
 	apiErr := &APIError{StatusCode: status}
 
@@ -313,7 +355,16 @@ func newAPIError(status int, body []byte) *APIError {
 	if err := json.Unmarshal(body, &env); err == nil && len(env.Errors) > 0 {
 		apiErr.Code = env.Errors[0].Code
 		apiErr.Title = env.Errors[0].Title
-		apiErr.Detail = env.Errors[0].Detail
+		var details []string
+		seen := make(map[string]bool)
+		for _, item := range env.Errors {
+			detail := strings.TrimSpace(item.Detail)
+			if detail != "" && !seen[detail] {
+				details = append(details, detail)
+				seen[detail] = true
+			}
+		}
+		apiErr.Detail = strings.Join(details, "\n")
 	}
 
 	return apiErr

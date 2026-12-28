@@ -92,7 +92,9 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
 	return map[string]removedArguments{
 		"playbook": {
 			address: "stackweaver_ansible_playbook.t",
-			arguments: `
+			// A new playbook takes a repository only together with its connection.
+			arguments: fmt.Sprintf(`
+  vcs_connection_id = %q`, os.Getenv("STACKWEAVER_ACC_VCS_CONNECTION_ID")) + `
   description    = "set"
   vcs_repository = "acme/plays"
   vcs_branch     = "dev"
@@ -150,8 +152,8 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
 				"group_by_tag": str("Environment"), "hostname_var": str("private_ip"), "instance_filters": str(""), "enabled": no},
 			removed: map[string]knownvalue.Check{"description": str(""), "config": str("{}"),
 				"update_on_launch": yes, "update_cache_timeout": num(0), "overwrite": no, "overwrite_vars": no,
-				"verbosity": num(0), "group_by_instance_id": no, "group_by_region": yes, "group_by_availability_zone": no,
-				"group_by_tag": str(""), "hostname_var": str("private_ip"), "instance_filters": str(""), "enabled": yes},
+				"verbosity": num(0), "group_by_instance_id": yes, "group_by_region": no, "group_by_availability_zone": yes,
+				"group_by_tag": str("Environment"), "hostname_var": str("private_ip"), "instance_filters": str(""), "enabled": yes},
 		},
 		"job_template": {
 			address: "stackweaver_ansible_job_template.t",

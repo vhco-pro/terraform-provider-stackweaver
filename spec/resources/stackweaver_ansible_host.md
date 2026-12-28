@@ -35,7 +35,7 @@ Wire contract lists the exact keys.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string (uuid) | Computed | - | - | no | server-assigned |
-| `inventory_id` | string (uuid) | Required | **yes** (another inventory) | - | no | owning inventory; URL path segment on create; `(inventory_id,name)` unique; compared by UUID value as for groups (`inventoryChangeReplaces` with `keepIDSpelling`): another spelling of the same UUID known at plan is not a replacement, and Create, Read and Update keep the configured spelling when the API answers the same UUID; for an existing host a value unknown at plan fails at plan (`hostUnknownInventoryError` in `ModifyPlan`), because it would replace the host and drop its group memberships even when it resolves to the same inventory; a first create may use one (#69) |
+| `inventory_id` | string (uuid) | Required | **yes** (another inventory) | - | no | owning inventory; URL path segment on create; `(inventory_id,name)` unique; compared by UUID value as for groups (`inventoryChangeReplaces` with `keepIDSpelling`): another spelling of the same UUID known at plan is not a replacement, and Create, Read and Update keep the configured spelling when the API answers the same UUID; for an existing host a value unknown at plan fails at plan (`hostUnknownInventoryError` in `ModifyPlan`), because it would replace the host and drop its group memberships even when it resolves to the same inventory; a first create may use one (#69); the plan reads a move destination and refuses VCS and constructed inventories |
 | `name` | string | Required | no | - | no | not-null; unique within inventory; updatable in place |
 | `description` | string | Optional | no | `""` | no | |
 | `hostname` | string | Optional | no | `""` | no | actual hostname/IP if different from `name` |
@@ -60,7 +60,9 @@ Wire contract lists the exact keys.
   relationships) with **pointer** attributes
   (`name`, `description`, `hostname`, `port`, `variables`, `enabled`), all optional. The provider sends
   an attribute only when its planned value is known and differs from the state (a removed string is
-  sent as `""`, a removed `port` as null). The state written after the update keeps every planned value that was known at plan
+  sent as `""`, a removed `port` as null). Keeping another writer's unsent fields needs Stackweaver
+  5.143.0 or later: against an older API the server still reads and rewrites the whole row, so a
+  concurrent change to an unsent field can be lost. The state written after the update keeps every planned value that was known at plan
   time and takes the response only for computed fields (`updated_at`) and planned-unknown attributes,
   so another writer's change to an unsent attribute does not fail the apply and shows as drift on the
   next refresh. A host a sync removed while the write waited answers 404; update reports it and the
@@ -89,9 +91,11 @@ Wire contract lists the exact keys.
 2. Re-`plan` after apply shows **no drift** - `variables`/`enabled` settle to defaults
    (`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
 3. Updating `name`/`description`/`hostname`/`port`/`variables`/`enabled` applies **in place**.
-4. Changing `inventory_id` to another inventory forces **recreate** (ForceNew); another spelling of the same
+4. Changing `inventory_id` to another eligible inventory forces **recreate** (ForceNew); another spelling of the same
    inventory UUID keeps the host, its id and its group memberships, and an existing host's `inventory_id`
    unknown at plan fails at plan (`TestAccStackweaverAnsibleHost_inventoryIDKept`, #69).
+   A move into a VCS or constructed inventory fails at plan and keeps the original host and its
+   group memberships (`TestAnsibleHostAndGroupMovePlan`).
 5. `source_id` always reads back null, since the API returns no source ownership, and it never appears in
    the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.

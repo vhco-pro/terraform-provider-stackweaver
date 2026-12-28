@@ -33,6 +33,9 @@ deployment block the operator configures for the whole installation.
 | `deployment.provider_lock_mode_default` | string | Computed | - | - | no | null when the server does not report it |
 | `deployment.run_timeout_default` / `sync_timeout` | int | Computed | - | - | no | seconds |
 | `deployment.job_log_max_bytes` / `cache_size_limit` | int | Computed | - | - | no | bytes |
+| `deployment.registry_storage_limit` | int | Computed | - | - | no | default registry storage limit in bytes; null when the server does not report it |
+| `deployment.registry_max_concurrent_publishes` | int | Computed | - | - | no | max concurrent registry publishes per API replica; null when the server does not report it |
+| `deployment.registry_max_concurrent_publishes_per_organization` | int | Computed | - | - | no | max concurrent registry publishes per organization per API replica; null when the server does not report it |
 | `deployment.runner_rate_limit` / `job_rate_limit` | object | Computed | - | - | no | `{ rps, burst }` |
 | `deployment.mirror` | object | Computed | - | - | no | **null** when no mirror is configured |
 | `deployment.mirror.galaxy_servers` | list(object) | Computed | - | - | no | `{ name, url, has_token }`; never the token |

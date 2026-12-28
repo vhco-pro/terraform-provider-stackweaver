@@ -314,6 +314,29 @@ func (a *vcsGitTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func TestVCSConnectionUsernameDocs(t *testing.T) {
+	for _, doc := range []struct{ file, prefix string }{
+		{"../../website/docs/r/vcs_connection.html.markdown", "\n* `username` - (Optional)"},
+		{"../../spec/resources/stackweaver_vcs_connection.md", "\n| `username` |"},
+	} {
+		src, err := os.ReadFile(doc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, found := strings.Cut(string(src), doc.prefix)
+		if !found {
+			t.Errorf("%s has no username argument", doc.file)
+			continue
+		}
+		line, _, _ := strings.Cut(rest, "\n")
+		for _, want := range []string{"`git` on create", "keeps the stored value", "set `username = \"git\"`"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s username argument does not say %q", doc.file, want)
+			}
+		}
+	}
+}
+
 // TestVCSConnectionUpdateOptions checks what an update sends for each kind of change.
 func TestVCSConnectionUpdateOptions(t *testing.T) {
 	str, num := types.StringValue, types.Int64Value
@@ -340,7 +363,7 @@ func TestVCSConnectionUpdateOptions(t *testing.T) {
 		}
 		api := &vcsGitTestAPI{attrs: map[string]any{"provider": "git"}}
 		srv := httptest.NewServer(api)
-		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -462,6 +485,11 @@ resource "stackweaver_workspace" "test" {
 					noSecretInState(g.token)),
 			},
 			{Config: config(g.token, 1), ConfigPlanChecks: expectEmptyPlan()},
+			{
+				Config:           strings.Replace(config(g.token, 1), fmt.Sprintf("  username           = %q\n", g.username), "", 1),
+				ConfigPlanChecks: expectEmptyPlan(),
+				Check:            tfresource.TestCheckResourceAttr(addr, "username", g.username),
+			},
 			{
 				Config:           config(g.token+"-replacement", 2),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}},

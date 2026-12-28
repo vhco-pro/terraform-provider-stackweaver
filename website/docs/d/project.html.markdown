@@ -2,7 +2,7 @@
 layout: "stackweaver"
 page_title: "Stackweaver: stackweaver_project"
 description: |-
-Get information on a Project.
+  Get information on a Project.
 ---
 
 # Data Source: stackweaver_project

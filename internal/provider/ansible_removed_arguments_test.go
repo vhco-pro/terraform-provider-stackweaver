@@ -30,9 +30,14 @@ var keptWhenRemoved = map[string]map[string]string{
 		"vcs_connection_id": "the API has no way to detach an inventory's connection",
 		"vcs_branch":        branchKept,
 	},
-	"stackweaver_ansible_playbook":         {"vcs_branch": branchKept},
-	"stackweaver_ansible_inventory_source": {"hostname_var": "Stackweaver chooses the address by source type, and a default would move existing hosts to another address (#104)"},
-	"stackweaver_ansible_job":              {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
+	"stackweaver_ansible_playbook": {"vcs_branch": branchKept},
+	"stackweaver_ansible_inventory_source": {
+		"hostname_var":         "Stackweaver chooses the address by source type, and a default would move existing hosts to another address (#104)",
+		"group_by_instance_id": sourceGroupingKept, "group_by_region": sourceGroupingKept,
+		"group_by_availability_zone": sourceGroupingKept, "group_by_tag": sourceGroupingKept,
+		"instance_filters": "Stackweaver keeps existing filters when Terraform omits them",
+	},
+	"stackweaver_ansible_job": {"extra_vars": "a launch is a record: a default would relaunch existing jobs"},
 	"stackweaver_ansible_job_template": {
 		"project_id":              "assigned by Stackweaver and immutable",
 		"retention_days":          "left out, the provider never writes it (ansible-resources-api-parity, R-18 F-01)",
@@ -54,6 +59,8 @@ var resetByPlan = map[string]map[string]string{
 		"misfire_grace": "a schema default would plan a change on every run against an API that does not return the attribute",
 	},
 }
+
+const sourceGroupingKept = "Stackweaver keeps existing grouping when Terraform omits it"
 
 const branchKept = "the platform stores the repository's default branch, and the provider cannot tell that name from a chosen one"
 

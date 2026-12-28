@@ -36,7 +36,9 @@ In addition to all arguments above, the following attributes are exported:
 * `apply_duration_average` - The average duration of applies for this workspace.
 * `assessments_enabled` - (Available only in Stackweaver) Indicates whether health assessments such as drift detection are enabled for the workspace.
 * `auto_apply` - Indicates whether to automatically apply changes when a Terraform plan is successful.
+* `auto_apply_policy` - Which plan actions may apply automatically (`all-changes`, `creates-and-updates` or `creates-only`). Needs Stackweaver 5.193.0 or later; null on an older API.
 * `auto_apply_run_trigger` - Whether the workspace will automatically apply changes for runs that were created by run triggers from another workspace.
+* `plan_expiry_hours` - Hours a plan may wait for confirmation before it is discarded, where `0` disables expiry. Needs Stackweaver 5.193.0 or later; null on an older API.
 * `auto_destroy_activity_duration` - A duration string representing time after workspace activity when an auto-destroy run will be triggered.
 * `auto_destroy_at` - Future date/time string at which point all resources in a workspace will be scheduled to be deleted.
 * `created_at` - The time when the workspace was created.

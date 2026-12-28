@@ -2,7 +2,7 @@
 layout: "stackweaver"
 page_title: "Stackweaver: stackweaver_project"
 description: |-
-Manages projects.
+  Manages projects.
 ---
 
 # stackweaver_project

@@ -155,7 +155,7 @@ func TestRunImageImportChecksOrganization(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"data":[{"id":"ri-1","type":"run-images","attributes":{"name":"a","kind":"ansible","image":"x"}}],"meta":{"pagination":{"current-page":1,"total-pages":1}}}`)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

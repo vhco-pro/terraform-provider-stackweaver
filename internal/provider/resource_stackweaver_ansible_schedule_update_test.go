@@ -85,7 +85,7 @@ func newScheduleUpdateResource(t *testing.T, api *scheduleUpdateAPI) *resourceSt
 	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,8 +283,8 @@ func TestScheduleUpdateRefusesLegacyConfigRewrite(t *testing.T) {
 	plan.Limit = types.StringValue("db")
 	plan.Status, plan.NextRunAt = types.StringUnknown(), types.StringUnknown()
 	_, resp := scheduleUpdate(t, r, state, plan)
-	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
-		t.Fatalf("diagnostics = %v, want a refusal naming forks", resp.Diagnostics)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "1 unsupported key") || strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
+		t.Fatalf("diagnostics = %v, want a refusal reporting 1 unsupported key without echoing forks", resp.Diagnostics)
 	}
 	for _, req := range api.requests {
 		if strings.HasPrefix(req, "PATCH") {

@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -217,28 +218,28 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				Default:     int64default.StaticInt64(0),
 			},
 			"group_by_instance_id": schema.BoolAttribute{
-				Description: "Group discovered hosts by instance ID. Defaults to false.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description:   "Group discovered hosts by instance ID. When omitted, a new source uses the server default and an existing source keeps its value.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"group_by_region": schema.BoolAttribute{
-				Description: "Group discovered hosts by region. Defaults to true.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(true),
+				Description:   "Group discovered hosts by region. When omitted, a new source uses the server default and an existing source keeps its value.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"group_by_availability_zone": schema.BoolAttribute{
-				Description: "Group discovered hosts by availability zone. Defaults to false.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description:   "Group discovered hosts by availability zone. When omitted, a new source uses the server default and an existing source keeps its value.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"group_by_tag": schema.StringAttribute{
-				Description: "Tag key to group discovered hosts by (e.g. \"Environment\").",
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString(""),
+				Description:   "Tag key to group discovered hosts by, such as Environment. Set an empty string to clear it. When omitted, a new source uses the server default and an existing source keeps its value.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"hostname_var": schema.StringAttribute{
 				Description: "Address that jobs connect to. An aws, azure or gcp source takes auto, public_ip, private_ip, name or dns_name. Left out, a new source gets what Stackweaver chooses, auto for those types and public_ip for the others, and an existing one keeps what it has.",
@@ -249,10 +250,10 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				},
 			},
 			"instance_filters": schema.StringAttribute{
-				Description: "JSON array of instance filters. Stackweaver refuses a value on an aws, azure or gcp source: set the filters in config.",
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString(""),
+				Description:   "JSON array of instance filters. Deprecated for aws, azure and gcp sources: Stackweaver refuses nonempty filters on those types. Set the filters in config. When omitted, a new source uses the server default and an existing source keeps its value.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"enabled": schema.BoolAttribute{
 				Description: "Whether the source is enabled. Disabled sources reject sync. Defaults to true.",
@@ -403,9 +404,9 @@ func (r *resourceStackweaverAnsibleInventorySource) Create(ctx context.Context, 
 		Type:                    plan.SourceType.ValueString(),
 		CredentialID:            plan.CredentialID.ValueString(),
 		Config:                  plan.Config.ValueString(),
-		GroupByTag:              plan.GroupByTag.ValueString(),
+		GroupByTag:              changedStringPtr(plan.GroupByTag, types.StringNull()),
 		HostnameVar:             plan.HostnameVar.ValueString(),
-		InstanceFilters:         plan.InstanceFilters.ValueString(),
+		InstanceFilters:         changedStringPtr(plan.InstanceFilters, types.StringNull()),
 		UpdateOnLaunch:          boolPtr(plan.UpdateOnLaunch),
 		UpdateCacheTimeout:      int64Ptr(plan.UpdateCacheTimeout),
 		Overwrite:               boolPtr(plan.Overwrite),

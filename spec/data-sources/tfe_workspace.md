@@ -27,6 +27,9 @@ with underscores). If the instance rejects the include (`ErrInvalidIncludeValue`
 plain `Workspaces.Read`. Remote-state consumers are resolved via a secondary read. Stackweaver returns
 the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings relation
 (`docs/internal/tfe-compatibility/data-sources/workspaces/tfe_workspace.md`); no wrapper.
+After the upstream read, a marked Stackweaver seam calls `nativeRead` on `/workspaces/:id` to read
+`auto_apply_policy` and `plan_expiry_hours`; the read is a `ReadContext` so a failed native read
+returns a warning and leaves those two attributes unset instead of failing the lookup.
 
 ## Schema
 
@@ -50,6 +53,8 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
 | `vcs_repo` | list(object) | Computed | - | - | no | `{identifier, branch, ingress_submodules, oauth_token_id, tags_regex, github_app_installation_id}` |
 | `setting_overwrites`, `permissions`, `actions` | map(bool) | Computed | - | - | no | inherited-setting flags / caller permissions / available actions |
 | `created_at`, `updated_at` | string | Computed | - | - | no | RFC3339 |
+| `auto_apply_policy` | string | Computed | - | - | no | native, `auto-apply-policy`; `all-changes`, `creates-and-updates` or `creates-only`; unset on an older API |
+| `plan_expiry_hours` | int | Computed | - | - | no | native, `plan-expiry-hours`; `0` disables expiry; unset on an older API |
 
 ## Wire contract
 
@@ -61,6 +66,10 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
 - **JSON:API type:** `workspaces`. `effective-tag-bindings` relation → `effective_tags` map;
   `auto-destroy-activity-duration` and `auto-destroy-at` are nullable on the wire. No divergence from
   stock go-tfe.
+- **Native settings:** `GET /workspaces/:id` (native) after the lookup reads `auto-apply-policy` and
+  `plan-expiry-hours`, available in Stackweaver 5.193.0 and later. Absent attributes on an older
+  API stay unset (null). If the native read fails, the lookup keeps the workspace, leaves those two
+  attributes unset and returns a warning with the reason.
 
 ## Acceptance criteria (these ARE the test)
 
@@ -74,6 +83,8 @@ the stock go-tfe `workspaces` JSON:API shape with the effective-tag-bindings rel
 5. **Quirk (do not assert before the read):** `tag_names` is Optional-not-Computed-only (Optional+Computed)
    and can be known-null at plan; assert the clearly-Computed fields (`id`, `effective_tags`,
    `description`, `project_id`) rather than input-shaped ones.
+6. `auto_apply_policy` and `plan_expiry_hours` match the workspace's stored settings, including `0`,
+   stay unset on an older API that omits them, and warn without failing the lookup if the native read fails.
 
 ## Runtime criterion
 

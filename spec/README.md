@@ -76,7 +76,7 @@ backing API and are **not** in v0.1.
 | `tfe_workspace_variable_set` | Variables | none | spec'd |
 | `tfe_project_variable_set` | Variables | **YES** - returns **bare UUID** project ids (not `prj-`), round-tripped verbatim; rejects attaching a project-owned set | spec'd |
 | `tfe_run_trigger` | Runs | none | spec'd |
-| `tfe_workspace_run` | Runs | none | spec'd |
+| `tfe_workspace_run` | Runs | The native client sends non-default `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and sensitive `variables` using the `go-tfe` `RunCreateOptions` document type ([spec](./resources/tfe_workspace_run.md)) | spec'd |
 | `tfe_agent_pool` | Agent Pools | none for go-tfe; five native settings travel in a second, native request ([spec](./resources/tfe_agent_pool.md)) | spec'd |
 | `tfe_agent_pool_allowed_workspaces` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_workspaces.md)) | spec'd |
 | `tfe_agent_pool_allowed_projects` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_projects.md)) | spec'd |
@@ -104,7 +104,7 @@ backing API and are **not** in v0.1.
 | `tfe_organization_members` | none | spec'd |
 | `tfe_organization_membership` | none | spec'd |
 | `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet); Stackweaver adds the platform role `is_site_admin`, `platform_admin_declared` and `can_create_organizations` | spec'd |
-| `tfe_workspace` | none | spec'd |
+| `tfe_workspace` | none for the upstream read; `auto_apply_policy` and `plan_expiry_hours` read natively ([spec](./data-sources/tfe_workspace.md)) | spec'd |
 | `tfe_workspace_ids` | **YES** - `tag_names`/`exclude_tags` match on effective-tag **key** (any value) | spec'd |
 | `tfe_project` | none | spec'd |
 | `tfe_projects` | none | spec'd |
@@ -226,12 +226,14 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
 | `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |
+| `stackweaver_admin_organization_settings` | platform | manages organization settings (such as `registry_storage_limit`) as a platform administrator without organization membership; manages an attribute only while set in configuration ([spec](./resources/stackweaver_admin_organization_settings.md)) |
 | `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`); computed `placement` record, with `queue_reason` only inside it |
 | `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
 | `stackweaver_run_image` | runners | organization run image; `kind` ForceNew; import by `<organization>/<id>` ([spec](./resources/stackweaver_run_image.md)) |
 | `stackweaver_git_credential` | vcs | private Git module credential (`github-app`, `https-token`, `ssh-key`); `kind` ForceNew; write-only `token` and `private_key`; grants as `global`, `workspace_ids`, `project_ids`; import by id ([spec](./resources/stackweaver_git_credential.md)) |
 | `stackweaver_vcs_connection` | vcs | Generic Git connection (`vcs_provider = "git"`): `token`, `ssh_key` or `none`; write-only credential with `credential_version`; `generate_key`; import by organization and id ([spec](./resources/stackweaver_vcs_connection.md)) |
+| `stackweaver_vcs_connection_scope` | vcs | project scope of one VCS connection (`organization_scoped`, `project_ids`) via `PATCH /vcs-connections/:id`; destroy restores organization scope; import by connection id ([spec](./resources/stackweaver_vcs_connection_scope.md)) |
 
 ### Native data sources (21)
 
@@ -259,7 +261,10 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
 | `stackweaver_ansible_credential_type` | custom Ansible credential type by name within an organization ([spec](./data-sources/stackweaver_ansible_credential_type.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
+| `stackweaver_organization_usage` | monthly execution usage and member count for an organization ([spec](./data-sources/stackweaver_organization_usage.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
+| `stackweaver_registry_storage` | organization private registry storage usage and effective limit ([spec](./data-sources/stackweaver_registry_storage.md)) |
+| `stackweaver_registry_provider_versions` | published versions of a registry provider with their stored sizes ([spec](./data-sources/stackweaver_registry_provider_versions.md)) |
 
 ### Native ephemeral resources (1)
 

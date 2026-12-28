@@ -237,12 +237,21 @@ func scheduleLaunchValuesLenient(ctx context.Context, cfg map[string]any) (sched
 	return lv, invalid
 }
 
+// scheduleUnsupportedKeyCount formats a count of unsupported config keys without naming them.
+func scheduleUnsupportedKeyCount(n int) string {
+	if n == 1 {
+		return "1 unsupported key"
+	}
+	return fmt.Sprintf("%d unsupported keys", n)
+}
+
 // scheduleConfigIssues describes what a stored config holds that the provider cannot manage: keys other
-// than the four launch values, and launch values of the wrong type; "" when there is none.
+// than the four launch values (reported by count without printing key names, so a credential stored as a
+// key is never echoed), and launch values of the wrong type; "" when there is none.
 func scheduleConfigIssues(ctx context.Context, cfg map[string]any) string {
 	var parts []string
 	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
-		parts = append(parts, "keys Terraform does not manage ("+strings.Join(keys, ", ")+")")
+		parts = append(parts, "keys Terraform does not manage ("+scheduleUnsupportedKeyCount(len(keys))+"; names omitted)")
 	}
 	if _, invalid := scheduleLaunchValuesLenient(ctx, cfg); len(invalid) > 0 {
 		parts = append(parts, "launch values of the wrong type ("+strings.Join(invalid, ", ")+": extra_vars must be an object, "+
@@ -454,16 +463,26 @@ func scheduleTargetReplaces(typ types.String, argument string, state, plan types
 }
 
 // scheduleUnknownTargetError refuses an existing schedule whose known type's own target is unknown at
-// plan while state holds a target. Terraform cannot compare it with state, so it would replace the schedule, which loses its
-// status and run history, even when the value resolves to the same target; a first create, which has
-// no state, may use an unknown target (R-27 F-01).
-func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types.String) string {
+// plan while state holds a target, or when changing an existing schedule's type. Terraform cannot
+// compare an unknown target with state (which would replace the schedule and lose its status and run
+// history even when it resolves to the same target), and when changing type it cannot verify that the
+// new target exists in this organization before removing the schedule and its run record. A first
+// create, which has no state, may use an unknown target, and a same-type replacement after Stackweaver
+// cleared a deleted target may too, except for inventory_sync (R-27 F-01, R-28 F-01, R-29 F-01).
+func scheduleUnknownTargetError(stateType, typ types.String, t scheduleTargets, prior types.String) string {
 	if typ.IsNull() || typ.IsUnknown() {
 		return ""
 	}
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
 	if !ok || !t.field(rule.argument).IsUnknown() {
 		return ""
+	}
+	if !stateType.IsNull() && !stateType.IsUnknown() && !stateType.Equal(typ) {
+		return rule.argument + " must be known at plan when changing an existing schedule's type: " +
+			"Terraform cannot verify that the new target exists in this organization before replacing the schedule, " +
+			"so a missing, foreign or ineligible target would fail after Terraform had removed the schedule and its " +
+			"run record. Take the id from a value known at plan (apply its source first, for example with -target), " +
+			"then apply again."
 	}
 	if prior.IsNull() || prior.ValueString() == "" {
 		// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs
@@ -554,14 +573,11 @@ func scheduleTargetOrganizationRefusal(ctx context.Context, svc *stackweaver.Ans
 }
 
 // scheduleInventoryEligibility reads the inventory a replacement inventory_sync schedule's configuration
-// names and fails the plan unless Stackweaver would accept it as a target: a VCS inventory with a
-// connection, a repository and a path that has an applied sync (inventoryEligible,
-// core/services/ansible/scheduler.go:1016-1027 at 70610744d). The read does not expose the applied
-// sync sequence; last-sync-at is the proxy, because Stackweaver sets it only when it applies a sync's
-// result (writeTargetApplied, core/services/ansible/sync_sequence.go), so it stays null until the
-// first successful sync and is kept after a later failed one (R-31 F-02). An inventory synced only before
-// Stackweaver kept the sequence has a last-sync-at and a zero sequence, which this proxy cannot see (#73,
-// michielvha/stackweaver#1333).
+// names and fails the plan unless Stackweaver would accept it as a target. When the API reports
+// sync-schedulable, that boolean is authoritative, catching an inventory synced long ago whose
+// applied sync sequence is still zero and accepting one Stackweaver marks schedulable. Against an
+// older API that omits sync-schedulable, the check falls back to requiring a VCS inventory with a
+// connection, a repository, a path and a set last-sync-at.
 func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Client, id string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	inv, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id)
@@ -574,6 +590,18 @@ func scheduleInventoryEligibility(ctx context.Context, client *stackweaver.Clien
 			return diags
 		}
 		diags.AddError("Error reading the schedule's inventory", err.Error())
+		return diags
+	}
+	if inv.SyncSchedulable != nil {
+		if !*inv.SyncSchedulable {
+			diags.AddAttributeError(path.Root("inventory_id"), "Inventory cannot take an inventory_sync schedule",
+				fmt.Sprintf("Inventory %s is not yet a valid target for this schedule's replacement: Stackweaver "+
+					"reports that it cannot be the target of an inventory_sync schedule (it must be a VCS inventory "+
+					"with a connection, a repository and a path that has completed its first sync). Replacing the "+
+					"schedule would delete it before Stackweaver refuses the new one, losing the schedule and its "+
+					"run record, so the plan stops here. Sync the inventory first, or choose an inventory whose "+
+					"sync_schedulable is true.", id))
+		}
 		return diags
 	}
 	if inv.Type != "vcs" || inv.VCSConnectionID == "" || inv.VCSRepository == "" || inv.InventoryPath == "" || inv.LastSyncAt == "" {
@@ -632,7 +660,6 @@ func (r *resourceStackweaverAnsibleSchedule) replacementRefusals(ctx context.Con
 	}
 	svc := stackweaver.NewAnsibleSchedulesService(client)
 	diags.Append(scheduleTargetRefusal(ctx, client, r.config.Organization, typ, targets)...)
-	diags.Append(scheduleInventorySyncRefusal(ctx, client, typ, targets.InventoryID)...)
 	if diags.HasError() {
 		return diags
 	}
@@ -877,7 +904,7 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if msg := scheduleUnknownTargetError(typ, targets, prior); msg != "" {
+	if msg := scheduleUnknownTargetError(stateType, typ, targets, prior); msg != "" {
 		rule := scheduleTargetSentences[typ.ValueString()]
 		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
 	}
@@ -946,9 +973,21 @@ func scheduleRefusalsAtApply(plan modelStackweaverAnsibleSchedule) diag.Diagnost
 	return diags
 }
 
-// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. An
-// unparseable string or a key with no attribute fails, naming the schedule, rather than dropping
-// a value silently.
+// scheduleUpgradeRecovery tells the operator how to recover from a failed v0 config state upgrade:
+// Terraform runs UpgradeState before planning the configuration, so editing configuration cannot bypass it.
+func scheduleUpgradeRecovery(id string) string {
+	target := id
+	if target == "" {
+		target = "<schedule_id>"
+	}
+	return fmt.Sprintf("Changing the configuration does not get past this state upgrade. "+
+		"Remove the schedule from Terraform state (terraform state rm <resource_address>) "+
+		"and import it again (terraform import <resource_address> %s).", target)
+}
+
+// upgradeScheduleConfigV0 turns a schema version 0 config string into launch values. Only an empty
+// config or a JSON object holding extra_vars (object) and limit, tags or skip_tags (strings) is
+// upgraded automatically; anything else fails naming the schedule and how to recover.
 func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunchValues, error) {
 	if strings.TrimSpace(raw) == "" {
 		return scheduleLaunchValuesFromConfig(ctx, map[string]any{})
@@ -964,25 +1003,14 @@ func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunc
 		}
 	}
 	if err != nil {
-		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w); replace config with extra_vars, limit, tags and skip_tags", id, err)
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w). %s", id, err, scheduleUpgradeRecovery(id))
 	}
-	var unknown []string
-	for k := range cfg {
-		known := false
-		for _, want := range scheduleLaunchKeys {
-			known = known || k == want
-		}
-		if !known {
-			unknown = append(unknown, k)
-		}
-	}
-	if len(unknown) > 0 {
-		sort.Strings(unknown)
-		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags", id, strings.Join(unknown, ", "))
+	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has %s with no attribute (names omitted); the schedule now takes only extra_vars, limit, tags and skip_tags. %s", id, scheduleUnsupportedKeyCount(len(keys)), scheduleUpgradeRecovery(id))
 	}
 	lv, err := scheduleLaunchValuesFromConfig(ctx, cfg)
 	if err != nil {
-		return lv, fmt.Errorf("schedule %s: %w", id, err)
+		return lv, fmt.Errorf("schedule %s: %w. %s", id, err, scheduleUpgradeRecovery(id))
 	}
 	return lv, nil
 }
@@ -1021,8 +1049,8 @@ func scheduleSchema(version int64) schema.Schema {
 			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
 			resp.RequiresReplace = scheduleTargetReplaces(typ, req.Path.String(), req.StateValue, req.PlanValue)
 		},
-		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
-		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
+		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target of the same type was deleted.",
+		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target of the same type was deleted.",
 	)}
 	sch := schema.Schema{
 		Version:     version,

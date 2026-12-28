@@ -62,6 +62,35 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
+
+- `auto_apply_policy` and `plan_expiry_hours` on `stackweaver_workspace` (`tfe_workspace`) and its data
+  source. On an older API, the data source leaves both null, and an omitted configuration on the resource
+  plans no change; a configured value is ignored by an older API and shown again on the next plan, and a
+  new workspace with a policy other than `all-changes` keeps auto-apply off there.
+- changing `project_id` on `stackweaver_workspace` (`tfe_workspace`) moves the workspace in place.
+- `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and `variables` on
+  `stackweaver_workspace_run` (and `tfe_workspace_run`). Leaving them out or at their defaults keeps
+  working on older APIs; setting any of them against an older API fails with a 422. `variables`
+  values are sensitive HCL expressions that are never read back from the API and stay in Terraform
+  state, and setting them needs permission to write the workspace's variables.
+- the `stackweaver_vcs_connection_scope` resource, and `organization_scoped` and `project_ids` on the
+  `stackweaver_vcs_connection` data source. On an older API the data source attributes read as null and
+  the resource fails with a clear message.
+- `registry_storage_limit` on `stackweaver_organization` and its data source, the
+  `stackweaver_admin_organization_settings` resource (which needs a platform administrator token), the
+  `stackweaver_registry_storage` and `stackweaver_registry_provider_versions` data sources, and
+  `registry_storage_limit`, `registry_max_concurrent_publishes` and
+  `registry_max_concurrent_publishes_per_organization` on `stackweaver_platform_settings`. On an older API
+  the data source attributes read as null and the new registry routes answer 404.
+- `deletion_retention_days` on `stackweaver_organization` and its data source (1 to 365 days; defaults to
+  30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
+  when omitted.
+- the `stackweaver_organization_usage` data source. On an older API reading it fails with a 404.
+
+Stackweaver 5.193.0 needs provider 0.27.0 or later for the `stackweaver_effective_settings` data source
+of a job template that has an agent pool. Provider 0.26.1 and earlier fail to read it with a decoding error.
+
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
 - the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,
@@ -97,8 +126,11 @@ The Ansible run settings work with Stackweaver 5.143.0 and later, whose API imag
 `stackweaver_ansible_inventory_source`, `sync_timeout` on `stackweaver_ansible_inventory_source`,
 `identity_binding_id` on `stackweaver_ansible_inventory`, `registry` credentials, the typed launch
 values and tracking attributes of `stackweaver_ansible_schedule` and its `inventory_sync` type, and
-the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
-inventory sync schedules and orders host and group edits against inventory syncs.
+the busy retry and changed-only updates of `stackweaver_ansible_host` and `stackweaver_ansible_group`.
+That release carries inventory sync schedules and orders host and group edits against inventory syncs:
+keeping another writer's unsent fields on a host or group update needs Stackweaver 5.143.0 or later,
+because an older API still reads and rewrites the whole row, so a concurrent change to an unsent field
+can be lost.
 
 The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later, whose API image is
 0.17.157: `cached_commit_subject`, `cached_commit_author` and `snapshot_current` on
@@ -224,18 +256,22 @@ history. To inherit, apply `0` first and then `-1`.
 
 `stackweaver_ansible_schedule` takes its launch values as the `extra_vars`, `limit`, `tags` and
 `skip_tags` arguments and has no `config` argument. Before you plan with the new provider, replace
-`config = jsonencode({...})` with those arguments. The provider upgrades existing schedule state on the
-first plan and moves the stored values into the new attributes, so the plan shows no change once your
-configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+`config = jsonencode({...})` with those arguments. On the first plan, the provider automatically
+upgrades stored schedule state only when `config` is in the supported shape: empty (absent, blank, the
+JSON literal `null` or `{}`) or a JSON object containing only `extra_vars` (an object), `limit` (a
+string), `tags` (a string) and `skip_tags` (a string), moving those values into the new attributes so
+the plan shows no change once your configuration matches. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
 an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
 stored as a JSON number may have been rounded, for example 9007199254740993 stored as
 9007199254740992. The next refresh reads the number Stackweaver stores. To keep it, write it as
 Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
 digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
-string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
-object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
-`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+string, which the first plan shows as an in-place update. Apart from those supported shapes, a stored
+`config` that is not JSON or not a JSON object, holds any other key, has an `extra_vars` that is not
+an object, or has a `limit`, `tags` or `skip_tags` that is not a string fails the state upgrade with
+an error naming the schedule. Changing the configuration does not get past this error; remove the
+schedule from Terraform state (`terraform state rm <resource_address>`) and import it again
+(`terraform import <resource_address> <id>`). A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
 place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. A 0.6.x or earlier provider cannot read the upgraded state, so keep
@@ -243,9 +279,10 @@ the newer provider once you have applied with it.
 
 A schedule that an older Stackweaver stored with other `config` keys than the four launch values, or
 with one of them of the wrong type, for example one you import, keeps them on the server, and
-Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, naming the keys
-and fields, and an apply that changes a launch value is refused before any write rather than drop or
-overwrite them; a plan that would replace the schedule fails for the same reason. Remove or correct
+Stackweaver refuses to launch it until they are fixed. Each refresh and import warns, reporting
+unsupported keys without printing their names and naming any mistyped launch fields, and an apply
+that changes a launch value is refused before any write rather than drop or overwrite them; a plan
+that would replace the schedule fails for the same reason. Remove or correct
 them in Stackweaver, then apply again. The provider cannot tell `terraform apply -replace` or
 `terraform destroy` from an intended destroy, so before you force either on such a schedule, save its
 stored config (`GET /api/v2/ansible/schedules/<id>`).
@@ -308,6 +345,10 @@ Some arguments still keep their value when left out: every argument of `stackwea
 template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
 on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory source from 0.21.0, and
 `description` on a schedule. Set them explicitly to change them.
+
+From 0.11.2 through 0.26.1, omitted `group_by_*` arguments and `instance_filters` on an inventory
+source return to their defaults. From 0.27.0, existing sources keep their stored values when those
+arguments are omitted.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 
@@ -447,6 +488,14 @@ Run acceptance tests against a live Stackweaver stack with a Terraform CLI dev o
 (`~/.terraformrc` `dev_overrides` pointing at the built binary; see the Registry docs). CI runs build + unit;
 full acceptance is driven locally because it needs a running stack.
 
+Run the release and Registry validator tests with Python 3 and Git. From an
+active Python virtual environment, run these commands.
+
+```sh
+python -m pip install --require-hashes -r scripts/requirements.txt
+python -m unittest discover -s scripts -v
+```
+
 ## Releases
 
 Releases follow the shared vhco delivery standard
@@ -454,8 +503,10 @@ Releases follow the shared vhco delivery standard
 in the same arrangement as
 [terraform-provider-garage](https://github.com/vhco-pro/terraform-provider-garage):
 
-1. Every branch push runs CI (`.github/workflows/ci.yml`): the shared
-   [go-ci-action](https://github.com/michielvha/go-ci-action) plus the build and unit jobs.
+1. CI (`.github/workflows/ci.yml`) runs the shared go-ci-action and the build and unit
+   jobs on pushes that match its path filters. The GoReleaser snapshot runs on those
+   pushes to `main`, on manual runs, and on topic branches with changes to release
+   inputs. A failed snapshot or artifact check blocks the version job.
 2. When the checks pass on `main`, [version-workflow](https://github.com/vhco-pro/version-workflow)
    computes the next version with GitVersion's bundled configuration from the Conventional
    Commit subjects (`feat` is minor; `fix`, `chore`, `perf`, `refactor` and `revert` are patch) and

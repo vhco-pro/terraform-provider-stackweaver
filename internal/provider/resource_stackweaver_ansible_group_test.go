@@ -5,10 +5,13 @@ package provider
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -16,10 +19,12 @@ import (
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	fwschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // TestGroupParentRemovalRefused pins R-7 F-01: the API cannot detach a group from its parent in
@@ -681,10 +686,111 @@ resource "stackweaver_ansible_group" "g" {
 	})
 }
 
-// TestAccStackweaverAnsibleGroup_refusedMove proves the boundary R-21 F-01 states: the plan cannot see
-// whether a destination inventory accepts manual groups or whether a kept parent belongs to it, so a
-// move into a VCS inventory, or one keeping a parent of the original inventory, passes the plan and is
-// refused at create, and in Terraform's default order the old group was destroyed first.
+func TestAnsibleHostAndGroupMovePlan(t *testing.T) {
+	for _, resourceName := range []string{"host", "group"} {
+		for _, kind := range []string{"vcs", "constructed", "static", "dynamic", "missing", "same"} {
+			t.Run(resourceName+"/"+kind, func(t *testing.T) {
+				var reads atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.URL.Path != "/api/v2/ansible/inventories/new" {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					reads.Add(1)
+					if kind == "missing" {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, `{"errors":[{"title":"Not Found"}]}`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"data":{"type":"ansible-inventories","id":"new","attributes":{"inventory-type":%q}}}`, kind)
+				}))
+				t.Cleanup(server.Close)
+				r, schema := configuredAnsibleHostOrGroup(t, resourceName, server)
+				state := updateValue(t, schema, map[string]any{"inventory_id": "old"})
+				destination := "new"
+				if kind == "same" {
+					destination = "old"
+				}
+				plan := updateValue(t, schema, map[string]any{"inventory_id": destination})
+				resp := fwresource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: schema, Raw: plan}}
+				r.(fwresource.ResourceWithModifyPlan).ModifyPlan(t.Context(), fwresource.ModifyPlanRequest{
+					State: tfsdk.State{Schema: schema, Raw: state}, Plan: resp.Plan,
+				}, &resp)
+				switch kind {
+				case "vcs", "constructed":
+					if !resp.Diagnostics.HasError() || !strings.Contains(fmt.Sprint(resp.Diagnostics), "Cannot move to this inventory") {
+						t.Errorf("move into %s inventory was not refused: %v", kind, resp.Diagnostics)
+					}
+				case "missing":
+					if !resp.Diagnostics.HasError() || !strings.Contains(fmt.Sprint(resp.Diagnostics), "Cannot read the destination inventory") {
+						t.Errorf("move into a missing inventory was not refused: %v", resp.Diagnostics)
+					}
+				default:
+					if resp.Diagnostics.HasError() {
+						t.Errorf("plan diagnostics = %v", resp.Diagnostics)
+					}
+				}
+				var want int32 = 1
+				if kind == "same" {
+					want = 0
+				}
+				if got := reads.Load(); got != want {
+					t.Errorf("destination reads = %d, want %d", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAnsibleHostAndGroupReadNotFound(t *testing.T) {
+	for _, resourceName := range []string{"host", "group"} {
+		t.Run(resourceName, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/ansible/"+resourceName+"s/item" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"errors":[{"title":"Not Found"}]}`)
+			}))
+			t.Cleanup(server.Close)
+			r, schema := configuredAnsibleHostOrGroup(t, resourceName, server)
+			state := tfsdk.State{Schema: schema, Raw: updateValue(t, schema, map[string]any{
+				"id": "item", "inventory_id": "inv", "name": "item",
+			})}
+			resp := fwresource.ReadResponse{State: state}
+			r.Read(t.Context(), fwresource.ReadRequest{State: state}, &resp)
+			if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+				t.Fatalf("read left state %v, diagnostics %v, want the resource removed", resp.State.Raw, resp.Diagnostics)
+			}
+		})
+	}
+}
+
+func configuredAnsibleHostOrGroup(t *testing.T, name string, server *httptest.Server) (fwresource.Resource, fwschema.Schema) {
+	t.Helper()
+	r := NewAnsibleGroupResource()
+	if name == "host" {
+		r = NewAnsibleHostResource()
+	}
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: server.URL, Token: "test-token", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var configured fwresource.ConfigureResponse
+	r.(fwresource.ResourceWithConfigure).Configure(t.Context(), fwresource.ConfigureRequest{
+		ProviderData: ConfiguredClient{Stackweaver: c},
+	}, &configured)
+	if configured.Diagnostics.HasError() {
+		t.Fatal(configured.Diagnostics)
+	}
+	var sr fwresource.SchemaResponse
+	r.Schema(t.Context(), fwresource.SchemaRequest{}, &sr)
+	return r, sr.Schema
+}
+
+// Moving into a VCS or constructed inventory must fail at plan and leave the old group in place.
+// An invalid parent or duplicate name can still be refused at apply, after a destroy-first replacement.
 func TestAccStackweaverAnsibleGroup_refusedMove(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
@@ -710,12 +816,13 @@ resource "stackweaver_ansible_inventory" "b" {
 }
 
 resource "stackweaver_ansible_inventory" "vcs" {
-  organization   = %[1]q
-  name           = %[4]q
-  type           = "vcs"
-  vcs_repository = %[5]q
-  vcs_branch     = "main"
-  inventory_path = "ansible-examples/inventory/test.ini"
+  organization      = %[1]q
+  name              = %[4]q
+  type              = "vcs"
+  vcs_connection_id = %[7]q
+  vcs_repository    = %[5]q
+  vcs_branch        = "main"
+  inventory_path    = "ansible-examples/inventory/test.ini"
 }
 
 resource "stackweaver_ansible_inventory" "constructed" {
@@ -741,7 +848,7 @@ resource "stackweaver_ansible_group" "b_web" {
   inventory_id = stackweaver_ansible_inventory.b.id
   name         = "web-taken"
 }
-`, org, testAccName("grp-mv-a"), testAccName("grp-mv-b"), testAccName("grp-mv-vcs"), vcs[1], testAccName("grp-mv-con"))
+`, org, testAccName("grp-mv-a"), testAccName("grp-mv-b"), testAccName("grp-mv-vcs"), vcs[1], testAccName("grp-mv-con"), vcs[0])
 	named := func(name, inventory, parent string) string {
 		line := ""
 		if parent != "" {
@@ -763,6 +870,11 @@ resource "stackweaver_ansible_group" "g" {
 			}
 		}
 	}
+	stillThere := func() {
+		if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/groups/"+oldID, nil, token); err != nil || status != http.StatusOK {
+			t.Fatalf("after the refused move the old group answers %d, %v, want 200", status, err)
+		}
+	}
 	keep := func(s *terraform.State) error {
 		oldID = s.RootModule().Resources[addr].Primary.ID
 		return nil
@@ -774,10 +886,11 @@ resource "stackweaver_ansible_group" "g" {
 			{
 				// A VCS destination refuses manual groups.
 				Config:      group("stackweaver_ansible_inventory.vcs.id", ""),
-				ExpectError: regexp.MustCompile(`VCS\s+inventories\s+take\s+their\s+hosts\s+and\s+groups`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Cannot move to this inventory`),
 			},
 			{
-				PreConfig: gone("after the move into a VCS inventory"),
+				PreConfig: stillThere,
 				Config:    group("stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
 				Check:     keep,
 			},
@@ -794,10 +907,11 @@ resource "stackweaver_ansible_group" "g" {
 			{
 				// A constructed destination refuses manual groups (R-22 F-04).
 				Config:      group("stackweaver_ansible_inventory.constructed.id", ""),
-				ExpectError: regexp.MustCompile(`constructed\s+inventories\s+are\s+built\s+from\s+their\s+inputs`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Cannot move to this inventory`),
 			},
 			{
-				PreConfig: gone("after the move into a constructed inventory"),
+				PreConfig: stillThere,
 				Config:    named("web-taken", "stackweaver_ansible_inventory.a.id", "stackweaver_ansible_group.parent.id"),
 				Check:     keep,
 			},

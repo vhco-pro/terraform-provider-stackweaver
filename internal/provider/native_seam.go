@@ -47,7 +47,7 @@ func (c ConfiguredClient) nativePatch(ctx context.Context, path, jsonapiType str
 	if c.Stackweaver == nil {
 		return errNativeUnconfigured
 	}
-	return c.Stackweaver.PatchAttributes(ctx, path, jsonapiType, changed)
+	return c.Stackweaver.PatchAttributes(ctx, path, jsonapiType, changed, nil)
 }
 
 // nativeString returns the string attribute key of attrs, and whether it is present and a

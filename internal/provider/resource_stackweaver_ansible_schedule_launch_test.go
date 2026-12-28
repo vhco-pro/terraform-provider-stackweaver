@@ -4,6 +4,8 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"regexp"
@@ -17,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func TestScheduleLaunchConfig(t *testing.T) {
@@ -540,5 +543,192 @@ func TestScheduleUnknownTypedExtraVarsWaits(t *testing.T) {
 	}
 	if (scheduleLaunchValues{ExtraVars: types.DynamicValue(types.MapUnknown(types.StringType)), Limit: types.StringNull(), Tags: types.StringNull(), SkipTags: types.StringNull()}).any() {
 		t.Error("an unknown typed extra_vars counts as a set launch value at plan")
+	}
+}
+
+// TestScheduleStateUpgradeFailureGuidance pins that every failed v0 config state upgrade tells the
+// operator that changing the configuration does not get past the error and gives the exact state rm
+// and import recovery commands with the schedule ID, and that importing the schedule recovers cleanly.
+func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
+	for name, raw := range map[string]string{
+		"unknown key":         `{"limit":"web","secret-api-token":5}`,
+		"not json":            `not json`,
+		"non-object json":     `["a"]`,
+		"mistyped extra_vars": `{"extra_vars":"x"}`,
+		"mistyped limit":      `{"limit":42}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, resp := upgradeScheduleState(t, scheduleStateV0(types.StringValue(raw)))
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("config %s upgraded without error, want refusal", raw)
+			}
+			detail := resp.Diagnostics.Errors()[0].Detail()
+			for _, want := range []string{
+				"sch-1",
+				"Changing the configuration does not get past",
+				"terraform state rm",
+				"terraform import",
+			} {
+				if !strings.Contains(detail, want) {
+					t.Errorf("error detail %q missing %q", detail, want)
+				}
+			}
+			if name == "unknown key" {
+				if !strings.Contains(detail, "1 unsupported key") {
+					t.Errorf("error detail %q missing unsupported key count", detail)
+				}
+				if strings.Contains(detail, "secret-api-token") {
+					t.Errorf("error detail %q echoed unsupported key name", detail)
+				}
+			}
+		})
+	}
+
+	// Recovery: after removing the failed v0 resource from state, ImportState -> Read -> ModifyPlan
+	// recovers the schedule under the same ID, warns about the unsupported key without echoing its
+	// name, keeps the supported launch value, and produces an empty next plan with no writes.
+	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
+	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
+	  "timezone":"UTC","status":"enabled","misfire-grace":3600,
+	  "config":{"limit":"web","secret-api-token":5}},
+	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
+	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_, _ = w.Write([]byte(doc))
+	}))
+	defer srv.Close()
+	client, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r := &resourceStackweaverAnsibleSchedule{}
+	r.Configure(ctx, resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: client, Organization: "acme"}}, &resource.ConfigureResponse{})
+	sch := scheduleSchema(2)
+	emptyRaw := tftypes.NewValue(sch.Type().TerraformType(ctx), nil)
+
+	importResp := &resource.ImportStateResponse{State: tfsdk.State{Schema: sch, Raw: emptyRaw}}
+	r.ImportState(ctx, resource.ImportStateRequest{ID: "sch-1"}, importResp)
+	if importResp.Diagnostics.HasError() {
+		t.Fatalf("ImportState failed: %v", importResp.Diagnostics)
+	}
+
+	readResp := &resource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: emptyRaw}}
+	r.Read(ctx, resource.ReadRequest{State: importResp.State}, readResp)
+	if readResp.Diagnostics.HasError() {
+		t.Fatalf("Read after ImportState failed: %v", readResp.Diagnostics)
+	}
+	var imported modelStackweaverAnsibleSchedule
+	if d := readResp.State.Get(ctx, &imported); d.HasError() {
+		t.Fatal(d)
+	}
+	if imported.ID.ValueString() != "sch-1" || imported.Limit.ValueString() != "web" || imported.JobTemplateID.ValueString() != "jt-1" {
+		t.Errorf("imported id=%v limit=%v job_template_id=%v, want sch-1, web, jt-1", imported.ID, imported.Limit, imported.JobTemplateID)
+	}
+	if readResp.Diagnostics.WarningsCount() != 1 {
+		t.Fatalf("warnings = %v, want 1 warning", readResp.Diagnostics.Warnings())
+	}
+	warn := readResp.Diagnostics.Warnings()[0].Detail()
+	if !strings.Contains(warn, "1 unsupported key") || strings.Contains(warn, "secret-api-token") {
+		t.Errorf("warning %q should report unsupported key count without echoing key name", warn)
+	}
+
+	// Next plan against the matching configuration produces no errors, no replacement, and keeps
+	// the same schedule ID and attributes unchanged.
+	cfgModel := imported
+	cfgModel.ID = types.StringNull()
+	cfgModel.Description = types.StringNull()
+	cfgModel.Status = types.StringNull()
+	cfgModel.MisfireGrace = types.Int64Null()
+	cfgPlan := tfsdk.Plan{Schema: sch}
+	if d := cfgPlan.Set(ctx, cfgModel); d.HasError() {
+		t.Fatal(d)
+	}
+	cfg := tfsdk.Config{Schema: sch, Raw: cfgPlan.Raw}
+	planned := tfsdk.Plan{Schema: sch}
+	if d := planned.Set(ctx, imported); d.HasError() {
+		t.Fatal(d)
+	}
+	planResp := &resource.ModifyPlanResponse{Plan: planned}
+	r.ModifyPlan(ctx, resource.ModifyPlanRequest{Config: cfg, State: readResp.State, Plan: planned}, planResp)
+	if planResp.Diagnostics.HasError() {
+		t.Fatalf("ModifyPlan after import failed: %v", planResp.Diagnostics)
+	}
+	if len(planResp.RequiresReplace) != 0 {
+		t.Fatalf("RequiresReplace = %v, want none", planResp.RequiresReplace)
+	}
+	var afterPlan modelStackweaverAnsibleSchedule
+	if d := planResp.Plan.Get(ctx, &afterPlan); d.HasError() {
+		t.Fatal(d)
+	}
+	if scheduleReplacementPlanned(imported, afterPlan) || !afterPlan.ID.Equal(imported.ID) || !afterPlan.Limit.Equal(imported.Limit) || !afterPlan.MisfireGrace.Equal(imported.MisfireGrace) {
+		t.Fatalf("next plan changed imported schedule: before=%+v after=%+v", imported, afterPlan)
+	}
+	for _, req := range requests {
+		if !strings.HasPrefix(req, "GET ") {
+			t.Errorf("recovery sent %s, want only reads", req)
+		}
+	}
+}
+
+// TestScheduleExtraVarsSensitivityMatchesNeighbours pins that schedule extra_vars stays non-sensitive
+// to match neighbouring Ansible resources (job template and job), and that the resource page documents
+// that it is not marked sensitive and is not encrypted in state.
+func TestScheduleExtraVarsSensitivityMatchesNeighbours(t *testing.T) {
+	ctx := context.Background()
+	var schedResp, jtResp resource.SchemaResponse
+	NewAnsibleScheduleResource().Schema(ctx, resource.SchemaRequest{}, &schedResp)
+	NewAnsibleJobTemplateResource().Schema(ctx, resource.SchemaRequest{}, &jtResp)
+	schedAttr := schedResp.Schema.Attributes["extra_vars"]
+	jtAttr := jtResp.Schema.Attributes["extra_vars"]
+	if schedAttr.IsSensitive() != jtAttr.IsSensitive() || schedAttr.IsSensitive() {
+		t.Fatalf("schedule extra_vars sensitive=%v, job_template extra_vars sensitive=%v; want both false",
+			schedAttr.IsSensitive(), jtAttr.IsSensitive())
+	}
+	b, err := os.ReadFile("../../website/docs/r/ansible_schedule.html.markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{"not marked sensitive", "Terraform state"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("resource page missing %q for extra_vars sensitivity documentation", want)
+		}
+	}
+}
+
+// TestScheduleUpgradeDocRecovery pins that the resource documentation page limits the automatic v0
+// state upgrade promise to the supported config shape and documents the exact state rm and import
+// recovery commands.
+func TestScheduleUpgradeDocRecovery(t *testing.T) {
+	b, err := os.ReadFile("../../website/docs/r/ansible_schedule.html.markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	start := strings.Index(src, "## Upgrading from 0.6.x and earlier")
+	if start < 0 {
+		t.Fatal("missing upgrade section in website/docs/r/ansible_schedule.html.markdown")
+	}
+	end := strings.Index(src[start:], "\n## Import")
+	if end < 0 {
+		t.Fatal("missing Import section after upgrade section")
+	}
+	section := src[start : start+end]
+	flat := strings.Join(strings.Fields(section), " ")
+	if strings.Contains(flat, "The provider upgrades existing state on the first plan") {
+		t.Error("upgrade section still makes an unbounded promise to upgrade all existing state")
+	}
+	for _, want := range []string{
+		"terraform state rm stackweaver_ansible_schedule.",
+		"terraform import stackweaver_ansible_schedule.",
+		"does not get past",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("upgrade section missing %q", want)
+		}
 	}
 }

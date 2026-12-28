@@ -56,9 +56,11 @@ platform administrator checkbox, of a user who is a platform administrator:
 * the `stackweaver_organizations` data source with `admin = true`
 * `stackweaver_platform_admin`
 * `stackweaver_platform_admins`
+* `stackweaver_admin_organization_settings`
 
 Any other token, such as an organization token or a user token minted without the checkbox, is
-refused. For `stackweaver_platform_admin` and `stackweaver_platform_admins` the provider's error
+refused. For `stackweaver_platform_admin`, `stackweaver_platform_admins` and
+`stackweaver_admin_organization_settings` the provider's error
 names the token you need. The checkbox is offered only when the token is minted in the Stackweaver UI.
 
 ### Organization API key with Admin
@@ -71,7 +73,7 @@ These resources need it, also under a `tfe_*` name:
 | --- | --- |
 | Organization | `stackweaver_organization`, `stackweaver_organization_default_settings`, `stackweaver_organization_membership`, `stackweaver_organization_token`, `stackweaver_audit_trail_token` |
 | Teams | `stackweaver_team`, `stackweaver_team_members`, `stackweaver_team_organization_member`, `stackweaver_team_organization_members`, `stackweaver_team_access`, `stackweaver_team_project_access`, `stackweaver_team_token`, `stackweaver_team_notification_configuration` |
-| Git and cloud access | `stackweaver_git_credential`, `stackweaver_vcs_connection`, `stackweaver_ssh_key`, `ssh_key_id` on `stackweaver_workspace`, `stackweaver_aws_oidc_configuration`, `stackweaver_azure_oidc_configuration`, `stackweaver_gcp_oidc_configuration`, `stackweaver_vault_oidc_configuration` |
+| Git and cloud access | `stackweaver_git_credential`, `stackweaver_vcs_connection`, `stackweaver_vcs_connection_scope`, `stackweaver_ssh_key`, `ssh_key_id` on `stackweaver_workspace`, `stackweaver_aws_oidc_configuration`, `stackweaver_azure_oidc_configuration`, `stackweaver_gcp_oidc_configuration`, `stackweaver_vault_oidc_configuration` |
 | Agent pools | `stackweaver_agent_pool`, `stackweaver_agent_pool_allowed_projects`, `stackweaver_agent_pool_allowed_workspaces`, `stackweaver_agent_pool_excluded_workspaces`, `stackweaver_agent_token`, `stackweaver_run_image`, `stackweaver_pull_secret`, `stackweaver_identity_binding` |
 
 With a Write key, an apply that changes one of them fails with a 403. Reading them works with any

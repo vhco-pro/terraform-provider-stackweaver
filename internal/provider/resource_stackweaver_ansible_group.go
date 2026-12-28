@@ -117,7 +117,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 				},
 			},
 			"inventory_id": schema.StringAttribute{
-				Description: "ID of the owning inventory, a UUID: a malformed value fails at plan with Stackweaver's \"Invalid inventory ID\". Changing it to another inventory forces a new group; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing group, a value unknown at plan fails at plan, because it would replace the group and drop its links even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
+				Description: "ID of the owning inventory, a UUID: a malformed value fails at plan with Stackweaver's \"Invalid inventory ID\". Moving to a VCS or constructed inventory fails at plan. Changing it to another eligible inventory forces a new group; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing group, a value unknown at plan fails at plan, because it would replace the group and drop its links even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
 				Required:    true,
 				Validators:  []validator.String{groupInventoryIDSyntax},
 				// Two spellings of one inventory UUID are the same inventory: only another inventory
@@ -147,7 +147,7 @@ func (r *resourceStackweaverAnsibleGroup) Schema(_ context.Context, _ resource.S
 			},
 			"variables": ansibleVarsAttribute("Group-specific variables, as an object of variable names to values."),
 			"parent_id": schema.StringAttribute{
-				Description: "ID of the parent group for nested groups. Changing it moves the group in place; never choose the group itself or one of its descendants: Stackweaver accepts that and the rendered inventory gets a cycle (michielvha/stackweaver#1332). On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks none of these; the API refuses during apply: a refused move deletes the old group first in Terraform's default order, so check the destination's type, the parent and the name before you move a group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. A malformed value fails at plan with Stackweaver's \"Invalid parent group ID\". State keeps the configured spelling of the parent's UUID, and a spelling-only change sends no parent, so it cannot move back a group another writer moved. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
+				Description: "ID of the parent group for nested groups. Changing it moves the group in place; never choose the group itself or one of its descendants: Stackweaver accepts that and the rendered inventory gets a cycle (michielvha/stackweaver#1332). On an in-place update, removing it from an existing group fails at plan, because Stackweaver cannot detach a group from its parent in place, and the group stays under its parent. Changing inventory_id to another inventory replaces the group, so leaving parent_id out then creates a top-level group in the new inventory, when that inventory accepts manual groups (static or dynamic; Stackweaver refuses VCS and constructed inventories), any parent_id names a group of that inventory, and no group there has the same name. The plan checks the destination's inventory type. Check the parent and name before moving: if the API refuses either at apply, Terraform's default order has already deleted the old group. A successful move also deletes the source group, so its host memberships and its children's parent links are gone and the new group has none: record them first and add them again in the destination. \"\" names no group and fails on every create and update, at plan or at apply before any request, top-level groups included. A malformed value fails at plan with Stackweaver's \"Invalid parent group ID\". State keeps the configured spelling of the parent's UUID, and a spelling-only change sends no parent, so it cannot move back a group another writer moved. When a replacement's parent_id resolves to \"\" only at apply, Terraform's default order destroys the old group (its host memberships and its children's parent links with it) before the new one is refused; make parent_id known at plan. With create_before_destroy the failed apply leaves the old group deposed, and the next plan deletes it; check that plan for the deletion.",
 				Validators:  []validator.String{groupParentNotEmpty{}, groupParentIDSyntax},
 				Optional:    true,
 			},
@@ -427,8 +427,8 @@ func groupUnknownInventoryError(state, plan types.String) string {
 }
 
 // ModifyPlan refuses an existing group's inventory_id that is unknown at plan
-// (groupUnknownInventoryError) and removing an existing parent_id on an in-place update (groupParentRemovalError);
-// a group moving to another inventory is replaced, so it is not refused (R-20 F-02).
+// (groupUnknownInventoryError) and removing an existing parent_id on an in-place update (groupParentRemovalError).
+// For a move, it checks that the destination accepts manual groups.
 func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -450,10 +450,33 @@ func (r *resourceStackweaverAnsibleGroup) ModifyPlan(ctx context.Context, req re
 		return
 	}
 	if inventoryChangeReplaces(stateInventory, planInventory) {
+		checkAnsibleMoveDestination(ctx, r.config.Stackweaver, planInventory, &resp.Diagnostics)
 		return
 	}
 	if msg := groupParentRemovalError(state, plan); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("parent_id"), "Cannot remove the parent group", msg)
+	}
+}
+
+// checkAnsibleMoveDestination reads the destination before Terraform can delete the source object.
+func checkAnsibleMoveDestination(ctx context.Context, client *stackweaver.Client, id types.String, diags *diag.Diagnostics) {
+	if id.IsNull() {
+		return
+	}
+	inventoryPath := path.Root("inventory_id")
+	if client == nil {
+		diags.AddAttributeError(inventoryPath, "Provider not configured", "Configure a hostname and token to check the destination inventory.")
+		return
+	}
+	inventory, err := stackweaver.NewAnsibleInventoriesService(client).Read(ctx, id.ValueString())
+	if err != nil {
+		diags.AddAttributeError(inventoryPath, "Cannot read the destination inventory", err.Error())
+		return
+	}
+	switch inventory.Type {
+	case "vcs", "constructed":
+		diags.AddAttributeError(inventoryPath, "Cannot move to this inventory",
+			fmt.Sprintf("A %s inventory does not accept manually added hosts or groups. Choose a static or dynamic inventory.", inventory.Type))
 	}
 }
 
