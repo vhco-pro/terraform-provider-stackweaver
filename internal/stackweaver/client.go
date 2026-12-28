@@ -272,8 +272,8 @@ func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte)
 	return resp.StatusCode, respBody, resp.Header.Get("Retry-After"), nil
 }
 
-// documented reports whether the first error of the answer has a title or a detail. Every error of
-// Stackweaver's own handlers has; a gateway's page and the router's answer for an unknown route have not.
+// documented reports whether the answer has a readable JSON:API error. Stackweaver handlers
+// send one. Gateway pages and unknown routes may return something else.
 func (e *APIError) documented() bool {
 	return e.Title != "" || e.Detail != ""
 }
@@ -298,8 +298,8 @@ func (e *APIError) during(method, path string) *APIError {
 	return e
 }
 
-// newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body
-// when possible; any other body leaves only the status.
+// newAPIError keeps the first code and title and the distinct human-readable details.
+// The raw body and error metadata may contain request values.
 func newAPIError(status int, body []byte) *APIError {
 	apiErr := &APIError{StatusCode: status}
 
@@ -313,7 +313,16 @@ func newAPIError(status int, body []byte) *APIError {
 	if err := json.Unmarshal(body, &env); err == nil && len(env.Errors) > 0 {
 		apiErr.Code = env.Errors[0].Code
 		apiErr.Title = env.Errors[0].Title
-		apiErr.Detail = env.Errors[0].Detail
+		var details []string
+		seen := make(map[string]bool)
+		for _, item := range env.Errors {
+			detail := strings.TrimSpace(item.Detail)
+			if detail != "" && !seen[detail] {
+				details = append(details, detail)
+				seen[detail] = true
+			}
+		}
+		apiErr.Detail = strings.Join(details, "\n")
 	}
 
 	return apiErr

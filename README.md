@@ -97,10 +97,11 @@ The Ansible run settings work with Stackweaver 5.143.0 and later, whose API imag
 `stackweaver_ansible_inventory_source`, `sync_timeout` on `stackweaver_ansible_inventory_source`,
 `identity_binding_id` on `stackweaver_ansible_inventory`, `registry` credentials, the typed launch
 values and tracking attributes of `stackweaver_ansible_schedule` and its `inventory_sync` type, and
-the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
-inventory sync schedules, orders host and group edits against inventory syncs, and is required for
-the changed-only updates of `stackweaver_ansible_host` and `stackweaver_ansible_group` to keep
-another writer's fields.
+the busy retry and changed-only updates of `stackweaver_ansible_host` and `stackweaver_ansible_group`.
+That release carries inventory sync schedules and orders host and group edits against inventory syncs:
+keeping another writer's unsent fields on a host or group update needs Stackweaver 5.143.0 or later,
+because an older API still reads and rewrites the whole row, so a concurrent change to an unsent field
+can be lost.
 
 The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later, whose API image is
 0.17.157: `cached_commit_subject`, `cached_commit_author` and `snapshot_current` on
@@ -310,6 +311,10 @@ Some arguments still keep their value when left out: every argument of `stackwea
 template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
 on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory source from 0.21.0, and
 `description` on a schedule. Set them explicitly to change them.
+
+From 0.11.2 through 0.26.1, omitted `group_by_*` arguments and `instance_filters` on an inventory
+source return to their defaults. Starting with the release that includes this change, existing
+sources keep their stored values when those arguments are omitted.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 

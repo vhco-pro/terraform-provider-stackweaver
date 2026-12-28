@@ -89,9 +89,9 @@ type AnsibleInventorySourceCreateOptions struct {
 	Type                    string
 	CredentialID            string
 	Config                  string
-	GroupByTag              string
+	GroupByTag              *string
 	HostnameVar             string
-	InstanceFilters         string
+	InstanceFilters         *string
 	UpdateOnLaunch          *bool
 	UpdateCacheTimeout      *int64
 	Overwrite               *bool
@@ -257,9 +257,13 @@ func (s *AnsibleInventorySourcesService) Create(ctx context.Context, options Ans
 	}
 	setIfNotEmpty(attributes, "description", options.Description)
 	setIfNotEmpty(attributes, "credential-id", options.CredentialID)
-	setIfNotEmpty(attributes, "group-by-tag", options.GroupByTag)
+	if options.GroupByTag != nil {
+		attributes["group-by-tag"] = *options.GroupByTag
+	}
 	setIfNotEmpty(attributes, "hostname-var", options.HostnameVar)
-	setIfNotEmpty(attributes, "instance-filters", options.InstanceFilters)
+	if options.InstanceFilters != nil {
+		attributes["instance-filters"] = *options.InstanceFilters
+	}
 	if options.Config != "" {
 		attributes["config"] = json.RawMessage(options.Config)
 	}

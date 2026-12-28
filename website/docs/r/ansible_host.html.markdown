@@ -45,6 +45,8 @@ creating a host, renaming it, and changing its `hostname` or `variables`. The pl
 inventory's type, so it can pass, and the apply fails with the API's `409 Conflict` message when the
 provider sends the write. Its description, port and enabled state can still change. A constructed
 inventory refuses creating a host, because its build derives every host.
+A move into either inventory type fails at plan and keeps the original host and its group
+memberships.
 
 Keep the hosts of a VCS inventory in its repository file, not in Terraform, and manage hosts
 with this resource in static or dynamic inventories.
@@ -89,9 +91,10 @@ In addition to all arguments above, the following attributes are exported:
 
 ## Updates and inventory syncs
 
-An update sends only the attributes whose value changed in the plan. Against Stackweaver 5.143.0 or
-later, a value another writer, such as an inventory sync, stored in an attribute you did not change
-is left as it is. The next refresh records
+An update sends only the attributes whose value changed in the plan. A value another writer, such as an
+inventory sync, stored in an attribute you did not change is left as it is. Keeping another writer's
+unsent fields needs Stackweaver 5.143.0 or later: against an older API the server still reads and
+rewrites the whole row, so a concurrent change to an unsent field can be lost. The next refresh records
 that value as drift ("Objects have changed outside of Terraform"). When the attribute is set in your
 configuration, the plan shows an update back to your value; when it is left out, Terraform has nothing
 to change and the plan can be empty, so look for the drift note rather than a proposed change.
