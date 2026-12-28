@@ -656,6 +656,21 @@ func TestWorkspaceRunOptionsPlanAndApplyValidation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRunOptionsDiffWithoutRawConfig(t *testing.T) {
+	r := resourceTFEWorkspaceRun()
+	config := sdkterraform.NewResourceConfigRaw(map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []any{map[string]any{
+			"manual_confirm": false,
+			"refresh":        false,
+			"refresh_only":   true,
+		}},
+	})
+	if _, err := r.Diff(context.Background(), nil, config, nil); err != nil {
+		t.Fatalf("diff without raw configuration failed: %v", err)
+	}
+}
+
 func TestWorkspaceRunOptionsCollectionMembers(t *testing.T) {
 	api := &workspaceRunAPI{}
 	meta := startWorkspaceRunAPI(t, api)
@@ -1387,6 +1402,7 @@ func TestWorkspaceRunOptionsReplaceAddrsRetryPolicy(t *testing.T) {
 
 func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 	const secretCanary = "super-secret-canary-do-not-leak"
+	const safeDetail = `run creation failed. The API error could contain a sensitive value for variable %q. Its value must be an HCL expression, for example jsonencode(...).`
 
 	cases := []struct {
 		name       string
@@ -1394,6 +1410,8 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 		detail     string
 		want       string
 		expression string
+		key        string
+		notWant    string
 	}{
 		{
 			name:   "403 missing variable write permission",
@@ -1436,14 +1454,40 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			status:     http.StatusUnprocessableEntity,
 			expression: fmt.Sprintf(`{"password":%q,"ports":[49223]}`, secretCanary),
 			detail:     fmt.Sprintf(`invalid run variable api_key: { "password": %q } (received %s on port 49223)`, secretCanary, secretCanary),
-			want:       `invalid run variable api_key: { "[redacted]": "[redacted]" } (received [redacted] on port [redacted])`,
+			want:       fmt.Sprintf(safeDetail, "api_key"),
+			notWant:    "49223",
 		},
 		{
-			name:       "422 invalid expression keeps only safe detail",
+			name:       "422 reformatted JSON object echoes an escaped password",
 			status:     http.StatusUnprocessableEntity,
-			expression: fmt.Sprintf(`{ password = %q`, secretCanary),
-			detail:     "invalid run variable api_key: password " + secretCanary,
-			want:       "run creation failed. The API error could contain a sensitive variable value",
+			expression: `{"password":"p\u003css"}`,
+			detail:     `invalid run variable api_key: { "password": "p\u003css" }`,
+			want:       fmt.Sprintf(safeDetail, "api_key"),
+			notWant:    `p\u003css`,
+		},
+		{
+			name:       "422 error echoes part of an unquoted string",
+			status:     http.StatusUnprocessableEntity,
+			expression: "s3cret-pass",
+			detail:     "unknown variable s3cret",
+			want:       fmt.Sprintf(safeDetail, "api_key"),
+			notWant:    "s3cret",
+		},
+		{
+			name:       "403 malformed CIDR names the variable and gives an HCL hint",
+			status:     http.StatusForbidden,
+			key:        "cidr",
+			expression: "10.0.0.0/8",
+			detail:     "setting run variables requires permission to write workspace variables",
+			want:       fmt.Sprintf(safeDetail, "cidr"),
+			notWant:    "permission to write workspace variables",
+		},
+		{
+			name:       "422 short quoted string matches whole tokens",
+			status:     http.StatusUnprocessableEntity,
+			expression: `"1"`,
+			detail:     `workspace ws-1 rejected api_key value "1" (evaluated as 1 at terraform_data.example[1])`,
+			want:       "workspace ws-1 rejected api_key value [redacted] (evaluated as [redacted] at terraform_data.example[1])",
 		},
 		{
 			name:       "422 short numeric variable matches whole tokens",
@@ -1472,6 +1516,10 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			if expression == "" {
 				expression = fmt.Sprintf("%q", secretCanary)
 			}
+			key := tc.key
+			if key == "" {
+				key = "api_key"
+			}
 
 			_, diags := workspaceRunApply(t, meta, nil, map[string]any{
 				"workspace_id": "ws-1",
@@ -1480,7 +1528,7 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 					"wait_for_run":   false,
 					"target_addrs":   []string{"null_resource.a"},
 					"variables": map[string]string{
-						"api_key": expression,
+						key: expression,
 					},
 				}},
 			})
@@ -1490,6 +1538,9 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			msg := fmt.Sprint(diags)
 			if strings.Contains(msg, secretCanary) {
 				t.Fatal("error leaked variable value")
+			}
+			if tc.notWant != "" && strings.Contains(msg, tc.notWant) {
+				t.Errorf("error %q contains %q", msg, tc.notWant)
 			}
 			if !strings.Contains(msg, tc.want) {
 				t.Errorf("error %q does not contain %q", msg, tc.want)
@@ -1548,9 +1599,6 @@ resource "stackweaver_workspace_run" "test" {
     manual_confirm = false
     refresh        = false
     target_addrs   = ["terraform_data.target"]
-    variables = {
-      example = jsonencode("hello")
-    }
   }
 }
 `, ws.ID, refresh, refreshOnly)
@@ -1560,6 +1608,7 @@ resource "stackweaver_workspace_run" "test" {
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		CheckDestroy: func(_ *terraform.State) error {
+			// The workspace configuration supplies the default for the omitted destroy variable.
 			runs, err := tfeClient.Runs.List(ctx, ws.ID, &tfe.RunListOptions{Operation: string(tfe.RunOperationDestroy)})
 			if err != nil {
 				return err

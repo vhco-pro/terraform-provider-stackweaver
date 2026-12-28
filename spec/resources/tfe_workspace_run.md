@@ -57,6 +57,9 @@ Stackweaver run options. The native client sends those options when the provider
   the provider polls via `Runs.Read`, confirms the run via `Runs.Apply` when needed, and waits for
   completion. With `replace_addrs` set, the provider retries a failure only when it can confirm it
   happened before apply. Other failures return the failed run ID and stop retries.
+- **Run variable diagnostics:** The provider redacts simple variable values in run creation errors.
+  For other expressions it uses a fixed diagnostic that names the variable, shows how to supply an
+  HCL expression, and keeps the HTTP status when the client has it.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` -> `is-destroy` on the
   wire, plus any configured `target-addrs`, `refresh: false`, and `variables`. `replace_addrs` and
   `refresh_only` are absent from the `destroy` schema because Stackweaver refuses them on destroy runs.

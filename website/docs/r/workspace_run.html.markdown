@@ -185,7 +185,7 @@ resource "stackweaver_workspace_run" "ws_run_parent" {
 
 With run options, available in the Stackweaver release after 5.192.0. The workspace configuration
 declares `region` and `instance_count` and has a `terraform_data.bootstrap[0]` instance in
-`module.network`.
+`module.network`. `instance_count` has a default of `2`, which the destroy run uses.
 
 ```hcl
 resource "stackweaver_workspace_run" "targeted" {

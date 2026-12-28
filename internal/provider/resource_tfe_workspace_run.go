@@ -246,38 +246,12 @@ func workspaceRunBlockSchema(isApply bool) *schema.Resource {
 
 func workspaceRunCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
 	raw := diff.GetRawConfig()
-	if raw != cty.NilVal && !raw.IsNull() {
-		for _, block := range []string{"apply", "destroy"} {
-			if err := validateRunOptionCollections(raw, block, true); err != nil {
-				return err
-			}
+	for _, block := range []string{"apply", "destroy"} {
+		if err := validateRunOptionCollections(raw, block, true); err != nil {
+			return err
 		}
-		return validateWorkspaceRunRawConfig(raw)
 	}
-	applyArgs, ok := diff.GetOk("apply")
-	if !ok {
-		return nil
-	}
-	list, ok := applyArgs.([]interface{})
-	if !ok || len(list) == 0 {
-		return nil
-	}
-	if !diff.NewValueKnown("apply.0.refresh_only") || !diff.NewValueKnown("apply.0.refresh") {
-		return nil
-	}
-	block, ok := list[0].(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	refreshOnly, _ := block["refresh_only"].(bool)
-	refresh := true
-	if v, ok := block["refresh"].(bool); ok {
-		refresh = v
-	}
-	if refreshOnly && !refresh {
-		return fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
-	}
-	return nil
+	return validateWorkspaceRunRawConfig(raw)
 }
 
 func validateWorkspaceRunOptionData(d *schema.ResourceData) error {
@@ -341,24 +315,15 @@ func validateRunOptionCollections(raw cty.Value, block string, allowUnknown bool
 }
 
 func validateWorkspaceRunRawConfig(raw cty.Value) error {
-	if raw == cty.NilVal || raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute("apply") {
+	if raw == cty.NilVal || raw.IsNull() || !raw.IsKnown() {
 		return nil
 	}
 	applyVal := raw.GetAttr("apply")
-	if applyVal.IsNull() || !applyVal.IsKnown() {
-		return nil
-	}
-	if !applyVal.Type().IsListType() && !applyVal.Type().IsTupleType() {
-		return nil
-	}
-	if applyVal.LengthInt() == 0 {
+	if applyVal.IsNull() || !applyVal.IsKnown() || applyVal.LengthInt() == 0 {
 		return nil
 	}
 	block := applyVal.Index(cty.NumberIntVal(0))
-	if block.IsNull() || !block.IsKnown() || !block.Type().IsObjectType() {
-		return nil
-	}
-	if !block.Type().HasAttribute("refresh_only") || !block.Type().HasAttribute("refresh") {
+	if block.IsNull() || !block.IsKnown() {
 		return nil
 	}
 	refreshOnlyVal := block.GetAttr("refresh_only")

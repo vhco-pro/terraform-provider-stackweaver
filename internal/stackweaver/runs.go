@@ -14,10 +14,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/go-tfe"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/jsonapi"
-	"github.com/zclconf/go-cty/cty"
 )
 
 // CreateRun queues a run that uses Stackweaver run options. Reuse the go-tfe
@@ -43,7 +40,8 @@ func (c *Client) CreateRun(ctx context.Context, options tfe.RunCreateOptions) (*
 }
 
 // Match scalar values separately from text such as ws-1 or terraform_data.example[1].
-var runVariableToken = regexp.MustCompile(`[+-]?[[:alnum:]_]+(?:[.+-][[:alnum:]_]+|\[\d+\])*`)
+var runVariableToken = regexp.MustCompile(`[+-]?[\pL\pM\pN_]+(?:[.+-][\pL\pM\pN_]+|\[\d+\])*`)
+var runVariableNumber = regexp.MustCompile(`^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$`)
 
 func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 	if len(variables) == 0 {
@@ -52,14 +50,19 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 	var secrets []string
 	tokens := make(map[string]bool)
 	for _, variable := range variables {
-		if variable.Value == "" {
+		value := strings.TrimSpace(variable.Value)
+		if value == "true" || value == "false" || runVariableNumber.MatchString(value) {
+			tokens[value] = true
 			continue
 		}
-		value := strings.TrimSpace(variable.Value)
-		source := []byte(value)
-		expression, diagnostics := hclsyntax.ParseExpression(source, "run variable", hcl.InitialPos)
-		if diagnostics.HasErrors() {
-			const detail = "run creation failed. The API error could contain a sensitive variable value"
+
+		secret, errUnquote := strconv.Unquote(value)
+		short := len([]rune(secret)) <= 2
+		// Keep the API detail only when we can identify the whole value and its unquoted form.
+		if errUnquote != nil || !strings.HasPrefix(value, `"`) || strings.Contains(value, "${") || strings.Contains(value, "%{") ||
+			(short && runVariableToken.FindString(secret) != secret) {
+			detail := "run creation failed. The API error could contain a sensitive value for variable " + strconv.Quote(variable.Key) +
+				". Its value must be an HCL expression, for example jsonencode(...)."
 			var apiErr *APIError
 			if errors.As(err, &apiErr) {
 				safe := *apiErr
@@ -68,35 +71,20 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 			}
 			return errors.New(detail)
 		}
-		// An API error can reformat an expression or echo one of its values.
-		hclsyntax.VisitAll(expression, func(node hclsyntax.Node) hcl.Diagnostics {
-			switch node := node.(type) {
-			case *hclsyntax.LiteralValueExpr, *hclsyntax.TemplateExpr, *hclsyntax.UnaryOpExpr:
-				decoded, diagnostics := node.(hclsyntax.Expression).Value(nil)
-				if diagnostics.HasErrors() || decoded.IsNull() {
-					return nil
-				}
-				switch decoded.Type() {
-				case cty.Bool, cty.Number:
-					token := string(node.Range().SliceBytes(source))
-					if runVariableToken.FindString(token) == token {
-						tokens[token] = true
-					}
-				case cty.String:
-					secret := decoded.AsString()
-					if secret != "" {
-						quoted := strconv.Quote(secret)
-						secrets = append(secrets, secret, quoted[1:len(quoted)-1])
-					}
-				}
-			}
-			return nil
-		})
-		if !tokens[value] {
-			secrets = append(secrets, value)
-			if value != variable.Value {
-				secrets = append(secrets, variable.Value)
-			}
+		secrets = append(secrets, value)
+		if value != variable.Value {
+			secrets = append(secrets, variable.Value)
+		}
+		if secret == "" {
+			continue
+		}
+		if short {
+			tokens[secret] = true
+		} else {
+			secrets = append(secrets, secret)
+		}
+		if encoded := value[1 : len(value)-1]; encoded != secret {
+			secrets = append(secrets, encoded)
 		}
 	}
 	// Match a full expression before a shorter value that prefixes it.
