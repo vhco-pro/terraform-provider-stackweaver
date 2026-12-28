@@ -38,10 +38,38 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      run-release-build: ${{ steps.release-scope.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check whether release build should run
+        id: release-scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet origin/main >/dev/null; then
+            git fetch --no-tags origin main:refs/remotes/origin/main 2>/dev/null || true
+          fi
+          if git rev-parse --verify --quiet origin/main >/dev/null; then
+            changed=$(git diff --name-only origin/main...HEAD)
+          elif [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "${BEFORE}" "${GITHUB_SHA}")
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if printf '%s\n' "${changed}" | grep -Eq '^(\.goreleaser\.yml|\.github/workflows/(ci|release)\.yml|terraform-registry-manifest\.json|go\.mod|go\.sum|main\.go|scripts/check_release_artifacts\.py|scripts/test_check_release_artifacts\.py)$'; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -61,11 +89,37 @@ jobs:
       # TestAcc* need a live stack + TFE_TOKEN (they build a client before the TF_ACC skip) and
       # TestConfigureEnvOrganization needs TFE_TOKEN, so those run locally with the acceptance tests.
       - run: make test
+      - run: python3 -m unittest discover -s scripts -v
+      - run: python3 scripts/check_docs_frontmatter.py website/docs
+
+  # Snapshot release build without publishing or signing. Runs on main,
+  # manual dispatch, or when a file that can break the release build changes.
+  release-build:
+    needs: [build]
+    if: ${{ needs.build.outputs.run-release-build == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish,sign
+      - run: python3 scripts/check_release_artifacts.py
+      - run: python3 scripts/check_docs_frontmatter.py website/docs
 
   # Tags main, and a branch whose open PR has the release:preview label at this
   # commit. Every other run only calculates the version.
   version:
-    needs: [verify, build, unit]
+    needs: [verify, build, unit, release-build]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success' && needs.unit.result == 'success' && (needs.release-build.result == 'success' || needs.release-build.result == 'skipped') }}
     permissions:
       contents: read
       pull-requests: read
