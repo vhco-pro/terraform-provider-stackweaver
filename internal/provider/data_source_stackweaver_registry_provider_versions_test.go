@@ -4,10 +4,9 @@
 package provider
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
+	_ "embed"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -16,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ProtonMail/go-crypto/openpgp"
-	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -236,7 +233,7 @@ func TestRegistryProviderVersionsDataSourceRefusals(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
 			rec := &seamRecorder{status: status,
-				response: fmt.Sprintf(`{"errors":[{"status":"%d","title":"%s","detail":%q}]}`, status, http.StatusText(status), detail)}
+				response: fmt.Sprintf(`{"errors":[{"status":"%d","title":%q,"detail":%q}]}`, status, http.StatusText(status), detail)}
 			meta := newSeamClient(t, rec)
 			resp := readFrameworkDataSource(t, NewRegistryProviderVersionsDataSource(), meta, map[string]tftypes.Value{
 				"organization": tftypes.NewValue(tftypes.String, "acme"),
@@ -254,6 +251,21 @@ func TestRegistryProviderVersionsDataSourceRefusals(t *testing.T) {
 
 // --- acceptance tests ---
 
+// The fixture contains one archive, its checksum and a detached signature.
+// Only the matching public key is stored here.
+const testRegistryProviderKeyID = "1918CD38ECCAD6F0"
+
+var (
+	//go:embed testdata/registry-provider/public-key.asc
+	testRegistryProviderPublicKey string
+	//go:embed testdata/registry-provider/terraform-provider-example_1.0.0_linux_amd64.zip
+	testRegistryProviderArchive []byte
+	//go:embed testdata/registry-provider/terraform-provider-example_1.0.0_SHA256SUMS
+	testRegistryProviderChecksums []byte
+	//go:embed testdata/registry-provider/terraform-provider-example_1.0.0_SHA256SUMS.sig
+	testRegistryProviderSignature []byte
+)
+
 func TestAccStackweaverRegistryProviderVersionsAndStorage(t *testing.T) {
 	testAccPlatformPreCheck(t)
 	deploymentLimit := testAccRegistryDeploymentLimit(t, os.Getenv("TFE_TOKEN"))
@@ -263,21 +275,6 @@ func TestAccStackweaverRegistryProviderVersionsAndStorage(t *testing.T) {
 	const versionsAddr = "data.stackweaver_registry_provider_versions.test"
 	const storageAddr = "data.stackweaver_registry_storage.test"
 
-	signer, err := openpgp.NewEntity("Registry test", "", levelAccEmail, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var publicKey bytes.Buffer
-	armored, err := armor.Encode(&publicKey, openpgp.PublicKeyType, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := signer.Serialize(armored); err != nil {
-		t.Fatal(err)
-	}
-	if err := armored.Close(); err != nil {
-		t.Fatal(err)
-	}
 	config := fmt.Sprintf(`
 resource "stackweaver_organization" "test" {
   name  = %[1]q
@@ -304,7 +301,7 @@ data "stackweaver_registry_storage" "test" {
   organization = stackweaver_organization.test.name
   depends_on   = [stackweaver_organization.test]
 }
-`, org, levelAccEmail, publicKey.String(), name)
+`, org, levelAccEmail, testRegistryProviderPublicKey, name)
 
 	checkStorage := func(usedBytes string) tfresource.TestCheckFunc {
 		return tfresource.ComposeAggregateTestCheckFunc(
@@ -332,7 +329,7 @@ data "stackweaver_registry_storage" "test" {
 			},
 			{
 				PreConfig: func() {
-					publishedBytes = testAccPublishRegistryProvider(t, org, name, version, signer)
+					publishedBytes = testAccPublishRegistryProvider(t, org, name, version)
 				},
 				Config: config,
 				Check: func(s *terraform.State) error {
@@ -350,36 +347,16 @@ data "stackweaver_registry_storage" "test" {
 }
 
 // testAccPublishRegistryProvider uploads a signed fixture and returns the total size of its files.
-func testAccPublishRegistryProvider(t *testing.T, org, name, version string, signer *openpgp.Entity) int {
+func testAccPublishRegistryProvider(t *testing.T, org, name, version string) int {
 	t.Helper()
 	const targetOS, arch = "linux", "amd64"
 	base := "terraform-provider-" + name + "_" + version
 	filename := base + "_" + targetOS + "_" + arch + ".zip"
 
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	header := &zip.FileHeader{Name: base}
-	header.SetMode(0o755)
-	entry, err := zw.CreateHeader(header)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := entry.Write([]byte("#!/bin/sh\nexit 0\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	checksums := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive.Bytes()), filename)
-	var signature bytes.Buffer
-	if err := openpgp.DetachSign(&signature, signer, strings.NewReader(checksums), nil); err != nil {
-		t.Fatal(err)
-	}
-
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	for name, value := range map[string]string{
-		"os": targetOS, "arch": arch, "protocols": "6.0", "key_id": signer.PrimaryKey.KeyIdString(),
+		"os": targetOS, "arch": arch, "protocols": "6.0", "key_id": testRegistryProviderKeyID,
 	} {
 		if err := form.WriteField(name, value); err != nil {
 			t.Fatal(err)
@@ -390,9 +367,9 @@ func testAccPublishRegistryProvider(t *testing.T, org, name, version string, sig
 		field, name string
 		body        []byte
 	}{
-		{"file", filename, archive.Bytes()},
-		{"shasums", checksumFile, []byte(checksums)},
-		{"shasums_sig", checksumFile + ".sig", signature.Bytes()},
+		{"file", filename, testRegistryProviderArchive},
+		{"shasums", checksumFile, testRegistryProviderChecksums},
+		{"shasums_sig", checksumFile + ".sig", testRegistryProviderSignature},
 	} {
 		part, err := form.CreateFormFile(file.field, file.name)
 		if err != nil {
@@ -422,5 +399,5 @@ func testAccPublishRegistryProvider(t *testing.T, org, name, version string, sig
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("publishing acceptance provider: expected HTTP 201, got %d", resp.StatusCode)
 	}
-	return archive.Len() + len(checksums) + signature.Len()
+	return len(testRegistryProviderArchive) + len(testRegistryProviderChecksums) + len(testRegistryProviderSignature)
 }

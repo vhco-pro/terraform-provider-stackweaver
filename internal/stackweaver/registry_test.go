@@ -99,7 +99,7 @@ func TestRegistryReadStorageErrors(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
 			svc, _ := newRegistryTestService(t, func(*http.Request) platformTestReply {
-				return platformTestReply{status, fmt.Sprintf(`{"errors":[{"status":"%d","title":"%s","detail":%q}]}`, status, http.StatusText(status), detail)}
+				return platformTestReply{status, fmt.Sprintf(`{"errors":[{"status":"%d","title":%q,"detail":%q}]}`, status, http.StatusText(status), detail)}
 			})
 			_, err := svc.ReadStorage(context.Background(), "acme")
 			var apiErr *APIError
@@ -204,7 +204,7 @@ func TestRegistryListProviderVersionsErrors(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
 			svc, _ := newRegistryTestService(t, func(*http.Request) platformTestReply {
-				return platformTestReply{status, fmt.Sprintf(`{"errors":[{"status":"%d","title":"%s","detail":%q}]}`, status, http.StatusText(status), detail)}
+				return platformTestReply{status, fmt.Sprintf(`{"errors":[{"status":"%d","title":%q,"detail":%q}]}`, status, http.StatusText(status), detail)}
 			})
 			_, err := svc.ListProviderVersions(context.Background(), "acme", "private", "acme", "demo")
 			var apiErr *APIError

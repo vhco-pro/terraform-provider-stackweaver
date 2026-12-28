@@ -503,7 +503,7 @@ func TestWriteNotFoundKeepsDetailAndMatchesErrNotFound(t *testing.T) {
 
 	// Reads keep returning bare ErrNotFound.
 	_, err := svc.client.do(t.Context(), http.MethodGet, "/organizations/acme", nil)
-	if err != ErrNotFound {
+	if err != ErrNotFound { //nolint:errorlint // This assertion requires the exact sentinel.
 		t.Fatalf("GET 404 = %#v, want bare ErrNotFound", err)
 	}
 

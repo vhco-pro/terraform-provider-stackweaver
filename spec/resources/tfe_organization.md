@@ -79,6 +79,9 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `ansible_job_retention_days` | int, 0 or more (plan-time check) | `ansible-job-retention-days` | none (`0` keeps forever; a new organization gets 90) | as read |
 | `ansible_adhoc_modules` | string, comma-separated as on the wire | `ansible-adhoc-modules` | `""`, the built-in list | as read |
 
+Set `registry_storage_limit` in either this resource or `stackweaver_admin_organization_settings` for an
+organization. Omit it from the other resource.
+
 The SDKv2 plugin drops a planned change from a set value to `""` on a Computed string, so a
 `CustomizeDiff` step calls `SetNew("")` when the raw configuration holds `""` and state does not; the
 reset plans as an in-place update known after apply, and the update takes the `""` from the raw

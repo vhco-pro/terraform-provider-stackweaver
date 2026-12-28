@@ -35,7 +35,7 @@ resource "stackweaver_admin_organization_settings" "example" {
 The following arguments are supported:
 
 * `organization` - (Required) Name of the organization. Changing it replaces the resource.
-* `registry_storage_limit` - (Optional) Registry storage limit of the organization in bytes, `0` or more. Set `0` to return the organization to the installation's default limit. Only a platform administrator can set a limit above the default. Leaving it out keeps the organization's current limit.
+* `registry_storage_limit` - (Optional) Registry storage limit of the organization in bytes, `0` or more. Set `0` to return the organization to the installation's default limit. Only a platform administrator can set a limit above the default. Leaving it out keeps the organization's current limit. If you also use `stackweaver_organization` for this organization, set `registry_storage_limit` in only one of the two resources and leave it out of the other.
 
 ## Attributes Reference
 

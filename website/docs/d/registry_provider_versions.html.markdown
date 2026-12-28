@@ -46,6 +46,6 @@ The following attributes are exported:
   * `protocols` - Terraform plugin protocol versions supported by the release.
   * `shasums_uploaded` - Whether the `SHA256SUMS` file is uploaded.
   * `shasums_sig_uploaded` - Whether the `SHA256SUMS` signature is uploaded.
-  * `size_bytes` - Stored size of the version's binaries and checksum files, in bytes.
+  * `size_bytes` - Stored size of the version's binaries and checksum files, in bytes. Null when the server does not report it.
   * `created_at` - When the version was created.
   * `updated_at` - When the version was last updated.

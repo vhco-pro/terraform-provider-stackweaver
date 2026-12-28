@@ -171,7 +171,7 @@ func TestRegistryStorageDataSourceRefusals(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
 			rec := &seamRecorder{status: status,
-				response: fmt.Sprintf(`{"errors":[{"status":"%d","title":"%s","detail":%q}]}`, status, http.StatusText(status), detail)}
+				response: fmt.Sprintf(`{"errors":[{"status":"%d","title":%q,"detail":%q}]}`, status, http.StatusText(status), detail)}
 			meta := newSeamClient(t, rec)
 			resp := readFrameworkDataSource(t, NewRegistryStorageDataSource(), meta, map[string]tftypes.Value{
 				"organization": tftypes.NewValue(tftypes.String, "acme"),

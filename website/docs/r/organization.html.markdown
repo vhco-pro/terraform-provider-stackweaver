@@ -28,7 +28,7 @@ with a reserved name fails with 422.
 resource "stackweaver_organization" "example" {
   name                   = "my-org-name"
   email                  = "admin@example.com"
-  registry_storage_limit = 1048576
+  registry_storage_limit = 10737418240 # 10 GiB in bytes
 }
 ```
 
@@ -72,7 +72,7 @@ value.
 - `deletion_retention_days` (Number) How many days a deleted workspace, project or organization can be restored before it is purged, from `1` to `365`. Needs the Stackweaver release after 5.192.0. A new organization has `30`. It has no reset value, and a change applies only to later deletes.
 - `identity_binding_id` (String) The ID of the identity binding the organization's runs and jobs use. Reset value: `""`, the platform identity.
 - `provider_lock_mode` (String) Whether the organization's OpenTofu runs use only the committed `.terraform.lock.hcl`: `readonly` requires it and `update` lets runs change it. A project or workspace can add the requirement and not remove it. Reset value: `inherit`, the mode of the installation.
-- `registry_storage_limit` (Number) The organization's private registry storage limit in bytes, `0` or more. Needs the Stackweaver release after 5.192.0. Reset value: `0`, the installation's default. An organization owner can set a limit only up to the installation's default; to set a higher limit as a platform administrator, use `stackweaver_admin_organization_settings`.
+- `registry_storage_limit` (Number) The organization's private registry storage limit in bytes, `0` or more. Needs the Stackweaver release after 5.192.0. Set `0` to use the installation's default. An organization owner can set a limit up to the installation's default. To set a higher limit as a platform administrator, use `stackweaver_admin_organization_settings`. Set `registry_storage_limit` in only one of the two resources and leave it out of the other.
 - `run_timeout` (Number) The run timeout in seconds, from `0` to `86400`, that workspaces and job templates inherit when they and their project set none. Reset value: `0`, the deployment's timeout.
 - `tofu_run_image_id` (String) The ID of the run image the organization's OpenTofu runs run in. Reset value: `""`, the deployment's image.
 

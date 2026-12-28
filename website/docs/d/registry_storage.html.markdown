@@ -35,7 +35,7 @@ The following arguments are supported:
 The following attributes are exported:
 
 * `id` - The organization's name.
-* `used_bytes` - Bytes held in storage by the organization's published modules and providers, including files awaiting removal.
-* `removing_bytes` - Part of `used_bytes` awaiting removal from storage.
-* `limit_bytes` - Effective registry storage limit of the organization, in bytes.
+* `used_bytes` - Bytes held in storage by the organization's published modules and providers, including files awaiting removal. Null when the server does not report it.
+* `removing_bytes` - Part of `used_bytes` awaiting removal from storage. Null when the server does not report it.
+* `limit_bytes` - Effective registry storage limit of the organization, in bytes. Null when the server does not report it.
 * `limit_level` - Where the effective limit comes from: `organization` or `deployment`.

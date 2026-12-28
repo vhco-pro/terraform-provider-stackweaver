@@ -32,6 +32,9 @@ detail-less 404 to `ErrPlatformAdminTokenRequired` and keeps the API's detail on
 | `organization` | string | Required | yes | - | no | organization name, trimmed non-empty |
 | `registry_storage_limit` | int | Optional+Computed | no | - | no | bytes, 0 or more; 0 uses the deployment default; managed only while set in configuration |
 
+Set `registry_storage_limit` in either this resource or `stackweaver_organization` for an organization.
+Omit it from the other resource.
+
 ## Wire contract
 
 - **Create:** when `registry_storage_limit` is set, sends `PATCH /api/v2/admin/organizations/:name`
