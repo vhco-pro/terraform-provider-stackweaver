@@ -91,10 +91,10 @@ The following arguments are supported:
 * `private_key` - (Optional, Sensitive, Write-only) SSH private key. Only for `auth_method = "ssh_key"`, and required with it unless `generate_key` is `true`; cannot be set when `generate_key` is `true`. Sent on create, when `credential_version` changes, or when `generate_key` changes from `true` to `false`.
 * `passphrase` - (Optional, Sensitive, Write-only) Passphrase of `private_key`. Requires `private_key` and `auth_method = "ssh_key"`. Stackweaver decrypts the key with it once and does not store it.
 * `credential_version` - (Optional) Change this number to send `token`, or `private_key` and `passphrase`, again. Required when setting `generate_key = false` with a private key on an imported SSH connection.
-* `generate_key` - (Optional) Whether Stackweaver generates the SSH key, so that the private key never leaves it. Only for `auth_method = "ssh_key"` when `true`. Defaults to `false` on create, and stays null after import when omitted. Turning it on for a connection with a key of your own replaces the connection; turning it off with `private_key` and `test_repository` updates in place.
+* `generate_key` - (Optional) Whether Stackweaver generates the SSH key, so that the private key never leaves it. Only for `auth_method = "ssh_key"` when `true`. Defaults to `false` on create, and stays null after import when omitted. Changing a known `false` to `true` replaces the connection so Stackweaver generates a new key; changing `true` to `false` with `private_key` and `test_repository` updates in place. On an imported SSH connection (`generate_key` is null in state), setting `generate_key = true` does not replace the connection or generate a key; if nothing else changes, the provider reads the connection and records `true` locally in state.
 * `known_hosts` - (Optional) OpenSSH `known_hosts` lines with the server's host keys. Only for `auth_method = "ssh_key"`. Required with an SSH address, except for `github.com`, `gitlab.com`, `bitbucket.org` and `ssh.dev.azure.com` on port 22, whose keys Stackweaver fills in. Compare the fingerprints with the ones the server's administrator publishes. Removing it from the configuration keeps the stored value.
 * `ca_certificate` - (Optional) PEM certificates of the authority that signed an HTTPS server's certificate, trusted beside the public ones. Only for HTTPS connections (`token` or `none`). Removing it removes the authority.
-* `test_repository` - (Optional) Path of a repository that the connection can read, such as `team/infrastructure.git`. Required for updates to connection settings, including `known_hosts` on a connection with a generated key. Required on create unless `generate_key = true`. Stackweaver tests the connection before saving it.
+* `test_repository` - (Optional) Path of a repository that the connection can read, such as `team/infrastructure.git`. Must be set and remain configured unless `generate_key = true`; validation refuses omitting it for `token`, `none` and user-supplied `ssh_key` connections even when no remote settings change. With `generate_key = true`, it is required for updates to connection settings such as `known_hosts`. Stackweaver tests the connection with this repository before saving a create (except with `generate_key = true`) or remote update; changing `test_repository` alone does not run a connection test.
 
 `organization`, `vcs_provider`, `name`, `url`, `auth_method`, `username` and `test_repository` must not be empty or start or end with whitespace. `token`, `private_key`, `passphrase`, `known_hosts` and `ca_certificate` must not be empty when set.
 
@@ -111,7 +111,7 @@ In addition to all non-write-only arguments above, the following attributes are 
 
 * `id` - The connection's ID, for `oauth_token_id` of a workspace and `vcs_connection_id` elsewhere.
 * `username` - User name sent with `token`. Null for `ssh_key` and `none`.
-* `generate_key` - Whether Stackweaver generated the SSH key. Null after import when omitted.
+* `generate_key` - Whether Stackweaver generated the SSH key for a connection created by Terraform. Null after import when omitted; on an imported SSH connection, setting `generate_key = true` records `true` locally in state without generating a key or verifying how the existing key was created.
 * `known_hosts` - OpenSSH `known_hosts` lines trusted by the connection, including built-in keys Stackweaver filled in. Null for HTTPS connections.
 * `public_key` - The public half of the SSH key. Null for HTTPS connections.
 * `verified_at` - When the connection last passed a test. Null until then.
@@ -128,3 +128,5 @@ terraform import stackweaver_vcs_connection.git my-org-name/0b8f8c1e-3d0f-4a55-9
 The credential, `test_repository` and `generate_key` are not imported. Set `credential_version` and
 `test_repository` to send a configured token or private key on the next apply. A credential version
 is required when setting `generate_key = false` with a private key on an imported SSH connection.
+Setting `generate_key = true` on an imported SSH connection does not generate a key or replace the
+connection; if nothing else changes, the provider reads the connection and records `true` locally.
