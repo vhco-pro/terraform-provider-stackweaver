@@ -1276,9 +1276,33 @@ func TestAccStackweaverWorkspace_projectMoveWithInheritedPools(t *testing.T) {
 	levelAccPreCheck(t)
 	testAccRunnerPreCheck(t)
 	sourcePool, destPool := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
-	org, name := testAccOrganization(), testAccName("ws-move-binding")
+	org, name := testAccOrganization(), testAccName("ws-mv")
 	const ws = "stackweaver_workspace.test"
 	const effective = "data.stackweaver_effective_settings.test"
+
+	// The test framework cannot read for_each instances from state, so each project has its own blocks.
+	var projects strings.Builder
+	for _, key := range []string{"source", "destination"} {
+		fmt.Fprintf(&projects, `
+resource "stackweaver_project" "%[1]s" {
+  name = "%[2]s-%[3]s"
+}
+
+resource "stackweaver_project_settings" "%[1]s" {
+  project_id             = stackweaver_project.%[1]s.id
+  default_execution_mode = "agent"
+  default_agent_pool_id  = local.pools.%[1]s
+}
+
+resource "stackweaver_identity_binding" "%[1]s" {
+  agent_pool_id   = local.pools.%[1]s
+  name            = "%[2]s-%[3]s"
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-move"
+  reference       = true
+}
+`, key, name, key[:4])
+	}
 
 	config := func(target, policy, settings string, autoApply bool) string {
 		return fmt.Sprintf(`
@@ -1293,50 +1317,31 @@ locals {
   }
 }
 
-resource "stackweaver_project" "test" {
-  for_each = local.pools
-  name     = "%[4]s-${each.key}"
-}
-
-resource "stackweaver_project_settings" "test" {
-  for_each              = local.pools
-  project_id            = stackweaver_project.test[each.key].id
-  default_execution_mode = "agent"
-  default_agent_pool_id   = each.value
-}
-
-resource "stackweaver_identity_binding" "test" {
-  for_each        = local.pools
-  agent_pool_id   = each.value
-  name            = "%[4]s-${each.key}"
-  mechanism       = "gcp-workload-identity"
-  service_account = "sw-acc-move"
-  reference       = true
-}
-
+%[9]s
 resource "stackweaver_workspace" "test" {
   name                   = %[4]q
-  project_id             = stackweaver_project.test[%[5]q].id
-  identity_binding_id    = stackweaver_identity_binding.test[%[5]q].id
+  organization           = %[1]q
+  project_id             = stackweaver_project.%[5]s.id
+  identity_binding_id    = stackweaver_identity_binding.%[5]s.id
   auto_apply             = %[8]t
   auto_apply_run_trigger = %[8]t
   auto_apply_policy      = %[6]q
   ignore_additional_tags = true
   %[7]s
-  depends_on             = [stackweaver_project_settings.test]
+  depends_on             = [stackweaver_project_settings.source, stackweaver_project_settings.destination]
 }
 
 data "stackweaver_effective_settings" "test" {
   object = "workspace"
   id     = stackweaver_workspace.test.id
 }
-`, org, sourcePool, destPool, name, target, policy, settings, autoApply)
+`, org, sourcePool, destPool, name, target, policy, settings, autoApply, projects.String())
 	}
 	checkPlacement := func(target, pool string) tfresource.TestCheckFunc {
 		return tfresource.ComposeAggregateTestCheckFunc(
-			tfresource.TestCheckResourceAttrPair(ws, "project_id", fmt.Sprintf("stackweaver_project.test[%q]", target), "id"),
+			tfresource.TestCheckResourceAttrPair(ws, "project_id", "stackweaver_project."+target, "id"),
 			tfresource.TestCheckResourceAttrPair(effective, "settings.identity_binding_id.value",
-				fmt.Sprintf("stackweaver_identity_binding.test[%q]", target), "id"),
+				"stackweaver_identity_binding."+target, "id"),
 			tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.value", pool),
 			tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.level", "project"),
 		)
@@ -1396,9 +1401,9 @@ data "stackweaver_effective_settings" "test" {
   }`, false),
 				ConfigPlanChecks: inPlace,
 				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttrPair(ws, "project_id", `stackweaver_project.test["source"]`, "id"),
-					tfresource.TestCheckResourceAttrPair(ws, "identity_binding_id", `stackweaver_identity_binding.test["destination"]`, "id"),
-					tfresource.TestCheckResourceAttrPair(effective, "settings.identity_binding_id.value", `stackweaver_identity_binding.test["destination"]`, "id"),
+					tfresource.TestCheckResourceAttrPair(ws, "project_id", "stackweaver_project.source", "id"),
+					tfresource.TestCheckResourceAttrPair(ws, "identity_binding_id", "stackweaver_identity_binding.destination", "id"),
+					tfresource.TestCheckResourceAttrPair(effective, "settings.identity_binding_id.value", "stackweaver_identity_binding.destination", "id"),
 					tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.value", destPool),
 				),
 			},

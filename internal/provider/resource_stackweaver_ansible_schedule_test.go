@@ -2379,6 +2379,7 @@ func TestAccStackweaverAnsibleSchedule_clearedTargetGaps(t *testing.T) {
 			"name":           testAccName("inv-stale-seq"),
 			"inventory-type": "vcs",
 			"vcs-repository": vcs[1],
+			"vcs-branch":     "main",
 			"inventory-path": "hosts.yml",
 		},
 		map[string]any{

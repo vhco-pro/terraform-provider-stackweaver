@@ -1111,6 +1111,11 @@ data "stackweaver_workspace" "test" {
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`expected plan_expiry_hours to be in the range`),
 			},
+			{
+				// The destroy after the test uses the last configuration, which must be valid.
+				Config:           config(""),
+				ConfigPlanChecks: expectEmptyPlan(),
+			},
 		},
 	})
 }

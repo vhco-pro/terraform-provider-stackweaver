@@ -225,6 +225,11 @@ func TestAccStackweaverOrganization_deletionRetentionDays(t *testing.T) {
 				Config:      retentionConfig("0"),
 				ExpectError: regexp.MustCompile(`deletion_retention_days`),
 			},
+			{
+				// The destroy after the test uses the last configuration, which must be valid.
+				Config:           retentionConfig(""),
+				ConfigPlanChecks: expectEmptyPlan(),
+			},
 		},
 	})
 }
