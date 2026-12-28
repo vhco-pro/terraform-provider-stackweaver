@@ -574,7 +574,7 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 			status: http.StatusForbidden,
 			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"rejected Bearer ` + sentinel + ` for organization acme"}]}`,
 			call: func(ctx context.Context, c *Client) error {
-				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1})
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1}, nil)
 			},
 			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
 		},
@@ -584,7 +584,7 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 			status: http.StatusForbidden,
 			body:   `{"errors":[{"title":"Forbidden","detail":"rejected Bearer sw!42 for organization acme"}]}`,
 			call: func(ctx context.Context, c *Client) error {
-				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1})
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1}, nil)
 			},
 			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
 		},

@@ -85,6 +85,7 @@ These work with the Stackweaver release after 5.192.0:
 - `deletion_retention_days` on `stackweaver_organization` and its data source (1 to 365 days; defaults to
   30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
   when omitted.
+- the `stackweaver_organization_usage` data source. On an older API reading it fails with a 404.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
