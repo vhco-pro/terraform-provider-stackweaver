@@ -87,8 +87,8 @@ Terraform can change these selections with this provider:
 * `identity_binding_id` on `stackweaver_workspace`, `stackweaver_project` and `stackweaver_organization`.
 * `identity_binding_id` on `stackweaver_ansible_job_template`, `stackweaver_ansible_inventory_source` and a VCS `stackweaver_ansible_inventory`.
 
-To replace a binding with a new one on the same pool without the fallback, let nobody change
-selections during the switch:
+To replace a binding on the same pool without the fallback, pause other writes to selections before
+step 1. Only you may change selections until deletion succeeds.
 
 1. Record every selection of the old binding before you change anything:
    * Projects and organizations: read their selection directly, as `identity_binding_id` of the
@@ -110,10 +110,9 @@ selections during the switch:
 4. Read every recorded selection again the same way, inherited ones included. Each must now be the
    new binding's ID, at the same `level` as before, not just something other than the old one.
 5. Right before the delete, check every project, organization, workspace, job template, inventory
-   source and inventory again (not only the ones recorded in step 1) to confirm that nothing
-   selects the old binding: deleting it clears every selection that exists at that moment, so
-   keep selections unchanged during the switch.
-6. Remove the old binding's block, and apply.
+   source and inventory again, including any consumer missing from the first check. Confirm that
+   nothing selects the old binding. Deleting it clears every selection that exists at that moment.
+6. Remove the old binding's block and apply. Resume other writes only after the delete succeeds.
 
 ### Moving a workspace to another pool
 

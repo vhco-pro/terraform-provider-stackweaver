@@ -10,7 +10,7 @@ client_approach: native-client
 status: implemented
 upstream_file: n/a (native - no terraform-provider-tfe equivalent)
 go_tfe_type: n/a
-compat_doc: n/a (native surface; source of record is this spec + core/models/run_image.go)
+compat_doc: n/a (native surface)
 ---
 # stackweaver_run_image
 
@@ -60,13 +60,12 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   `tofu_run_image_id` and `ansible_run_image_id`, or the API's `tofu-run-image-id` and
   `ansible-run-image-id`), and workspaces, job templates and inventory sources with
   `stackweaver_effective_settings`, which covers only workspaces, job templates, inventory sources and
-  inventories. Before the old image is deleted, each recorded selection
-  is read again and must be the new image's id, not merely another value, and right before the delete
-  all consumers are checked again to confirm nothing selects the old image while selections stay
-  unchanged during the switch. The `level`
-  `stackweaver_effective_settings` reports separates a direct selection, changed on the object
-  itself, from an inherited one (`project` or `organization`), which follows the parent's change and
-  is only verified.
+  inventories. Each recorded selection must read the new image's ID before deletion. Immediately
+  before deletion, check all consumers again to confirm nothing selects the old image. Only the
+  operator performing the migration may change selections from the first check until deletion
+  succeeds. The `level` from `stackweaver_effective_settings` separates a direct selection, changed
+  on the object itself, from an inherited one (`project` or `organization`), which follows the
+  parent's change and is only verified.
 - **JSON:API type:** `run-images`. The API's 422 sentences reach the diagnostic unchanged, such as
   "digest must be sha256:<64 lowercase hex characters>".
 - **Import:** `<organization>/<run image id>`. Any other form fails with "the run image import ID must

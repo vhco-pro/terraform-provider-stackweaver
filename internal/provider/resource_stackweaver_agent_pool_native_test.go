@@ -826,6 +826,9 @@ func TestAgentPoolRenameWithOmittedNativeSettingsKeepsServerValues(t *testing.T)
 			if len(w) != 1 || !w[0].goTFE || w[0].method != http.MethodPatch || w[0].path != "/api/v2/agent-pools/apool-1" {
 				t.Fatalf("writes = %+v, want only go-tfe's PATCH and no native PATCH", w)
 			}
+			if got, want := strings.TrimSpace(w[0].body), `{"data":{"type":"agent-pools","attributes":{"name":"pool-b","organization-scoped":true}}}`; got != want {
+				t.Fatalf("go-tfe PATCH body\n got: %s\nwant: %s", got, want)
+			}
 			if api.name != "pool-b" {
 				t.Errorf("server name = %q, want pool-b", api.name)
 			}
@@ -885,6 +888,7 @@ func TestAccStackweaverAgentPool_nativeSettings(t *testing.T) {
 	testAccRunnerPreCheck(t)
 	const name = "stackweaver_agent_pool.test"
 	poolName := testAccName("pool-native")
+	renamedPool := poolName + "-renamed"
 
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
@@ -987,7 +991,20 @@ func TestAccStackweaverAgentPool_nativeSettings(t *testing.T) {
 				ImportStateVerify: true,
 			},
 			{
-				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", poolName, `
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", renamedPool, ""),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(name, plancheck.ResourceActionUpdate)},
+				},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(name, "name", renamedPool),
+					testAccCheckAgentPoolNative(t, name, map[string]any{
+						"keep-failed-jobs-for": 7200, "cpu-limit": "250m", "memory-limit": "512Mi",
+						"limits-required": true, "local-readthrough": true,
+					}),
+				),
+			},
+			{
+				Config: testAccAgentPoolNativeConfig("stackweaver_agent_pool", renamedPool, `
   keep_failed_jobs_for = 0
   cpu_limit            = ""
   memory_limit         = ""

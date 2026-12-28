@@ -10,15 +10,14 @@ client_approach: native-client
 status: implemented
 upstream_file: n/a (native - no terraform-provider-tfe equivalent)
 go_tfe_type: n/a
-compat_doc: n/a (native surface; source of record is this spec + core/models/identity_binding.go)
+compat_doc: n/a (native surface)
 ---
 # stackweaver_identity_binding
 
 **Native resource - no TFE equivalent.** An identity binding names the Kubernetes ServiceAccount a
 job pod of a customer agent pool runs as and the cloud workload identity mechanism it uses
-(`aws-irsa`, `aws-pod-identity`, `azure-workload-identity`, `gcp-workload-identity`). Model:
-`core/models/identity_binding.go` (`IdentityBinding`). Registered as `stackweaver_identity_binding`
-only (no `tfe_` alias).
+(`aws-irsa`, `aws-pod-identity`, `azure-workload-identity`, `gcp-workload-identity`). Registered as
+`stackweaver_identity_binding` only (no `tfe_` alias).
 
 ## Client approach
 
@@ -54,33 +53,30 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   `azure-subscription-id`, which is no Kubernetes field, so the update must send it alone.
 - **Delete:** `DELETE /identity-bindings/:id`; a 404 counts as deleted. The API clears the binding
   from every workspace, project, organization, job template, inventory source and inventory that
-  selected it, and each falls back to the next level (`IdentityBindingRepository.Delete` in
-  `core/repository/identity_binding.go`). A change of `agent_pool_id` deletes it through the
-  replacement.
+  selected it, and each falls back to the next level. A change of `agent_pool_id` deletes it through
+  the replacement.
 - **Replacement (registry page):** every selection of the old binding is recorded first, project and
   organization selections read directly (the resources' `identity_binding_id`, or
   `identity-binding-id` from `GET /api/v2/projects/:id` and `GET /api/v2/organizations/:name`) and
   the other objects with `stackweaver_effective_settings`, which covers only workspaces, job
-  templates, inventory sources and inventories. Each
-  selection is changed where its `level` says it is made, inherited ones follow their parent, and
-  before the old binding is deleted each recorded selection must read the new binding's id, and right
-  before the delete all consumers are checked again to confirm nothing selects the old binding while
-  selections stay unchanged during the switch. Terraform
-  changes the selections of workspaces, projects, organizations, job templates, inventory sources and
-  VCS inventories (`identity_binding_id` on each).
+  templates, inventory sources and inventories. Change each direct selection at its reported
+  `level`. Inherited selections follow their parent. Each recorded selection must read the new
+  binding's ID before deletion. Immediately before deletion, check all consumers again to confirm
+  nothing selects the old binding. Only the operator performing the migration may change selections
+  from the first check until deletion succeeds.
+  Terraform changes the selections of workspaces, projects, organizations, job templates, inventory
+  sources and VCS inventories (`identity_binding_id` on each).
 - **Workspace pool move:** the API refuses a binding of another pool than the workspace runs on, and a
-  pool change that leaves its resolved binding on the old pool (`checkIdentityBindingOffered` in
-  `backend/internal/api/v2/handlers/terraform/workspaces.go`). The provider sends the pool, the
+  pool change that leaves its resolved binding on the old pool. The provider sends the pool, the
   binding and `execution-mode` `agent` in one native PATCH when an update changes pool and binding
   together (`workspacePoolBindingMove`, `spec/resources/tfe_workspace.md`), so a workspace moves in one
   apply without the fallback, also when it inherits a project or organization binding. The move needs
   the workspace's stored `execution_mode` to be `agent` or set to `agent` in the same apply: a
   workspace can run on an agent pool through project or organization defaults with a stored mode of
-  `remote` (`core/settings/agentpool.go:38-62`), and the API refuses a pool for it otherwise with
-  "agent-pool-id needs execution-mode agent" (`workspaces.go:124-132`). A project's or organization's
-  binding is not moved to another pool before the workspaces that inherit it have moved: the API
-  accepts it without checking their pools (`handlers/projects.go:147-153`,
-  `handlers/organizations.go:223-232`) and refuses their runs (`handlers/terraform/runs.go:779-792`).
+  `remote`. In that case the API refuses the pool change with "agent-pool-id needs execution-mode
+  agent" unless the update sets the execution mode to `agent`. Move the workspaces that inherit a
+  project's or organization's binding before moving that binding to another pool. The API accepts
+  the binding change without checking their pools and refuses their runs.
 - **Ansible consumers on another pool:** moving job templates, inventory sources and inventories to
   a binding on another pool depends on Stackweaver's placement of Ansible work, which differs by kind
   of work and which the provider does not drive; the provider docs make no placement claim and point
