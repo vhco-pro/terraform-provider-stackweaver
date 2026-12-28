@@ -59,10 +59,12 @@ Declare at most one `stackweaver_vcs_connection_scope` per connection.
 
 ## Acceptance criteria (these ARE the test)
 
-1. `stackweaver_vcs_connection_scope` limits a connection to one project, plans no change, widens
-   to two projects, imports by connection ID, switches to `organization_scoped = true`, rejects a
-   missing project with 422, matches the `stackweaver_vcs_connection` data source, and on destroy
-   restores `organization-scoped = true` while leaving the connection in place
+1. On a connection created in the isolated test slot, `stackweaver_vcs_connection_scope` limits
+   access to one project, plans no change, widens to two projects, imports by connection ID,
+   enables organization scope, rejects a missing project with 422, and matches the
+   `stackweaver_vcs_connection` data source. The test applies limited scope again and checks
+   through the API that destroying the scope restores organization access and keeps the same
+   connection. Test cleanup deletes the connection and checks the result
    (`TestAccStackweaverVCSConnectionScope_basic`).
 2. Unit tests against a fake API cover schema, registration, lifecycle, omitted arguments,
    replacement on `vcs_connection_id`, import, deleted projects on refresh and 422 on write, a gone

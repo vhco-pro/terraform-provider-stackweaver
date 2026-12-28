@@ -10,7 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -1329,35 +1329,35 @@ func TestVCSConnectionDataSourceScope(t *testing.T) {
 	}
 }
 
-// TestAccStackweaverVCSConnectionScope_basic sets, changes, imports and destroys the project scope
-// of the connection named by STACKWEAVER_ACC_VCS_CONNECTION_ID, checks the data source, and verifies
-// through the API that destroy restores organization scope while leaving the connection intact.
+// TestAccStackweaverVCSConnectionScope_basic creates a connection in the isolated test slot,
+// compares its scope with the data source, and checks that destroy restores organization scope.
 func TestAccStackweaverVCSConnectionScope_basic(t *testing.T) {
-	v := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION", "STACKWEAVER_ACC_VCS_CONNECTION_ID")
-	org, connID := v[0], v[1]
-	conn := testAccAPI(t, http.MethodGet, "/vcs-connections/"+connID, nil)
-	vcsProvider, _ := testAccAttribute(conn, "provider").(string)
-	account, _ := testAccAttribute(conn, "account_name").(string)
-	origOrgScoped, _ := testAccAttribute(conn, "organization-scoped").(bool)
-	origProjectIDs := testAccRelationshipIDs(conn, "allowed-projects")
+	org := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION")[0]
+	name := testAccName("vcs-scope")
+	account := name + "-git"
 
-	t.Cleanup(func() {
-		refs := make([]map[string]string, 0, len(origProjectIDs))
-		for _, pid := range origProjectIDs {
-			refs = append(refs, map[string]string{"type": "projects", "id": pid})
-		}
-		_, _, _ = testAccAPIRaw(http.MethodPatch, "/vcs-connections/"+connID, map[string]any{
-			"data": map[string]any{
-				"type":       "vcs-connections",
-				"attributes": map[string]any{"organization-scoped": origOrgScoped},
-				"relationships": map[string]any{
-					"allowed-projects": map[string]any{"data": refs},
-				},
+	// A generated SSH key allows the API to create the connection without testing a repository.
+	conn := testAccAPI(t, http.MethodPost, "/organizations/"+url.PathEscape(org)+"/vcs-connections", map[string]any{
+		"data": map[string]any{
+			"type": "vcs-connections",
+			"attributes": map[string]any{
+				"provider":     "git",
+				"account_name": account,
+				"url":          "ssh://git@github.com",
+				"auth-method":  "ssh_key",
+				"generate-key": true,
 			},
-		}, os.Getenv("TFE_TOKEN"))
+		},
+	})
+	connID := testAccDataString(conn, "id")
+	if connID == "" {
+		t.Fatal("creating the test VCS connection returned no ID")
+	}
+	connPath := "/vcs-connections/" + connID
+	t.Cleanup(func() {
+		testAccAPI(t, http.MethodDelete, connPath, nil)
 	})
 
-	name := testAccName("vcs-scope")
 	const addr = "stackweaver_vcs_connection_scope.test"
 	const dataAddr = "data.stackweaver_vcs_connection.test"
 
@@ -1381,25 +1381,29 @@ resource "stackweaver_vcs_connection_scope" "test" {
 
 data "stackweaver_vcs_connection" "test" {
   organization = %[1]q
-  vcs_provider = %[6]q
-  account_name = %[7]q
+  vcs_provider = "git"
+  account_name = %[6]q
   depends_on   = [stackweaver_vcs_connection_scope.test]
 }
-`, org, name, connID, orgScoped, projectExprs, vcsProvider, account)
+`, org, name, connID, orgScoped, projectExprs, account)
 	}
 
-	tfresource.Test(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		CheckDestroy: func(*terraform.State) error {
-			after := testAccAPI(t, http.MethodGet, "/vcs-connections/"+connID, nil)
-			if testAccDataString(after, "id") != connID {
-				return fmt.Errorf("connection %s missing after destroying scope", connID)
+	checkScope := func(want bool) tfresource.TestCheckFunc {
+		return func(*terraform.State) error {
+			conn := testAccAPI(t, http.MethodGet, connPath, nil)
+			if testAccDataString(conn, "id") != connID {
+				return fmt.Errorf("expected VCS connection %s", connID)
 			}
-			if scoped, _ := testAccAttribute(after, "organization-scoped").(bool); !scoped {
-				return fmt.Errorf("connection %s has organization-scoped = %v after destroying scope, want true", connID, testAccAttribute(after, "organization-scoped"))
+			value := testAccAttribute(conn, "organization-scoped")
+			if scoped, ok := value.(bool); !ok || scoped != want {
+				return fmt.Errorf("connection %s has organization-scoped = %v, want %t", connID, value, want)
 			}
 			return nil
-		},
+		}
+	}
+	tfresource.Test(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		CheckDestroy:             checkScope(true),
 		Steps: []tfresource.TestStep{
 			{
 				Config: config(false, "stackweaver_project.p1.id"),
@@ -1444,21 +1448,10 @@ data "stackweaver_vcs_connection" "test" {
 				Config:      config(false, fmt.Sprintf("%q", vcsScopeTestGone)),
 				ExpectError: regexp.MustCompile(vcsScopeTestGone),
 			},
+			{
+				Config: config(false, "stackweaver_project.p1.id"),
+				Check:  checkScope(false),
+			},
 		},
 	})
-}
-
-func testAccRelationshipIDs(doc map[string]any, name string) []string {
-	data, _ := doc["data"].(map[string]any)
-	rels, _ := data["relationships"].(map[string]any)
-	rel, _ := rels[name].(map[string]any)
-	items, _ := rel["data"].([]any)
-	out := make([]string, 0, len(items))
-	for _, it := range items {
-		m, _ := it.(map[string]any)
-		if id, ok := m["id"].(string); ok && id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
 }
