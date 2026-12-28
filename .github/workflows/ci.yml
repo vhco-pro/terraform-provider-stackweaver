@@ -38,10 +38,17 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      run-release-build: ${{ steps.release-scope.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_release_scope.py' -v
+      - name: Check whether release build should run
+        id: release-scope
+        run: bash scripts/release_scope.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -61,11 +68,47 @@ jobs:
       # TestAcc* need a live stack + TFE_TOKEN (they build a client before the TF_ACC skip) and
       # TestConfigureEnvOrganization needs TFE_TOKEN, so those run locally with the acceptance tests.
       - run: make test
+      - name: Test release and Registry validators
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-checks"
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install --require-hashes -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" -m unittest discover -s scripts -p 'test_check_*.py' -v
+          "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_docs_frontmatter.py website/docs
+
+  # Snapshot release build without publishing or signing. Runs for CI pushes
+  # to main, manual runs, and branch changes to release inputs.
+  release-build:
+    needs: [build]
+    if: ${{ needs.build.outputs.run-release-build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish,sign
+      - name: Stage the Registry manifest
+        run: bash scripts/stage_registry_manifest.sh
+      - name: Verify release artifacts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-checks"
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install --require-hashes -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_release_artifacts.py
 
   # Tags main, and a branch whose open PR has the release:preview label at this
   # commit. Every other run only calculates the version.
   version:
-    needs: [verify, build, unit]
+    needs: [verify, build, unit, release-build]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success' && needs.unit.result == 'success' && (needs.release-build.result == 'success' || needs.release-build.result == 'skipped') }}
     permissions:
       contents: read
       pull-requests: read
