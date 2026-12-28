@@ -102,6 +102,7 @@ resource "stackweaver_ansible_job_template" "jt" {
   playbook_id  = stackweaver_ansible_playbook.pb.id
   inventory_id = stackweaver_ansible_inventory.inv.id
   name         = %[5]q
+  forks        = 5
 %[6]s}
 
 resource "stackweaver_ansible_schedule" "s" {
@@ -768,7 +769,7 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 					return fmt.Errorf("job %s extra var %s = %v, want %q (extra-vars %v)", job, k, vars[k], v, vars)
 				}
 			}
-			return nil
+			return testAccEndAnsibleJob(job)
 		}
 	}
 
@@ -785,6 +786,29 @@ func TestAccStackweaverAnsibleSchedule_extraVarsMerge(t *testing.T) {
 			},
 		},
 	})
+}
+
+// testAccEndAnsibleJob cancels a job the test launched and waits until it has ended: Stackweaver keeps
+// a job template while one of its jobs has not finished, so the destroy after the test needs it.
+func testAccEndAnsibleJob(id string) error {
+	// A job that ended by itself refuses the cancellation; the status read below decides.
+	if _, _, err := testAccAPIRaw(http.MethodPost, "/ansible/jobs/"+id+"/actions/cancel", nil, os.Getenv("TFE_TOKEN")); err != nil {
+		return fmt.Errorf("canceling job %s: %w", id, err)
+	}
+	var last any
+	for range 60 {
+		out, status, err := testAccAPIRaw(http.MethodGet, "/ansible/jobs/"+id, nil, os.Getenv("TFE_TOKEN"))
+		if err != nil || status != http.StatusOK {
+			return fmt.Errorf("reading job %s: status %d: %w", id, status, err)
+		}
+		last = testAccAttribute(out, "status")
+		switch last {
+		case "successful", "failed", "canceled", "error":
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("job %s has not ended after a minute, status %v", id, last)
 }
 
 // TestAccStackweaverAnsibleSchedule_refusedAtApply proves R-12 F-02 through Terraform: the schedule's

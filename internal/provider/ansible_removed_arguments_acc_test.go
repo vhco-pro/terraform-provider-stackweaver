@@ -92,7 +92,9 @@ func testAccRemovedArgumentsCases() map[string]removedArguments {
 	return map[string]removedArguments{
 		"playbook": {
 			address: "stackweaver_ansible_playbook.t",
-			arguments: `
+			// A new playbook takes a repository only together with its connection.
+			arguments: fmt.Sprintf(`
+  vcs_connection_id = %q`, os.Getenv("STACKWEAVER_ACC_VCS_CONNECTION_ID")) + `
   description    = "set"
   vcs_repository = "acme/plays"
   vcs_branch     = "dev"

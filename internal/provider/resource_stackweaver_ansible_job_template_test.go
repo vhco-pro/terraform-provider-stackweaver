@@ -113,6 +113,7 @@ resource "stackweaver_ansible_job_template" "jt" {
   inventory_id  = stackweaver_ansible_inventory.inv.id
   agent_pool_id = %[4]q
   name          = "tf-acc-jt-run-settings"
+  forks         = 5
 %[5]s}
 `, org, connection, repository, pool, settings))
 }
