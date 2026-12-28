@@ -308,6 +308,37 @@ func TestPlatformListVCSConnections(t *testing.T) {
 	}
 }
 
+func TestPlatformListVCSConnectionsScope(t *testing.T) {
+	const proj1 = "0b5c7a2e-3f4d-4e1a-9c8b-7d6e5f4a3b2c"
+	yes, no := true, false
+	svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply {
+		return platformTestReply{200, `{"data":[
+  {"id":"c-1","type":"vcs-connections","attributes":{"provider":"github","account_name":"Acme","account_type":"Organization","installation_id":"1","organization-scoped":false},"relationships":{"allowed-projects":{"data":[{"id":"` + proj1 + `","type":"projects"}],"meta":{"total":1}}}},
+  {"id":"c-2","type":"vcs-connections","attributes":{"provider":"github","account_name":"OrgWide","account_type":"Organization","installation_id":"2","organization-scoped":true},"relationships":{"allowed-projects":{"data":[],"meta":{"total":0}}}},
+  {"id":"c-3","type":"vcs-connections","attributes":{"provider":"github","account_name":"Legacy","account_type":"Organization","installation_id":"3"}},
+  {"id":"c-4","type":"vcs-connections","attributes":{"provider":"github","account_name":"Partial","account_type":"Organization","installation_id":"4","organization-scoped":false},"relationships":{"allowed-projects":{"data":[{"id":"` + proj1 + `","type":"projects"}],"meta":{"total":3}}}}
+],"meta":{"pagination":{"current-page":1,"page-size":4,"prev-page":null,"next-page":null,"total-pages":1,"total-count":4}}}`}
+	})
+	conns, err := svc.ListVCSConnections(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("ListVCSConnections: %v", err)
+	}
+	want := []PlatformVCSConnection{
+		{ID: "c-1", Provider: "github", AccountName: "Acme", AccountType: "Organization", InstallationID: "1", OrganizationScoped: &no, ProjectIDs: []string{proj1}},
+		{ID: "c-2", Provider: "github", AccountName: "OrgWide", AccountType: "Organization", InstallationID: "2", OrganizationScoped: &yes, ProjectIDs: []string{}},
+		{ID: "c-3", Provider: "github", AccountName: "Legacy", AccountType: "Organization", InstallationID: "3", OrganizationScoped: nil, ProjectIDs: nil},
+		{ID: "c-4", Provider: "github", AccountName: "Partial", AccountType: "Organization", InstallationID: "4", OrganizationScoped: &no, ProjectIDs: []string{proj1}},
+	}
+	if len(conns) != len(want) {
+		t.Fatalf("got %d connections, want %d", len(conns), len(want))
+	}
+	for i := range want {
+		if !reflect.DeepEqual(*conns[i], want[i]) {
+			t.Errorf("connection %d = %+v, want %+v", i, *conns[i], want[i])
+		}
+	}
+}
+
 // workItemTestDoc renders one work item as the list sends it (no output).
 func workItemTestDoc(id, kind string) string {
 	return fmt.Sprintf(`{"id":%q,"type":"work-items","attributes":{"kind":%q,"status":"succeeded","triggered-by":"schedule","image":"ghcr.io/x/ansible:1","image-level":"organization","timeout-seconds":600,"commit":"abc","error-message":"","queued-at":"2026-12-01T10:00:00Z","started-at":"2026-12-01T10:00:01Z","finished-at":"2026-12-01T10:00:09Z","created-at":"2026-12-01T10:00:00Z",

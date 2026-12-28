@@ -73,6 +73,9 @@ These work with the Stackweaver release after 5.192.0:
   working on older APIs; setting any of them against an older API fails with a 422. `variables`
   values are sensitive HCL expressions that are never read back from the API and stay in Terraform
   state, and setting them needs permission to write the workspace's variables.
+- the `stackweaver_vcs_connection_scope` resource, and `organization_scoped` and `project_ids` on the
+  `stackweaver_vcs_connection` data source. On an older API the data source attributes read as null and
+  the resource fails with a clear message.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 

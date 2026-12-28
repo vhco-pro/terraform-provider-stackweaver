@@ -14,6 +14,9 @@ playbooks, inventories and registry modules use its repositories. Stackweaver fi
 GitHub and Azure DevOps connections are authorized in the browser. Read those with the
 [`stackweaver_vcs_connection`](../d/vcs_connection.html) data source.
 
+This resource does not manage which projects may use the connection. Manage project scope with
+[`stackweaver_vcs_connection_scope`](vcs_connection_scope.html), which owns that setting.
+
 Managing a connection needs the organization owner role or a team with permission to manage VCS settings.
 An organization or team-scoped API key also needs
 [Admin permission](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin).

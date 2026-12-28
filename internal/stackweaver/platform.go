@@ -385,6 +385,12 @@ type PlatformVCSConnection struct {
 	URL        string
 	PublicKey  string
 	VerifiedAt *string
+	// OrganizationScoped is nil when the API does not report it.
+	OrganizationScoped *bool
+	// ProjectIDs is nil when the API does not report allowed-projects. Callers without VCS
+	// management permission receive only the allowed projects they can read, which may be fewer
+	// than the relationship's meta.total.
+	ProjectIDs []string
 }
 
 // ListVCSConnections returns every VCS connection of organization; the API sends them on one page.
@@ -399,16 +405,20 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 	var resources []struct {
 		ID         string `json:"id"`
 		Attributes struct {
-			Provider       string   `json:"provider"`
-			AccountName    string   `json:"account_name"`
-			AccountType    string   `json:"account_type"`
-			InstallationID string   `json:"installation_id"`
-			HealthStatus   *string  `json:"health-status"`
-			Capabilities   []string `json:"capabilities"`
-			URL            string   `json:"url"`
-			PublicKey      string   `json:"public-key"`
-			VerifiedAt     *string  `json:"verified-at"`
+			Provider           string   `json:"provider"`
+			AccountName        string   `json:"account_name"`
+			AccountType        string   `json:"account_type"`
+			InstallationID     string   `json:"installation_id"`
+			HealthStatus       *string  `json:"health-status"`
+			Capabilities       []string `json:"capabilities"`
+			URL                string   `json:"url"`
+			PublicKey          string   `json:"public-key"`
+			VerifiedAt         *string  `json:"verified-at"`
+			OrganizationScoped *bool    `json:"organization-scoped"`
 		} `json:"attributes"`
+		Relationships struct {
+			AllowedProjects *jsonAPIToMany `json:"allowed-projects"`
+		} `json:"relationships"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &resources); err != nil {
 		return nil, err
@@ -417,16 +427,18 @@ func (s *PlatformService) ListVCSConnections(ctx context.Context, organization s
 	for i := range resources {
 		r := &resources[i]
 		out = append(out, &PlatformVCSConnection{
-			ID:             r.ID,
-			Provider:       r.Attributes.Provider,
-			AccountName:    r.Attributes.AccountName,
-			AccountType:    r.Attributes.AccountType,
-			InstallationID: r.Attributes.InstallationID,
-			HealthStatus:   r.Attributes.HealthStatus,
-			Capabilities:   r.Attributes.Capabilities,
-			URL:            r.Attributes.URL,
-			PublicKey:      r.Attributes.PublicKey,
-			VerifiedAt:     r.Attributes.VerifiedAt,
+			ID:                 r.ID,
+			Provider:           r.Attributes.Provider,
+			AccountName:        r.Attributes.AccountName,
+			AccountType:        r.Attributes.AccountType,
+			InstallationID:     r.Attributes.InstallationID,
+			HealthStatus:       r.Attributes.HealthStatus,
+			Capabilities:       r.Attributes.Capabilities,
+			URL:                r.Attributes.URL,
+			PublicKey:          r.Attributes.PublicKey,
+			VerifiedAt:         r.Attributes.VerifiedAt,
+			OrganizationScoped: r.Attributes.OrganizationScoped,
+			ProjectIDs:         allowedProjectIDs(r.Relationships.AllowedProjects),
 		})
 	}
 	return out, nil

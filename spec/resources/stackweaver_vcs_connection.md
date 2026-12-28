@@ -17,6 +17,9 @@ compat_doc: n/a (native surface; source of record is this spec + Stackweaver's G
 **Native resource - no TFE equivalent.** A Generic Git connection: a VCS connection to any Git server over
 HTTPS or SSH. GitHub and Azure DevOps connections need a browser, so `vcs_provider` takes `git` only.
 
+This resource does not manage a connection's project scope (`organization_scoped` and `project_ids`);
+manage that setting with `stackweaver_vcs_connection_scope`.
+
 ## Client approach
 
 `native-client`. `VCSGitConnectionsService` in `internal/stackweaver/vcs_git_connection.go`, a framework

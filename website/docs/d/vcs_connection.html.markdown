@@ -79,3 +79,9 @@ In addition to all arguments above, the following attributes are exported:
 * `health_status` - Health of the connection: `healthy`, `degraded`, `exhausted`, `failing` or
   `unknown`. Null when the Stackweaver server does not report it. Read
   [`stackweaver_vcs_connection_health`](vcs_connection_health.html) for the details.
+* `organization_scoped` - Whether every project of the organization may use the connection. Needs
+  the Stackweaver release after 5.192.0; null on an older server.
+* `project_ids` - IDs of the projects allowed to use the connection when `organization_scoped` is
+  `false`. Callers without permission to manage VCS settings receive only the allowed projects they
+  can read, which may be fewer than the full allowlist. Needs the Stackweaver release after 5.192.0;
+  null on an older server.
