@@ -41,12 +41,17 @@ func (c *Client) CreateRun(ctx context.Context, options tfe.RunCreateOptions) (*
 
 // Match scalar values separately from text such as ws-1 or terraform_data.example[1].
 var runVariableToken = regexp.MustCompile(`[+-]?[\pL\pM\pN_]+(?:[.+-][\pL\pM\pN_]+|\[\d+\])*`)
-var runVariableNumber = regexp.MustCompile(`^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$`)
+
+// Match plain decimal forms that do not need leading zeros, fractional zeros or an exponent.
+var runVariableNumber = regexp.MustCompile(`^(?:0|-?[1-9]\d*|-?(?:0|[1-9]\d*)\.\d*[1-9])$`)
 
 func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
-	if len(variables) == 0 {
+	var apiErr *APIError
+	if len(variables) == 0 || !errors.As(err, &apiErr) {
 		return err
 	}
+	safe := *apiErr
+	var unsafeKeys []string
 	var secrets []string
 	tokens := make(map[string]bool)
 	for _, variable := range variables {
@@ -57,19 +62,12 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 		}
 
 		secret, errUnquote := strconv.Unquote(value)
-		short := len([]rune(secret)) <= 2
+		short := len([]rune(secret)) <= 3
 		// Keep the API detail only when we can identify the whole value and its unquoted form.
 		if errUnquote != nil || !strings.HasPrefix(value, `"`) || strings.Contains(value, "${") || strings.Contains(value, "%{") ||
 			(short && runVariableToken.FindString(secret) != secret) {
-			detail := "run creation failed. The API error could contain a sensitive value for variable " + strconv.Quote(variable.Key) +
-				". Its value must be an HCL expression, for example jsonencode(...)."
-			var apiErr *APIError
-			if errors.As(err, &apiErr) {
-				safe := *apiErr
-				safe.Title, safe.Code, safe.Detail = "", "", detail
-				return &safe
-			}
-			return errors.New(detail)
+			unsafeKeys = append(unsafeKeys, strconv.Quote(variable.Key))
+			continue
 		}
 		secrets = append(secrets, value)
 		if value != variable.Value {
@@ -86,6 +84,12 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 		if encoded := value[1 : len(value)-1]; encoded != secret {
 			secrets = append(secrets, encoded)
 		}
+	}
+	if len(unsafeKeys) > 0 {
+		safe.Title, safe.Code = "", ""
+		safe.Detail = "run creation failed. The API error could contain sensitive values for " + strings.Join(unsafeKeys, ", ") +
+			". Check that each value is an HCL expression, for example jsonencode(...)."
+		return &safe
 	}
 	// Match a full expression before a shorter value that prefixes it.
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
@@ -104,16 +108,8 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 		})
 	}
 
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
-		safe := *apiErr
-		safe.Title = redact(safe.Title)
-		safe.Detail = redact(safe.Detail)
-		safe.Code = redact(safe.Code)
-		return &safe
-	}
-	if msg := redact(err.Error()); msg != err.Error() {
-		return errors.New(msg)
-	}
-	return err
+	safe.Title = redact(safe.Title)
+	safe.Detail = redact(safe.Detail)
+	safe.Code = redact(safe.Code)
+	return &safe
 }
