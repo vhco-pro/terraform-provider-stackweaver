@@ -290,7 +290,7 @@ func (r *resourceStackweaverAnsibleJobTemplate) Schema(_ context.Context, _ reso
 				Default:     int64default.StaticInt64(0),
 			},
 			"forks": schema.Int64Attribute{
-				Description: "Number of parallel forks. Defaults to 5; 0 is coerced to 5.",
+				Description: "Number of parallel forks. Defaults to 5. 0 sets no number, so the applicable ansible.cfg or Ansible's own default decides.",
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(5),

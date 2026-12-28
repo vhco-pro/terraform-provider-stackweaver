@@ -91,7 +91,8 @@ The following arguments are supported:
 * `tags` - (Optional) Only run plays and tasks tagged with these values (`--tags`).
 * `skip_tags` - (Optional) Skip plays and tasks tagged with these values (`--skip-tags`).
 * `verbosity` - (Optional) Ansible verbosity level, 0-4. Defaults to `0`.
-* `forks` - (Optional) Number of parallel forks. Defaults to `5`; `0` is coerced to `5`.
+* `forks` - (Optional) Number of parallel forks. Defaults to `5`. With `0`, Stackweaver 5.191.0 and later
+  sets no number, so the applicable `ansible.cfg` or Ansible's own default of 5 decides.
 * `become_enabled` - (Optional) Enable privilege escalation (become / sudo). Defaults to `false`.
 * `diff_mode` - (Optional) Run in diff mode (`--diff`). Defaults to `false`.
 * `job_type` - (Optional) How the template's jobs run: `run`, or `check` for a dry run (`--check`) that changes no host. Defaults to `run`.

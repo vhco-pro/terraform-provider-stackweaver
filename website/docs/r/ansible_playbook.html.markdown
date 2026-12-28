@@ -39,7 +39,8 @@ The following arguments are supported:
 * `name` - (Required) Name of the playbook, unique within the project.
 * `description` - (Optional) Human-readable description of the playbook.
 * `vcs_connection_id` - (Optional) ID of the VCS connection to pull the playbook
-  repository from.
+  repository from. A new playbook needs `vcs_connection_id` and `vcs_repository`
+  together, or neither.
 * `vcs_repository` - (Optional) Full name of the repository, in `"owner/repo"`
   form.
 * `vcs_branch` - (Optional) Branch to pull. Left out, Stackweaver stores the
