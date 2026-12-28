@@ -548,7 +548,7 @@ func TestScheduleUnknownTypedExtraVarsWaits(t *testing.T) {
 // and import recovery commands with the schedule ID, and that importing the schedule recovers cleanly.
 func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
 	for name, raw := range map[string]string{
-		"unknown key":         `{"limit":"web","forks":5}`,
+		"unknown key":         `{"limit":"web","secret-api-token":5}`,
 		"not json":            `not json`,
 		"non-object json":     `["a"]`,
 		"mistyped extra_vars": `{"extra_vars":"x"}`,
@@ -570,14 +570,23 @@ func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
 					t.Errorf("error detail %q missing %q", detail, want)
 				}
 			}
+			if name == "unknown key" {
+				if !strings.Contains(detail, "1 unsupported key") {
+					t.Errorf("error detail %q missing unsupported key count", detail)
+				}
+				if strings.Contains(detail, "secret-api-token") {
+					t.Errorf("error detail %q echoed unsupported key name", detail)
+				}
+			}
 		})
 	}
 
 	// Recovery: after removing the failed v0 resource from state, importing the same schedule by ID
-	// succeeds, warns about the unsupported key, and keeps the supported launch value.
+	// succeeds, warns about the unsupported key without echoing its name, and keeps the supported
+	// launch value.
 	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
-	  "timezone":"UTC","status":"enabled","config":{"limit":"web","forks":5}},
+	  "timezone":"UTC","status":"enabled","config":{"limit":"web","secret-api-token":5}},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
 	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
 	got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
@@ -591,8 +600,38 @@ func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
 	if got.Limit.ValueString() != "web" || got.JobTemplateID.ValueString() != "jt-1" {
 		t.Errorf("imported limit=%v job_template_id=%v, want web and jt-1", got.Limit, got.JobTemplateID)
 	}
-	if diags.WarningsCount() != 1 || !strings.Contains(diags.Warnings()[0].Detail(), "forks") {
-		t.Errorf("warnings = %v, want one naming forks", diags.Warnings())
+	if diags.WarningsCount() != 1 {
+		t.Fatalf("warnings = %v, want 1 warning", diags.Warnings())
+	}
+	warn := diags.Warnings()[0].Detail()
+	if !strings.Contains(warn, "1 unsupported key") || strings.Contains(warn, "secret-api-token") {
+		t.Errorf("warning %q should report unsupported key count without echoing key name", warn)
+	}
+}
+
+// TestScheduleExtraVarsSensitivityMatchesNeighbours pins that schedule extra_vars stays non-sensitive
+// to match neighbouring Ansible resources (job template and job), and that the resource page documents
+// that it is not marked sensitive and is not encrypted in state.
+func TestScheduleExtraVarsSensitivityMatchesNeighbours(t *testing.T) {
+	ctx := context.Background()
+	var schedResp, jtResp resource.SchemaResponse
+	NewAnsibleScheduleResource().Schema(ctx, resource.SchemaRequest{}, &schedResp)
+	NewAnsibleJobTemplateResource().Schema(ctx, resource.SchemaRequest{}, &jtResp)
+	schedAttr := schedResp.Schema.Attributes["extra_vars"]
+	jtAttr := jtResp.Schema.Attributes["extra_vars"]
+	if schedAttr.IsSensitive() != jtAttr.IsSensitive() || schedAttr.IsSensitive() {
+		t.Fatalf("schedule extra_vars sensitive=%v, job_template extra_vars sensitive=%v; want both false",
+			schedAttr.IsSensitive(), jtAttr.IsSensitive())
+	}
+	b, err := os.ReadFile("../../website/docs/r/ansible_schedule.html.markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{"not marked sensitive", "Terraform state"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("resource page missing %q for extra_vars sensitivity documentation", want)
+		}
 	}
 }
 

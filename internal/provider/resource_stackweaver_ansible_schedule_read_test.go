@@ -261,9 +261,14 @@ func TestScheduleRefreshWarnsOfLegacyConfigKeys(t *testing.T) {
 		t.Fatalf("warnings = %d, want one naming the keys", diags.WarningsCount())
 	}
 	w := diags.Warnings()[0].Detail()
-	for _, want := range []string{"forks, verbosity", "refuses to launch", "remove"} {
+	for _, want := range []string{"2 unsupported keys", "refuses to launch", "remove"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("warning %q does not say %q", w, want)
+		}
+	}
+	for _, secret := range []string{"forks", "verbosity"} {
+		if strings.Contains(w, secret) {
+			t.Errorf("warning %q echoed unsupported key %q", w, secret)
 		}
 	}
 }

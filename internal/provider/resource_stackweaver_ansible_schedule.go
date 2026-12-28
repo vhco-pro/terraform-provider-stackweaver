@@ -237,12 +237,21 @@ func scheduleLaunchValuesLenient(ctx context.Context, cfg map[string]any) (sched
 	return lv, invalid
 }
 
+// scheduleUnsupportedKeyCount formats a count of unsupported config keys without naming them.
+func scheduleUnsupportedKeyCount(n int) string {
+	if n == 1 {
+		return "1 unsupported key"
+	}
+	return fmt.Sprintf("%d unsupported keys", n)
+}
+
 // scheduleConfigIssues describes what a stored config holds that the provider cannot manage: keys other
-// than the four launch values, and launch values of the wrong type; "" when there is none.
+// than the four launch values (reported by count without printing key names, so a credential stored as a
+// key is never echoed), and launch values of the wrong type; "" when there is none.
 func scheduleConfigIssues(ctx context.Context, cfg map[string]any) string {
 	var parts []string
 	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
-		parts = append(parts, "keys Terraform does not manage ("+strings.Join(keys, ", ")+")")
+		parts = append(parts, "keys Terraform does not manage ("+scheduleUnsupportedKeyCount(len(keys))+"; names omitted)")
 	}
 	if _, invalid := scheduleLaunchValuesLenient(ctx, cfg); len(invalid) > 0 {
 		parts = append(parts, "launch values of the wrong type ("+strings.Join(invalid, ", ")+": extra_vars must be an object, "+
@@ -996,19 +1005,8 @@ func upgradeScheduleConfigV0(ctx context.Context, id, raw string) (scheduleLaunc
 	if err != nil {
 		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: its config is not a JSON object (%w). %s", id, err, scheduleUpgradeRecovery(id))
 	}
-	var unknown []string
-	for k := range cfg {
-		known := false
-		for _, want := range scheduleLaunchKeys {
-			known = known || k == want
-		}
-		if !known {
-			unknown = append(unknown, k)
-		}
-	}
-	if len(unknown) > 0 {
-		sort.Strings(unknown)
-		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has keys with no attribute (%s); the schedule now takes only extra_vars, limit, tags and skip_tags. %s", id, strings.Join(unknown, ", "), scheduleUpgradeRecovery(id))
+	if keys := scheduleLegacyConfigKeys(cfg); len(keys) > 0 {
+		return scheduleLaunchValues{}, fmt.Errorf("schedule %s: config has %s with no attribute (names omitted); the schedule now takes only extra_vars, limit, tags and skip_tags. %s", id, scheduleUnsupportedKeyCount(len(keys)), scheduleUpgradeRecovery(id))
 	}
 	lv, err := scheduleLaunchValuesFromConfig(ctx, cfg)
 	if err != nil {

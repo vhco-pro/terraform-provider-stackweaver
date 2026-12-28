@@ -113,7 +113,7 @@ The following arguments are supported:
   argument out (or an empty object) launches with the template's variables. Variable sets marked
   priority still win over both. Each value keeps its JSON type: a string,
   number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan or, when the number is only known during apply, at apply before the request that would send it; in a destroy-first replacement Terraform may already have deleted the old object by then. A value that is not an object
-  fails with Stackweaver's message, `config.extra_vars must be an object`.
+  fails with Stackweaver's message, `config.extra_vars must be an object`. Matching `stackweaver_ansible_job_template` and `stackweaver_ansible_job`, `extra_vars` is not marked sensitive: values appear in Terraform plans and are stored unencrypted in Terraform state and in Stackweaver's schedule config, so place secrets in `stackweaver_ansible_credential` or a sensitive `stackweaver_ansible_job_template_variable` instead.
 * `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
@@ -286,9 +286,10 @@ terraform state rm stackweaver_ansible_schedule.nightly
 terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e7a8b1c2d34
 ```
 
-If Stackweaver still stores unsupported keys or mistyped values on that schedule, the import warns and
-names them; remove or correct them in Stackweaver before changing launch values or replacing the
-schedule (see [Import](#import)).
+If Stackweaver still stores unsupported keys or mistyped values on that schedule, the import warns
+(reporting unsupported keys without printing their names, and naming any mistyped launch fields);
+remove or correct them in Stackweaver before changing launch values or replacing the schedule (see
+[Import](#import)).
 
 A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
@@ -312,7 +313,8 @@ schedule, losing its status and run history. Upgrade Stackweaver, then import ag
 A schedule an older Stackweaver stored with other `config` keys than these four, or with one of them
 of the wrong type (such as a number for `limit`), keeps them on the server, and Stackweaver refuses to
 launch it until they are fixed. Terraform cannot show such values: each refresh and import reads the
-valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
+valid launch values, reads a mistyped one as unset, and warns, reporting unsupported keys without
+printing their names and naming any mistyped launch fields. An apply
 that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
 provider refuses it before any write rather than drop or overwrite them, and a plan that would replace
 the schedule, such as a change of `type`, fails for the same reason; other in-place edits

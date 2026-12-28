@@ -134,8 +134,8 @@ func TestSchedulePlanRefusesLegacyConfigReplacement(t *testing.T) {
 	jt := map[string]bool{"/ansible/playbooks/pb-1": true}
 	api := &modifyPlanAPI{config: `{"limit":"web","forks":5}`, targets: jt}
 	resp := scheduleModifyPlan(t, api, state, plan, "type")
-	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
-		t.Fatalf("diagnostics = %v, want the replacement refused naming forks", resp.Diagnostics)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "1 unsupported key") || strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "forks") {
+		t.Fatalf("diagnostics = %v, want the replacement refused reporting 1 unsupported key without echoing forks", resp.Diagnostics)
 	}
 	for _, req := range api.requests {
 		if !strings.HasPrefix(req, "GET") {
@@ -232,8 +232,8 @@ func TestScheduleReplacedConfigRefusal(t *testing.T) {
 		return details
 	}
 	got := refusal(&modifyPlanAPI{config: `{"limit":"web","forks":5}`}, "sch-1")
-	if len(got) != 1 || !strings.Contains(got[0], "forks") || !strings.Contains(got[0], "replace_triggered_by") {
-		t.Fatalf("errors = %v, want one refusal naming forks and replace_triggered_by", got)
+	if len(got) != 1 || !strings.Contains(got[0], "1 unsupported key") || strings.Contains(got[0], "forks") || !strings.Contains(got[0], "replace_triggered_by") {
+		t.Fatalf("errors = %v, want one refusal reporting 1 unsupported key and replace_triggered_by without echoing forks", got)
 	}
 	if got := refusal(&modifyPlanAPI{config: `{"limit":"web"}`}, "sch-1"); len(got) != 0 {
 		t.Errorf("a clean config: %v, want the replacement allowed", got)

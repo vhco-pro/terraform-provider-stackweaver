@@ -1844,7 +1844,7 @@ resource "stackweaver_ansible_schedule" "s" {
 			},
 			{
 				Config:      config("b"),
-				ExpectError: regexp.MustCompile(`(?s)forks.*replace_triggered_by`),
+				ExpectError: regexp.MustCompile(`(?s)unsupported key.*replace_triggered_by`),
 			},
 			{
 				PreConfig: func() {
@@ -2566,7 +2566,7 @@ func TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery(t *testi
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
 				Config:                   testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", "  limit = \"web\"\n"),
-				ExpectError:              regexp.MustCompile(`(?s)forks.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`),
+				ExpectError:              regexp.MustCompile(`(?s)unsupported\s+key.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`),
 			},
 			{
 				ProtoV6ProviderFactories: testAccStackweaverProviders(),
