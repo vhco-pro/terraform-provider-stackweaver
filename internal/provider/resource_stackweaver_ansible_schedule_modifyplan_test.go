@@ -515,4 +515,47 @@ func TestSchedulePlanClearedTargetOrganizationAndTypeChange(t *testing.T) {
 		}
 		assertOnlyReads(t, api.requests)
 	})
+
+	t.Run("type change after cleared target to unknown new target is refused", func(t *testing.T) {
+		state := cleared("job_template")
+		plan := state
+		plan.Type = types.StringValue("playbook_sync")
+		plan.PlaybookID = types.StringUnknown()
+		api := &modifyPlanAPI{config: "{}"}
+		resp := scheduleModifyPlan(t, api, state, plan, "type")
+		if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "playbook_id must be known at plan when changing") {
+			t.Fatalf("diagnostics = %v, want unknown target on type change refused", resp.Diagnostics)
+		}
+		if len(api.requests) != 0 {
+			t.Errorf("requests = %v, want none before refusal", api.requests)
+		}
+	})
+
+	t.Run("type change with held target to unknown new target is refused", func(t *testing.T) {
+		state := scheduleStoredState("")
+		plan := state
+		plan.Type = types.StringValue("playbook_sync")
+		plan.JobTemplateID = types.StringNull()
+		plan.PlaybookID = types.StringUnknown()
+		api := &modifyPlanAPI{config: "{}"}
+		resp := scheduleModifyPlan(t, api, state, plan, "type")
+		if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "playbook_id must be known at plan when changing") {
+			t.Fatalf("diagnostics = %v, want unknown target on type change refused", resp.Diagnostics)
+		}
+		if len(api.requests) != 0 {
+			t.Errorf("requests = %v, want none before refusal", api.requests)
+		}
+	})
+
+	t.Run("same-type recreation after cleared target allows unknown target", func(t *testing.T) {
+		state := cleared("playbook_sync")
+		plan := state
+		plan.PlaybookID = types.StringUnknown()
+		api := &modifyPlanAPI{config: "{}"}
+		resp := scheduleModifyPlan(t, api, state, plan, "playbook_id")
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("same-type recreation after cleared target refused: %v, want allowed", resp.Diagnostics)
+		}
+		assertOnlyReads(t, api.requests)
+	})
 }

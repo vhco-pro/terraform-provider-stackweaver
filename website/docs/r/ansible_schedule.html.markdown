@@ -150,9 +150,11 @@ during apply, such as one taken from a resource created in the same run, fails a
 Terraform could not compare it and would replace the schedule, losing its status (for example
 disabled) and run history, even when it resolves to the same target. Take the id from a value known at
 plan (apply its source first, for example with `-target`). A new schedule may take its target from a
-resource created in the same run, and so may a schedule whose target was deleted, which has to be
-replaced anyway: the plan shows that replacement from the start, for example when the deleted target is
-recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
+resource created in the same run, and so may a same-type replacement of a schedule whose target was
+deleted, which has to be replaced anyway: the plan shows that replacement from the start, for example
+when the deleted target is recreated in the same run. Changing an existing schedule's `type` requires
+the new type's target to be known at plan so the plan can verify it before replacing the schedule. An
+`inventory_sync` schedule is also an exception: Stackweaver accepts only an
 inventory that has synced at least once, and an inventory created in the same run has not, so a plan
 that would replace the schedule onto it fails. Create the inventory first (for example
 `terraform apply -target` on it), wait for its first sync, then apply again.

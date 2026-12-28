@@ -454,16 +454,26 @@ func scheduleTargetReplaces(typ types.String, argument string, state, plan types
 }
 
 // scheduleUnknownTargetError refuses an existing schedule whose known type's own target is unknown at
-// plan while state holds a target. Terraform cannot compare it with state, so it would replace the schedule, which loses its
-// status and run history, even when the value resolves to the same target; a first create, which has
-// no state, may use an unknown target (R-27 F-01).
-func scheduleUnknownTargetError(typ types.String, t scheduleTargets, prior types.String) string {
+// plan while state holds a target, or when changing an existing schedule's type. Terraform cannot
+// compare an unknown target with state (which would replace the schedule and lose its status and run
+// history even when it resolves to the same target), and when changing type it cannot verify that the
+// new target exists in this organization before removing the schedule and its run record. A first
+// create, which has no state, may use an unknown target, and a same-type replacement after Stackweaver
+// cleared a deleted target may too, except for inventory_sync (R-27 F-01, R-28 F-01, R-29 F-01).
+func scheduleUnknownTargetError(stateType, typ types.String, t scheduleTargets, prior types.String) string {
 	if typ.IsNull() || typ.IsUnknown() {
 		return ""
 	}
 	rule, ok := scheduleTargetSentences[typ.ValueString()]
 	if !ok || !t.field(rule.argument).IsUnknown() {
 		return ""
+	}
+	if !stateType.IsNull() && !stateType.IsUnknown() && !stateType.Equal(typ) {
+		return rule.argument + " must be known at plan when changing an existing schedule's type: " +
+			"Terraform cannot verify that the new target exists in this organization before replacing the schedule, " +
+			"so a missing, foreign or ineligible target would fail after Terraform had removed the schedule and its " +
+			"run record. Take the id from a value known at plan (apply its source first, for example with -target), " +
+			"then apply again."
 	}
 	if prior.IsNull() || prior.ValueString() == "" {
 		// A prior target Stackweaver cleared, because it was deleted, reads null: the schedule needs
@@ -885,7 +895,7 @@ func (r *resourceStackweaverAnsibleSchedule) ModifyPlan(ctx context.Context, req
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if msg := scheduleUnknownTargetError(typ, targets, prior); msg != "" {
+	if msg := scheduleUnknownTargetError(stateType, typ, targets, prior); msg != "" {
 		rule := scheduleTargetSentences[typ.ValueString()]
 		resp.Diagnostics.AddAttributeError(path.Root(rule.argument), "Target id unknown at plan", msg)
 	}
@@ -1041,8 +1051,8 @@ func scheduleSchema(version int64) schema.Schema {
 			resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
 			resp.RequiresReplace = scheduleTargetReplaces(typ, req.Path.String(), req.StateValue, req.PlanValue)
 		},
-		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
-		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target was deleted.",
+		"A known change of the type's own target replaces the schedule; null and \"\", or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target of the same type was deleted.",
+		"A known change of the type's own target replaces the schedule; null and `\"\"`, or two spellings of one UUID, are the same target, and an existing schedule's own target unknown at plan fails at plan unless its old target of the same type was deleted.",
 	)}
 	sch := schema.Schema{
 		Version:     version,

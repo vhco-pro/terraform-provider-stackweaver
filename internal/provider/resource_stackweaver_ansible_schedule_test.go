@@ -2348,13 +2348,17 @@ func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 }
 
 // TestAccStackweaverAnsibleSchedule_clearedTargetGaps proves that after refresh clears a deleted
-// target, changing the schedule type to a missing target or an ineligible inventory_sync target
-// fails at plan while keeping the schedule and its run record.
+// target, replacing onto a readable target in another organization, changing the schedule type to a
+// missing or unknown target, or changing to a VCS inventory with a stale last-sync-at and zero
+// applied sync sequence (sync-schedulable false) all fail at plan while keeping the original
+// schedule ID and recorded run fields unchanged.
 func TestAccStackweaverAnsibleSchedule_clearedTargetGaps(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
 	}
 	testAccStackweaverPreCheck(t)
+	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
 	org := testAccOrganization()
 	token := os.Getenv("TFE_TOKEN")
 	addr := "stackweaver_ansible_schedule.s"
@@ -2364,42 +2368,119 @@ func TestAccStackweaverAnsibleSchedule_clearedTargetGaps(t *testing.T) {
 		map[string]any{"name": testAccName("inv-gap")}, nil, "/ansible/inventories/%s")
 	src := testAccCreate(t, "/ansible/inventories/"+inv+"/sources", "inventory-sources",
 		map[string]any{"name": testAccName("src-gap"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+
+	// VCS inventory with a stale last-sync-at and zero applied sync sequence: sync-schedulable is
+	// false even though last-sync-at is set.
+	staleInv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{
+			"name":           testAccName("inv-stale-seq"),
+			"inventory-type": "vcs",
+			"vcs-repository": vcs[1],
+			"inventory-path": "hosts.yml",
+		},
+		map[string]any{
+			"vcs-connection": map[string]any{"data": map[string]any{"type": "vcs-connections", "id": vcs[0]}},
+		},
+		"/ansible/inventories/%s")
+	if !regexpUUID.MatchString(staleInv) {
+		t.Fatalf("stale inventory id %q is not a UUID", staleInv)
+	}
+	testAccSlotSQL(t, fmt.Sprintf(
+		`UPDATE ansible_inventories SET last_sync_at = NOW() - INTERVAL '30 days', last_sync_status = 'successful', last_sync_sequence = 0, applied_sync_sequence = 0 WHERE id = '%s'`,
+		staleInv,
+	))
+	staleDoc := testAccAPI(t, http.MethodGet, "/ansible/inventories/"+staleInv, nil)
+	if testAccAttribute(staleDoc, "last-sync-at") == nil || testAccAttribute(staleDoc, "sync-schedulable") != false {
+		t.Fatalf("stale inventory fixture has last-sync-at=%v sync-schedulable=%v, want non-nil timestamp and false",
+			testAccAttribute(staleDoc, "last-sync-at"), testAccAttribute(staleDoc, "sync-schedulable"))
+	}
+
+	// Readable target in a second organization that the same token can read.
+	otherOrg := levelAccOrganization(t)
+	otherInv := testAccCreate(t, "/organizations/"+otherOrg+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-other-org")}, nil, "/ansible/inventories/%s")
+	otherSrc := testAccCreate(t, "/ansible/inventories/"+otherInv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-other-org"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+	if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+otherSrc, nil, token); err != nil || status != http.StatusOK {
+		t.Fatalf("reading foreign target %s: status %d, %v; want readable target in another org", otherSrc, status, err)
+	}
+
 	name := testAccName("sched-gap")
 
-	scheduleConfig := func(typ, targetLine string) string {
+	scheduleConfig := func(extra, typ, targetLine string) string {
 		return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %q
 }
-
+%s
 resource "stackweaver_ansible_schedule" "s" {
   name            = %q
   type            = %q
   %s
   cron_expression = "0 4 * * *"
 }
-`, org, name, typ, targetLine)
+`, org, extra, name, typ, targetLine)
 	}
 
-	var scheduleID string
-	keepScheduleAndRunRecord := func() {
-		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+	type scheduleRunRecord struct {
+		id             string
+		lastRunAt      string
+		runCount       int64
+		lastRunStatus  string
+		lastWorkItemID string
+	}
+	readRunRecord := func(id string) (scheduleRunRecord, error) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
 		if err != nil || status != http.StatusOK {
-			t.Fatalf("after the refused plan the schedule answers %d, %v; want 200 under the same id", status, err)
+			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: status %d, %v", id, status, err)
 		}
-		if testAccAttribute(doc, "last-run-at") == nil {
-			t.Fatalf("the schedule lost its last-run record: %v", doc)
+		rec := scheduleRunRecord{
+			id:             testAccDataString(doc, "id"),
+			lastWorkItemID: testAccRelationshipID(doc, "last-work-item"),
+		}
+		if v, ok := testAccAttribute(doc, "last-run-at").(string); ok {
+			rec.lastRunAt = v
+		}
+		if v, ok := testAccAttribute(doc, "run-count").(float64); ok {
+			rec.runCount = int64(v)
+		}
+		if v, ok := testAccAttribute(doc, "last-run-status").(string); ok {
+			rec.lastRunStatus = v
+		}
+		return rec, nil
+	}
+
+	var before scheduleRunRecord
+	keepScheduleAndRunRecord := func() {
+		after, err := readRunRecord(before.id)
+		if err != nil {
+			t.Fatalf("after refused plan: %v", err)
+		}
+		if after != before {
+			t.Fatalf("schedule or run record changed after refused plan: got %+v, want %+v", after, before)
 		}
 	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
 		Steps: []resource.TestStep{
 			{
-				Config: scheduleConfig("inventory_source", fmt.Sprintf("inventory_source_id = %q", src)),
+				Config: scheduleConfig("", "inventory_source", fmt.Sprintf("inventory_source_id = %q", src)),
 				Check: func(s *terraform.State) error {
-					scheduleID = s.RootModule().Resources[addr].Primary.ID
-					return testAccScheduleRunNow(scheduleID)
+					id := s.RootModule().Resources[addr].Primary.ID
+					if err := testAccScheduleRunNow(id); err != nil {
+						return err
+					}
+					var err error
+					before, err = readRunRecord(id)
+					if err != nil {
+						return err
+					}
+					if before.id != id || before.lastRunAt == "" || before.runCount < 1 {
+						return fmt.Errorf("run-now did not record a run: %+v", before)
+					}
+					return nil
 				},
 			},
 			{
@@ -2408,13 +2489,29 @@ resource "stackweaver_ansible_schedule" "s" {
 						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
 					}
 				},
-				Config:      scheduleConfig("playbook_sync", fmt.Sprintf("playbook_id = %q", missingPlaybook)),
+				Config:      scheduleConfig("", "inventory_source", fmt.Sprintf("inventory_source_id = %q", otherSrc)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+in\s+another\s+organization`),
+			},
+			{
+				PreConfig:   keepScheduleAndRunRecord,
+				Config:      scheduleConfig("", "playbook_sync", fmt.Sprintf("playbook_id = %q", missingPlaybook)),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
 			},
 			{
+				PreConfig: keepScheduleAndRunRecord,
+				Config: scheduleConfig(`
+resource "terraform_data" "late" {
+  input = "`+missingPlaybook+`"
+}
+`, "playbook_sync", "playbook_id = terraform_data.late.output"),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`playbook_id\s+must\s+be\s+known\s+at\s+plan\s+when\s+changing`),
+			},
+			{
 				PreConfig:   keepScheduleAndRunRecord,
-				Config:      scheduleConfig("inventory_sync", fmt.Sprintf("inventory_id = %q", inv)),
+				Config:      scheduleConfig("", "inventory_sync", fmt.Sprintf("inventory_id = %q", staleInv)),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
 			},
