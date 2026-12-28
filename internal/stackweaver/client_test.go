@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/hashicorp/go-tfe"
 )
 
 const (
@@ -627,6 +629,36 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 				return err
 			},
 			wantParts: []string{"missing provider for ", "[REDACTED]", " in acme"},
+		},
+		{
+			name:   "organization usage",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"usage denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewOrganizationUsageService(c).Read(ctx, "acme", "")
+				return err
+			},
+			wantParts: []string{"usage denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "VCS connection scope",
+			status: http.StatusConflict,
+			body:   `{"errors":[{"status":"409","title":"Conflict","detail":"scope denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewVCSConnectionScopeService(c).Read(ctx, "c1")
+				return err
+			},
+			wantParts: []string{"scope denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "run creation",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"errors":[{"status":"422","title":"Invalid","detail":"run denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.CreateRun(ctx, tfe.RunCreateOptions{Workspace: &tfe.Workspace{ID: "ws-1"}})
+				return err
+			},
+			wantParts: []string{"run denied ", "[REDACTED]", " for acme"},
 		},
 		{
 			name:   "runner ReadHostedCapacity",

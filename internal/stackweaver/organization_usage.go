@@ -127,7 +127,7 @@ func (s *OrganizationUsageService) Read(ctx context.Context, org, month string) 
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, body).during(http.MethodGet, path)
+		return nil, s.client.apiError(status, body, http.MethodGet, path)
 	}
 	var r struct {
 		ID         string `json:"id"`
