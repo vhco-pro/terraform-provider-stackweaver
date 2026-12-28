@@ -495,3 +495,44 @@ func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteNotFoundKeepsDetailAndMatchesErrNotFound(t *testing.T) {
+	const detail = "Organization not found"
+	const body = `{"errors":[{"status":"404","title":"Not Found","detail":"Organization not found"}]}`
+	svc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, body} })
+
+	// Reads keep returning bare ErrNotFound.
+	_, err := svc.client.do(t.Context(), http.MethodGet, "/organizations/acme", nil)
+	if err != ErrNotFound {
+		t.Fatalf("GET 404 = %#v, want bare ErrNotFound", err)
+	}
+
+	// Writes keep the *APIError and its detail while still matching errors.Is(err, ErrNotFound).
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		var payload []byte
+		if method != http.MethodDelete {
+			payload = []byte(`{"data":{"type":"organizations","attributes":{}}}`)
+		}
+		_, err := svc.client.do(t.Context(), method, "/organizations/acme", payload)
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s 404: errors.Is(err, ErrNotFound) = false, err = %v", method, err)
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Detail != detail {
+			t.Errorf("%s 404: err = %#v, want *APIError with status 404 and detail %q", method, err, detail)
+		}
+		if err == nil || !strings.Contains(err.Error(), detail) {
+			t.Errorf("%s 404: err.Error() = %v, want detail %q", method, err, detail)
+		}
+		if !Refused(err) {
+			t.Errorf("%s 404: Refused(err) = false, want true", method)
+		}
+	}
+
+	// Undocumented 404 on a write still does not match ErrNotFound.
+	svcUndoc, _ := newPlatformTestService(t, func(*http.Request) platformTestReply { return platformTestReply{404, "404 page not found"} })
+	_, err = svcUndoc.client.do(t.Context(), http.MethodPatch, "/organizations/acme", []byte(`{}`))
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("PATCH undocumented 404 = %v, must not match ErrNotFound", err)
+	}
+}

@@ -138,14 +138,14 @@ func TestOrganizationDeletionRetentionDaysRefusals(t *testing.T) {
 		}
 	}
 
-	// On update 403, 404, 409, and 422 refusals are errors carrying the API text (404 maps to ErrNotFound).
+	// On update 403, 404, 409, and 422 refusals are errors carrying the API text.
 	for _, tc := range []struct {
 		status int
 		detail string
 		want   string
 	}{
 		{http.StatusForbidden, perm, perm},
-		{http.StatusNotFound, "Organization not found", "resource not found"},
+		{http.StatusNotFound, "Organization not found", "Organization not found"},
 		{http.StatusConflict, "Organization is pending deletion", "Organization is pending deletion"},
 		{http.StatusUnprocessableEntity, "deletion-retention-days must be between 1 and 365", "deletion-retention-days must be between 1 and 365"},
 	} {

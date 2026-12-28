@@ -149,9 +149,11 @@ func TestOrganizationRegistryStorageLimitRefusals(t *testing.T) {
 		}
 	}
 
-	// On update 403 and 422 refusals are errors carrying the API text.
+	// On update 403, 404, 409, and 422 refusals are errors carrying the API text.
 	for status, detail := range map[int]string{
 		http.StatusForbidden:           ceiling,
+		http.StatusNotFound:            "Organization not found",
+		http.StatusConflict:            "Organization is pending deletion",
 		http.StatusUnprocessableEntity: "registry-storage-limit must be 0 or greater",
 	} {
 		api.refuseStatus = status
