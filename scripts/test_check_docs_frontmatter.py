@@ -60,6 +60,28 @@ class CheckDocsFrontmatterTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing frontmatter", result.stderr.lower())
 
+    def test_invalid_yaml_escape_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bad.md").write_text(
+                '---\npage_title: Example\ndescription: "bad \\q escape"\n---\n# Body\n',
+                encoding="utf-8",
+            )
+            result = run_check(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("escape", result.stderr)
+
+    def test_null_description_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "bad.md").write_text(
+                '---\npage_title: Example\ndescription: null\n---\n# Body\n',
+                encoding="utf-8",
+            )
+            result = run_check(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("description", result.stderr)
+
     def test_unclosed_quote_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -75,7 +97,7 @@ class CheckDocsFrontmatterTest(unittest.TestCase):
             )
             result = run_check(root)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("unclosed quote", result.stderr.lower())
+            self.assertIn("unexpected end of stream", result.stderr)
 
     def test_unindented_block_scalar_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,7 +114,7 @@ class CheckDocsFrontmatterTest(unittest.TestCase):
             )
             result = run_check(root)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("description", result.stderr.lower())
+            self.assertIn("could not find expected ':'", result.stderr)
 
     def test_missing_required_fields_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

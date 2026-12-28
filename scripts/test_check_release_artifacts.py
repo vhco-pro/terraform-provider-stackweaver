@@ -61,7 +61,6 @@ def build_fake_release(
     project: str = "terraform-provider-stackweaver",
     version: str = "0.0.1",
     platforms: list[tuple[str, str]] = PLATFORMS,
-    copy_manifest_to_dist: bool = False,
     manifest_content: str = SAMPLE_MANIFEST,
     goreleaser_content: str = SAMPLE_GORELEASER,
     include_manifest_in_sums: bool = True,
@@ -85,8 +84,7 @@ def build_fake_release(
         sums_lines.append(f"{sha256_bytes(zip_path.read_bytes())}  {zip_name}")
 
     manifest_asset = f"{project}_{version}_manifest.json"
-    if copy_manifest_to_dist:
-        (dist / manifest_asset).write_text(manifest_content, encoding="utf-8")
+    (dist / manifest_asset).write_text(manifest_content, encoding="utf-8")
     if include_manifest_in_sums:
         sums_lines.append(
             f"{sha256_bytes(manifest_content.encode('utf-8'))}  {manifest_asset}"
@@ -123,7 +121,7 @@ class CheckReleaseArtifactsTest(unittest.TestCase):
     def test_valid_dist_with_copied_manifest_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            dist, cfg, manifest = build_fake_release(root, copy_manifest_to_dist=True)
+            dist, cfg, manifest = build_fake_release(root)
             manifest.unlink()
             result = run_check(dist, cfg, manifest)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -175,13 +173,25 @@ class CheckReleaseArtifactsTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("manifest.json", result.stderr)
 
-    def test_missing_manifest_file_fails(self) -> None:
+    def test_missing_dist_manifest_fails_with_source_still_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dist, cfg, manifest = build_fake_release(pathlib.Path(tmp))
-            manifest.unlink()
+            (dist / "terraform-provider-stackweaver_0.0.1_manifest.json").unlink()
             result = run_check(dist, cfg, manifest)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("manifest", result.stderr.lower())
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("terraform-provider-stackweaver_0.0.1_manifest.json", result.stderr)
+
+    def test_flow_style_platform_list_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_text = SAMPLE_GORELEASER.replace(
+                "goos:\n      - linux\n      - darwin\n      - windows",
+                "goos: [linux, darwin, windows]",
+            )
+            dist, cfg, manifest = build_fake_release(
+                pathlib.Path(tmp), goreleaser_content=cfg_text
+            )
+            result = run_check(dist, cfg, manifest)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_invalid_manifest_json_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -449,6 +449,14 @@ full acceptance is driven locally because it needs a running stack.
 
 ## Releases
 
+Run the release and Registry validator tests with Python 3 and Git. From an
+active Python virtual environment, run these commands.
+
+```sh
+python -m pip install -r scripts/requirements.txt
+python -m unittest discover -s scripts -v
+```
+
 Releases follow the shared vhco delivery standard
 ([tag-driven Go releases](https://github.com/vhco-pro/docs/blob/main/knowledge/tag-driven-go-releases.md)),
 in the same arrangement as

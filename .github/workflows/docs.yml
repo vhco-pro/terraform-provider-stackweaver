@@ -10,6 +10,7 @@ on:
       - "website/docs/**"
       - "scripts/check_docs_frontmatter.py"
       - "scripts/test_check_docs_frontmatter.py"
+      - "scripts/requirements.txt"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -27,5 +28,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s scripts -p 'test_check_docs_frontmatter.py' -v
-      - run: python3 scripts/check_docs_frontmatter.py website/docs
+      - name: Verify Registry frontmatter
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-checks"
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" -m unittest discover -s scripts -p 'test_check_docs_frontmatter.py' -v
+          "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_docs_frontmatter.py website/docs

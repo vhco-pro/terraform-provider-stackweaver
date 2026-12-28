@@ -13,156 +13,10 @@ import sys
 import zipfile
 from typing import Any
 
+import yaml
+
 DEFAULT_PROJECT = "terraform-provider-stackweaver"
 SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})  (.+)$")
-
-
-def strip_yaml_comment(line: str) -> str:
-    """Strip an unquoted YAML # comment from a line."""
-    in_single = False
-    in_double = False
-    escaped = False
-    for i, ch in enumerate(line):
-        if in_double:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_double = False
-        elif in_single:
-            if ch == "'":
-                in_single = False
-        else:
-            if ch == '"':
-                in_double = True
-            elif ch == "'":
-                in_single = True
-            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
-                return line[:i].rstrip()
-    return line.rstrip()
-
-
-def unquote_yaml(raw: str) -> str:
-    s = raw.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
-        inner = s[1:-1]
-        if s[0] == "'":
-            return inner.replace("''", "'")
-        return inner.replace('\\"', '"').replace("\\\\", "\\")
-    return s
-
-
-def split_yaml_mapping(text: str) -> tuple[str, str] | None:
-    """Split 'key: value' if text is a mapping entry (not a quoted scalar)."""
-    if not text or text[0] in ("'", '"'):
-        return None
-    for i, ch in enumerate(text):
-        if ch == ":" and (i + 1 == len(text) or text[i + 1].isspace()):
-            key = text[:i].strip()
-            val = text[i + 1 :].strip()
-            if key:
-                return key, val
-            return None
-    return None
-
-
-def parse_simple_yaml(text: str) -> dict[str, Any]:
-    """Parse the subset of YAML used in .goreleaser.yml using stdlib only."""
-    tokens: list[tuple[int, str]] = []
-    for raw_line in text.splitlines():
-        cleaned = strip_yaml_comment(raw_line)
-        if not cleaned.strip():
-            continue
-        indent = len(cleaned) - len(cleaned.lstrip(" "))
-        tokens.append((indent, cleaned[indent:]))
-
-    def parse_block(idx: int, min_indent: int) -> tuple[Any, int]:
-        if idx >= len(tokens) or tokens[idx][0] < min_indent:
-            return None, idx
-        indent, content = tokens[idx]
-        if content == "-" or content.startswith("- "):
-            return parse_seq(idx, indent)
-        return parse_map(idx, indent)
-
-    def parse_seq(idx: int, seq_indent: int) -> tuple[list[Any], int]:
-        items: list[Any] = []
-        while idx < len(tokens):
-            indent, content = tokens[idx]
-            if indent != seq_indent or not (content == "-" or content.startswith("- ")):
-                break
-            after = content[2:].lstrip(" ") if content.startswith("- ") else ""
-            item_indent = seq_indent + (len(content) - len(after)) if after else seq_indent + 2
-            idx += 1
-
-            if not after:
-                if idx < len(tokens) and tokens[idx][0] > seq_indent:
-                    val, idx = parse_block(idx, tokens[idx][0])
-                    items.append(val)
-                else:
-                    items.append(None)
-                continue
-
-            entry = split_yaml_mapping(after)
-            if entry is not None:
-                key, val_str = entry
-                mapping: dict[str, Any] = {}
-                if val_str:
-                    mapping[key] = unquote_yaml(val_str)
-                elif idx < len(tokens) and (
-                    tokens[idx][0] > item_indent
-                    or (
-                        tokens[idx][0] == item_indent
-                        and (tokens[idx][1] == "-" or tokens[idx][1].startswith("- "))
-                    )
-                ):
-                    child, idx = parse_block(idx, tokens[idx][0])
-                    mapping[key] = child
-                else:
-                    mapping[key] = None
-
-                if idx < len(tokens) and tokens[idx][0] == item_indent:
-                    rest_map, idx = parse_map(idx, item_indent)
-                    mapping.update(rest_map)
-                items.append(mapping)
-            else:
-                items.append(unquote_yaml(after))
-        return items, idx
-
-    def parse_map(idx: int, map_indent: int) -> tuple[dict[str, Any], int]:
-        mapping: dict[str, Any] = {}
-        while idx < len(tokens):
-            indent, content = tokens[idx]
-            if indent != map_indent:
-                break
-            if content == "-" or content.startswith("- "):
-                break
-            entry = split_yaml_mapping(content)
-            if entry is None:
-                break
-            key, val_str = entry
-            idx += 1
-            if val_str:
-                mapping[key] = unquote_yaml(val_str)
-            elif idx < len(tokens) and (
-                tokens[idx][0] > map_indent
-                or (
-                    tokens[idx][0] == map_indent
-                    and (tokens[idx][1] == "-" or tokens[idx][1].startswith("- "))
-                )
-            ):
-                child, idx = parse_block(idx, tokens[idx][0])
-                mapping[key] = child
-            else:
-                mapping[key] = None
-        return mapping, idx
-
-    if not tokens:
-        return {}
-    result, _ = parse_block(0, 0)
-    if not isinstance(result, dict):
-        raise ValueError("top-level .goreleaser.yml must be a mapping")
-    return result
 
 
 def normalize_template(template: str) -> str:
@@ -281,9 +135,11 @@ def check_artifacts(
         return [f"GoReleaser config not found: {config_path}"], ""
 
     try:
-        cfg = parse_simple_yaml(config_path.read_text(encoding="utf-8"))
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("top-level .goreleaser.yml must be a mapping")
         platforms = expected_platforms_from_config(cfg)
-    except ValueError as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         return [str(exc)], ""
 
     project = project_override or str(cfg.get("project_name") or DEFAULT_PROJECT)
@@ -350,18 +206,10 @@ def check_artifacts(
 
     manifest_asset = f"{project}_{version}_manifest.json"
     dist_manifest = dist_dir / manifest_asset
-    resolved_manifest: pathlib.Path | None = None
     if dist_manifest.is_file():
-        resolved_manifest = dist_manifest
-    elif manifest_path.is_file():
-        resolved_manifest = manifest_path
+        errors.extend(validate_manifest_json(dist_manifest))
     else:
-        errors.append(
-            f"missing Terraform Registry manifest: neither {dist_manifest} nor {manifest_path} exists"
-        )
-
-    if resolved_manifest is not None:
-        errors.extend(validate_manifest_json(resolved_manifest))
+        errors.append(f"missing Terraform Registry manifest: {dist_manifest}")
 
     checksums: dict[str, str] = {}
     for lineno, raw_line in enumerate(
@@ -396,8 +244,8 @@ def check_artifacts(
                     f"expected {checksums[zip_name]}, got {actual_digest}"
                 )
 
-    if manifest_asset in checksums and resolved_manifest is not None:
-        actual_manifest_digest = sha256_file(resolved_manifest)
+    if manifest_asset in checksums and dist_manifest.is_file():
+        actual_manifest_digest = sha256_file(dist_manifest)
         if actual_manifest_digest != checksums[manifest_asset]:
             errors.append(
                 f"checksum mismatch for {manifest_asset}: "
@@ -428,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--manifest",
         default="terraform-registry-manifest.json",
-        help="Path to source terraform-registry-manifest.json (default: terraform-registry-manifest.json).",
+        help="Source manifest path used to match release.extra_files (default: terraform-registry-manifest.json).",
     )
     parser.add_argument(
         "--project",
