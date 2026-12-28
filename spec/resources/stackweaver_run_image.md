@@ -49,9 +49,9 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   is sent as `""`.
 - **Delete:** `DELETE /run-images/:id`; a 404 counts as deleted. The API clears the image from every
   workspace, project, organization, job template and inventory source that selected it, and each
-  falls back to the next level (`run_images.go:297-323` at `70610744d`). A change of `kind` or
+  falls back to the next level. A change of `kind` or
   `organization` deletes it through the replacement. The API refuses a selection of another
-  organization's image or of the wrong kind (`backend/internal/api/v2/levelrefs/levelrefs.go:44-62`),
+  organization's image or of the wrong kind,
   so only a new image of the same kind in the same organization can take over the selections; the
   registry page gives that order and names each consumer's selection attribute (`run_image_id` on a
   workspace, job template or inventory source, `tofu_run_image_id` and `ansible_run_image_id` on a
@@ -60,7 +60,7 @@ Read, Update, Delete), a framework resource in `internal/provider/resource_stack
   `tofu_run_image_id` and `ansible_run_image_id`, or the API's `tofu-run-image-id` and
   `ansible-run-image-id`), and workspaces, job templates and inventory sources with
   `stackweaver_effective_settings`, which covers only workspaces, job templates, inventory sources and
-  inventories (`routes/routes.go:552-555`). Before the old image is deleted, each recorded selection
+  inventories. Before the old image is deleted, each recorded selection
   is read again and must be the new image's id, not merely another value, and right before the delete
   all consumers are checked again to confirm nothing selects the old image while selections stay
   unchanged during the switch. The `level`

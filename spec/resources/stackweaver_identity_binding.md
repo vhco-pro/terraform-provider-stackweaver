@@ -61,7 +61,7 @@ resource in `internal/provider/resource_stackweaver_identity_binding.go`.
   organization selections read directly (the resources' `identity_binding_id`, or
   `identity-binding-id` from `GET /api/v2/projects/:id` and `GET /api/v2/organizations/:name`) and
   the other objects with `stackweaver_effective_settings`, which covers only workspaces, job
-  templates, inventory sources and inventories (`routes/routes.go:552-555` at `70610744d`). Each
+  templates, inventory sources and inventories. Each
   selection is changed where its `level` says it is made, inherited ones follow their parent, and
   before the old binding is deleted each recorded selection must read the new binding's id, and right
   before the delete all consumers are checked again to confirm nothing selects the old binding while
