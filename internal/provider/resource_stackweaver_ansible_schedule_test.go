@@ -6,9 +6,12 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -1844,7 +1847,7 @@ resource "stackweaver_ansible_schedule" "s" {
 			},
 			{
 				Config:      config("b"),
-				ExpectError: regexp.MustCompile(`(?s)forks.*replace_triggered_by`),
+				ExpectError: regexp.MustCompile(`(?s)unsupported key.*replace_triggered_by`),
 			},
 			{
 				PreConfig: func() {
@@ -2345,4 +2348,362 @@ func TestAccStackweaverAnsibleSchedule_deletedWorkflow(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestAccStackweaverAnsibleSchedule_clearedTargetGaps proves that after refresh clears a deleted
+// target, replacing onto a readable target in another organization, changing the schedule type to a
+// missing or unknown target, or changing to a VCS inventory with a stale last-sync-at and zero
+// applied sync sequence (sync-schedulable false) all fail at plan while keeping the original
+// schedule ID and recorded run fields unchanged.
+func TestAccStackweaverAnsibleSchedule_clearedTargetGaps(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
+	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	addr := "stackweaver_ansible_schedule.s"
+	const missingPlaybook = "5c1e0a3e-7d42-4b8f-9a10-00000000cafe"
+
+	inv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-gap")}, nil, "/ansible/inventories/%s")
+	src := testAccCreate(t, "/ansible/inventories/"+inv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-gap"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+
+	// VCS inventory with a stale last-sync-at and zero applied sync sequence: sync-schedulable is
+	// false even though last-sync-at is set.
+	staleInv := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{
+			"name":           testAccName("inv-stale-seq"),
+			"inventory-type": "vcs",
+			"vcs-repository": vcs[1],
+			"inventory-path": "hosts.yml",
+		},
+		map[string]any{
+			"vcs-connection": map[string]any{"data": map[string]any{"type": "vcs-connections", "id": vcs[0]}},
+		},
+		"/ansible/inventories/%s")
+	if !regexpUUID.MatchString(staleInv) {
+		t.Fatalf("stale inventory id %q is not a UUID", staleInv)
+	}
+	testAccSlotSQL(t, fmt.Sprintf(
+		`UPDATE ansible_inventories SET last_sync_at = NOW() - INTERVAL '30 days', last_sync_status = 'successful', last_sync_sequence = 0, applied_sync_sequence = 0 WHERE id = '%s'`,
+		staleInv,
+	))
+	staleDoc := testAccAPI(t, http.MethodGet, "/ansible/inventories/"+staleInv, nil)
+	if testAccAttribute(staleDoc, "last-sync-at") == nil || testAccAttribute(staleDoc, "sync-schedulable") != false {
+		t.Fatalf("stale inventory fixture has last-sync-at=%v sync-schedulable=%v, want non-nil timestamp and false",
+			testAccAttribute(staleDoc, "last-sync-at"), testAccAttribute(staleDoc, "sync-schedulable"))
+	}
+
+	// Readable target in a second organization that the same token can read.
+	otherOrg := levelAccOrganization(t)
+	otherInv := testAccCreate(t, "/organizations/"+otherOrg+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": testAccName("inv-other-org")}, nil, "/ansible/inventories/%s")
+	otherSrc := testAccCreate(t, "/ansible/inventories/"+otherInv+"/sources", "inventory-sources",
+		map[string]any{"name": testAccName("src-other-org"), "source-type": "aws"}, nil, "/ansible/inventory-sources/%s")
+	if _, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+otherSrc, nil, token); err != nil || status != http.StatusOK {
+		t.Fatalf("reading foreign target %s: status %d, %v; want readable target in another org", otherSrc, status, err)
+	}
+
+	name := testAccName("sched-gap")
+
+	scheduleConfig := func(extra, typ, targetLine string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %q
+}
+%s
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = %q
+  %s
+  cron_expression = "0 4 * * *"
+}
+`, org, extra, name, typ, targetLine)
+	}
+
+	type scheduleRunRecord struct {
+		id             string
+		lastRunAt      string
+		runCount       int64
+		lastRunStatus  string
+		lastWorkItemID string
+	}
+	readRunRecord := func(id string) (scheduleRunRecord, error) {
+		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
+		if err != nil {
+			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: %w", id, err)
+		}
+		if status != http.StatusOK {
+			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: status %d", id, status)
+		}
+		rec := scheduleRunRecord{
+			id:             testAccDataString(doc, "id"),
+			lastWorkItemID: testAccRelationshipID(doc, "last-work-item"),
+		}
+		if v, ok := testAccAttribute(doc, "last-run-at").(string); ok {
+			rec.lastRunAt = v
+		}
+		if v, ok := testAccAttribute(doc, "run-count").(float64); ok {
+			rec.runCount = int64(v)
+		}
+		if v, ok := testAccAttribute(doc, "last-run-status").(string); ok {
+			rec.lastRunStatus = v
+		}
+		return rec, nil
+	}
+
+	var before scheduleRunRecord
+	keepScheduleAndRunRecord := func() {
+		after, err := readRunRecord(before.id)
+		if err != nil {
+			t.Fatalf("after refused plan: %v", err)
+		}
+		if after != before {
+			t.Fatalf("schedule or run record changed after refused plan: got %+v, want %+v", after, before)
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		ExternalProviders:        map[string]resource.ExternalProvider{"terraform": {Source: "terraform.io/builtin/terraform"}},
+		Steps: []resource.TestStep{
+			{
+				Config: scheduleConfig("", "inventory_source", fmt.Sprintf("inventory_source_id = %q", src)),
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources[addr].Primary.ID
+					if err := testAccScheduleRunNow(id); err != nil {
+						return err
+					}
+					var err error
+					before, err = readRunRecord(id)
+					if err != nil {
+						return err
+					}
+					if before.id != id || before.lastRunAt == "" || before.runCount < 1 {
+						return fmt.Errorf("run-now did not record a run: %+v", before)
+					}
+					return nil
+				},
+			},
+			{
+				PreConfig: func() {
+					if _, status, err := testAccAPIRaw(http.MethodDelete, "/ansible/inventory-sources/"+src, nil, token); err != nil || status >= 300 {
+						t.Fatalf("deleting the inventory source out of band: status %d, %v", status, err)
+					}
+				},
+				Config:      scheduleConfig("", "inventory_source", fmt.Sprintf("inventory_source_id = %q", otherSrc)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+in\s+another\s+organization`),
+			},
+			{
+				PreConfig:   keepScheduleAndRunRecord,
+				Config:      scheduleConfig("", "playbook_sync", fmt.Sprintf("playbook_id = %q", missingPlaybook)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Schedule\s+target\s+not\s+found`),
+			},
+			{
+				PreConfig: keepScheduleAndRunRecord,
+				Config: scheduleConfig(`
+resource "terraform_data" "late" {
+  input = "`+missingPlaybook+`"
+}
+`, "playbook_sync", "playbook_id = terraform_data.late.output"),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`playbook_id\s+must\s+be\s+known\s+at\s+plan\s+when\s+changing`),
+			},
+			{
+				PreConfig:   keepScheduleAndRunRecord,
+				Config:      scheduleConfig("", "inventory_sync", fmt.Sprintf("inventory_id = %q", staleInv)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`not\s+yet\s+a\s+valid\s+target`),
+			},
+			{
+				PreConfig: keepScheduleAndRunRecord,
+				Config:    fmt.Sprintf("provider \"stackweaver\" {\n  organization = %q\n}\n", org),
+			},
+		},
+	})
+}
+
+// TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery proves that a v0 state holding
+// an unsupported config key fails the state upgrade with recovery instructions naming terraform state
+// rm and terraform import without echoing the unsupported key, and that running the documented
+// terraform state rm and terraform import commands in an isolated workspace yields an empty next plan
+// under the same remote schedule ID.
+func TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
+	cli := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	if cli == "" {
+		var err error
+		cli, err = exec.LookPath("terraform")
+		if err != nil {
+			t.Skip("set TF_ACC_TERRAFORM_PATH or install terraform on PATH")
+		}
+	}
+
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-up-err")
+	related := func(jsonapiType, id string) map[string]any {
+		return map[string]any{"data": map[string]any{"type": jsonapiType, "id": id}}
+	}
+	project := testAccCreate(t, "/organizations/"+org+"/projects", "projects", map[string]any{"name": name}, nil, "/projects/%s")
+	inProject := related("projects", project)
+	playbook := testAccCreate(t, "/organizations/"+org+"/ansible/playbooks", "ansible-playbooks",
+		map[string]any{"name": name, "playbook-path": "site.yml"}, map[string]any{"project": inProject}, "/ansible/playbooks/%s")
+	inventory := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": name, "inventory-type": "static"}, map[string]any{"project": inProject}, "/ansible/inventories/%s")
+	template := testAccCreate(t, "/organizations/"+org+"/ansible/job-templates", "ansible-job-templates",
+		map[string]any{"name": name, "ask-limit-on-launch": true}, map[string]any{
+			"project": inProject, "playbook": related("ansible-playbooks", playbook), "inventory": related("ansible-inventories", inventory),
+		}, "/ansible/job-templates/%s")
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tfEnv := func(rcPath string) []string {
+		var env []string
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "TF_CLI_CONFIG_FILE=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		return append(env, "TF_CLI_CONFIG_FILE="+rcPath, "TF_IN_AUTOMATION=1")
+	}
+	runRaw := func(dir, rcPath, bin string, args ...string) (string, int) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = dir
+		if rcPath != "" {
+			cmd.Env = tfEnv(rcPath)
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return string(out), 0
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return string(out), exitErr.ExitCode()
+		}
+		t.Fatalf("%s %s: %v\n%s", bin, strings.Join(args, " "), err, out)
+		return "", -1
+	}
+	mustRun := func(dir, rcPath, bin string, args ...string) string {
+		t.Helper()
+		out, code := runRaw(dir, rcPath, bin, args...)
+		if code != 0 {
+			t.Fatalf("%s %s exited %d:\n%s", bin, strings.Join(args, " "), code, out)
+		}
+		return out
+	}
+
+	binDir := t.TempDir()
+	binary := filepath.Join(binDir, "terraform-provider-stackweaver")
+	mustRun("../..", "", "go", "build", "-o", binary, ".")
+	directRC := filepath.Join(binDir, "direct.terraformrc")
+	writeFile(directRC, "provider_installation {\n  direct {}\n}\n")
+	overrideRC := filepath.Join(binDir, "override.terraformrc")
+	writeFile(overrideRC, fmt.Sprintf("provider_installation {\n  dev_overrides { \"vhco-pro/stackweaver\" = %q }\n  direct {}\n}\n", binDir))
+
+	dir := t.TempDir()
+	mainTF := filepath.Join(dir, "main.tf")
+	writeConfig := func(versionLine, extraAttr string) {
+		writeFile(mainTF, fmt.Sprintf(`
+terraform {
+  required_providers {
+    stackweaver = {
+      source = "vhco-pro/stackweaver"
+      %s
+    }
+  }
+}
+
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "job_template"
+  job_template_id = %q
+  cron_expression = "0 3 * * *"
+  %s
+}
+
+output "schedule_id" {
+  value = stackweaver_ansible_schedule.s.id
+}
+`, versionLine, org, name, template, extraAttr))
+	}
+
+	// Step 1: create v0 state with provider 0.4.1.
+	writeConfig(`version = "0.4.1"`, "")
+	mustRun(dir, directRC, cli, "init", "-input=false", "-no-color")
+	mustRun(dir, directRC, cli, "apply", "-auto-approve", "-input=false", "-no-color")
+	scheduleID := strings.TrimSpace(mustRun(dir, directRC, cli, "output", "-raw", "schedule_id"))
+	if !regexpUUID.MatchString(scheduleID) {
+		t.Fatalf("schedule_id = %q, want a UUID", scheduleID)
+	}
+	t.Cleanup(func() {
+		_, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+scheduleID, nil, token)
+	})
+
+	// Step 2: store an unsupported legacy key in Stackweaver and refresh into v0 state.
+	const secretKey = "secret_legacy_key"
+	testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = jsonb_build_object('limit', 'web', '%s', 5) where id = '%s'`, secretKey, scheduleID))
+	mustRun(dir, directRC, cli, "refresh", "-input=false", "-no-color")
+
+	// Step 3: switch to the current provider and updated configuration; plan must fail the v0
+	// state upgrade with recovery instructions and without echoing the unsupported key.
+	writeConfig("", `limit = "web"`)
+	planOut, planCode := runRaw(dir, overrideRC, cli, "plan", "-input=false", "-no-color")
+	if planCode == 0 {
+		t.Fatalf("expected v0 state upgrade failure, got exit 0:\n%s", planOut)
+	}
+	wantErr := regexp.MustCompile(`(?s)1\s+unsupported\s+key.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`)
+	if !wantErr.MatchString(planOut) || !strings.Contains(planOut, scheduleID) {
+		t.Fatalf("upgrade error output did not match recovery guidance for %s:\n%s", scheduleID, planOut)
+	}
+	if strings.Contains(planOut, secretKey) {
+		t.Fatalf("upgrade error output echoed unsupported key %q:\n%s", secretKey, planOut)
+	}
+
+	// Step 4: run the documented recovery commands (state rm + import).
+	mustRun(dir, overrideRC, cli, "state", "rm", "-no-color", "stackweaver_ansible_schedule.s")
+	importOut := mustRun(dir, overrideRC, cli, "import", "-input=false", "-no-color", "stackweaver_ansible_schedule.s", scheduleID)
+	if !strings.Contains(importOut, "1 unsupported key") {
+		t.Fatalf("import output missing unsupported-key warning:\n%s", importOut)
+	}
+	if strings.Contains(importOut, secretKey) {
+		t.Fatalf("import output echoed unsupported key %q:\n%s", secretKey, importOut)
+	}
+
+	// Step 5: assert the user's next plan is empty (exit code 0 with -detailed-exitcode) and
+	// state and Stackweaver still hold the exact same remote schedule ID.
+	nextPlanOut, nextPlanCode := runRaw(dir, overrideRC, cli, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if nextPlanCode != 0 {
+		t.Fatalf("expected empty plan (exit 0) after state rm + import, got exit %d:\n%s", nextPlanCode, nextPlanOut)
+	}
+	shown := mustRun(dir, overrideRC, cli, "state", "show", "-no-color", "stackweaver_ansible_schedule.s")
+	if !strings.Contains(shown, scheduleID) || !strings.Contains(shown, `"web"`) {
+		t.Fatalf("state after import missing schedule id %s or limit web:\n%s", scheduleID, shown)
+	}
+	doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+	if err != nil || status != http.StatusOK || testAccDataString(doc, "id") != scheduleID {
+		t.Fatalf("remote schedule %s after recovery: status=%d err=%v doc=%v", scheduleID, status, err, doc)
+	}
+
+	mustRun(dir, overrideRC, cli, "destroy", "-auto-approve", "-input=false", "-no-color")
 }

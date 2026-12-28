@@ -113,7 +113,7 @@ The following arguments are supported:
   argument out (or an empty object) launches with the template's variables. Variable sets marked
   priority still win over both. Each value keeps its JSON type: a string,
   number, boolean, null, list or object. Stackweaver stores numbers as 64-bit floating point, so a number must come back from it unchanged: `3` and `0.1` do, while some integers above 9007199254740992, such as `9007199254740993`, and decimals with more significant digits than a 64-bit float keeps do not; write such a value as a quoted string. A configuration that sets such a number fails at plan or, when the number is only known during apply, at apply before the request that would send it; in a destroy-first replacement Terraform may already have deleted the old object by then. A value that is not an object
-  fails with Stackweaver's message, `config.extra_vars must be an object`.
+  fails with Stackweaver's message, `config.extra_vars must be an object`. Matching `stackweaver_ansible_job_template` and `stackweaver_ansible_job`, `extra_vars` is not marked sensitive: values appear in Terraform plans and are stored unencrypted in Terraform state and in Stackweaver's schedule config, so place secrets in `stackweaver_ansible_credential` or a sensitive `stackweaver_ansible_job_template_variable` instead.
 * `limit` - (Optional) Host pattern the launched job is limited to, in place of the template's. `""` runs
   with an empty limit.
 * `tags` - (Optional) Tags the launched job runs, in place of the template's. `""` runs with no tags.
@@ -150,9 +150,11 @@ during apply, such as one taken from a resource created in the same run, fails a
 Terraform could not compare it and would replace the schedule, losing its status (for example
 disabled) and run history, even when it resolves to the same target. Take the id from a value known at
 plan (apply its source first, for example with `-target`). A new schedule may take its target from a
-resource created in the same run, and so may a schedule whose target was deleted, which has to be
-replaced anyway: the plan shows that replacement from the start, for example when the deleted target is
-recreated in the same run. An `inventory_sync` schedule is the exception: Stackweaver accepts only an
+resource created in the same run, and so may a same-type replacement of a schedule whose target was
+deleted, which has to be replaced anyway: the plan shows that replacement from the start, for example
+when the deleted target is recreated in the same run. Changing an existing schedule's `type` requires
+the new type's target to be known at plan so the plan can verify it before replacing the schedule. An
+`inventory_sync` schedule is also an exception: Stackweaver accepts only an
 inventory that has synced at least once, and an inventory created in the same run has not, so a plan
 that would replace the schedule onto it fails. Create the inventory first (for example
 `terraform apply -target` on it), wait for its first sync, then apply again.
@@ -161,12 +163,11 @@ Terraform's default order deletes the schedule before it creates the replacement
 Stackweaver refuses loses the schedule and its run record. Before any replacement whose new target is
 known at plan, a type change included, the plan reads that target and fails while it does not exist or
 belongs to another organization than the provider's, so the schedule stays: set an existing target of
-the organization, or create the target first. For an `inventory_sync` target the plan also checks that
-the inventory is a VCS inventory with a connection, a repository and a path, and that it has synced.
-Stackweaver's own check uses a sync record the API does not return, so the plan uses the inventory's
-last sync time instead; an inventory synced only before Stackweaver kept that record can pass the plan
-and still be refused at apply
-([michielvha/stackweaver#1333](https://github.com/michielvha/stackweaver/issues/1333)).
+the organization, or create the target first. For an `inventory_sync` target the plan also checks whether Stackweaver reports the inventory's
+`sync_schedulable` as true. Against an older Stackweaver that does not return `sync_schedulable`, the
+plan falls back to checking that the inventory is a VCS inventory with a connection, a repository and
+a path, and that it has a last sync time; on that older API, an inventory synced only before
+Stackweaver kept its sync record can pass the plan and still be refused at apply.
 
 Before any replacement the plan also reads the schedule's stored config: while it holds values
 Terraform cannot manage (see Import), the replacement would create the schedule without them and delete
@@ -189,8 +190,9 @@ Three cases pass the plan and are refused only when the provider creates the new
 * A value other than `type` and the target that resolves during apply, such as a `name` taken from a
   resource created in the same run: the provider refuses an invalid one before it creates the new
   schedule, but by then Terraform's default order has removed the old one.
-* An `inventory_sync` inventory synced only before Stackweaver kept its sync record, which the plan
-  cannot tell apart (see above).
+* Against an older Stackweaver that does not return `sync_schedulable`, an `inventory_sync` inventory
+  synced only before Stackweaver kept its sync record (see above); or any inventory that loses
+  eligibility between a saved plan and apply.
 * An invalid `cron_expression`, `timezone`, `start_date_time` or `end_date_time`: apart from an empty
   `timezone`, which the provider refuses, Stackweaver alone validates them, for example with
   `invalid cron expression`. It checks the cron expression and a non-empty timezone on both create and
@@ -260,17 +262,36 @@ extra_vars = { environment = "staging" }
 limit      = "webservers"
 ```
 
-The provider upgrades existing state on the first plan and moves the stored values into the new
-attributes, so the plan shows no change once the configuration matches. A stored `config` that is absent, blank, the JSON literal `null` or `{}` upgrades to no launch
-values. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
+On the first plan, the provider automatically upgrades stored state only when `config` is in the
+supported shape: empty (absent, blank, the JSON literal `null` or `{}`) or a JSON object containing
+only `extra_vars` (an object), `limit` (a string), `tags` (a string) and `skip_tags` (a string). For
+those states, the provider moves the stored values into the new attributes, so the plan shows no
+change once the configuration matches. Each `extra_vars` value keeps the JSON type the stored `config` held: a number stays a number,
 an object an object. An integer larger than 9007199254740992 that an earlier provider or Stackweaver
 stored as a JSON number may have been rounded, for example 9007199254740993 stored as
 9007199254740992. The next refresh reads the number Stackweaver stores. To keep that number, write it
 as Stackweaver stores it (`big = 9007199254740992`), and the plan shows no change. Writing the original
 digits as a quoted string (`big = "9007199254740993"`) replaces the stored number with that exact
-string, which the first plan shows as an in-place update. Apart from those four empty forms, a stored `config` that is not JSON or not a JSON
-object, holds any other key, has an `extra_vars` that is not an object, or a `limit`, `tags` or
-`skip_tags` that is not a string, fails the upgrade with an error naming the schedule. A schedule of another type than `job_template` whose stored `config` still holds launch values, which
+string, which the first plan shows as an in-place update.
+
+Any other stored `config` (text that is not JSON, a JSON value that is not an object, any other key,
+an `extra_vars` that is not an object, or a `limit`, `tags` or `skip_tags` that is not a string) fails
+the state upgrade with an error naming the schedule. Changing the Terraform configuration does not get
+past this error, because Terraform runs the state upgrade before it plans. To recover, remove the
+schedule from Terraform state and import it again using the schedule ID from the error (this leaves
+the schedule untouched in Stackweaver):
+
+```shell
+terraform state rm stackweaver_ansible_schedule.nightly
+terraform import stackweaver_ansible_schedule.nightly 5d3b7f9c-2a1e-4d8b-9c0f-6e7a8b1c2d34
+```
+
+If Stackweaver still stores unsupported keys or mistyped values on that schedule, the import warns
+(reporting unsupported keys without printing their names, and naming any mistyped launch fields);
+remove or correct them in Stackweaver before changing launch values or replacing the schedule (see
+[Import](#import)).
+
+A schedule of another type than `job_template` whose stored `config` still holds launch values, which
 an older Stackweaver accepted, upgrades with those values in state; because only a `job_template`
 schedule takes launch values, leave them out of the configuration, and the first apply clears them in
 place (the schedule keeps its id). Stackweaver does not run such a schedule until they are cleared. A schedule of another type whose stored `config` is empty needs no update. State upgraded this way cannot be read by a 0.6.x or earlier provider,
@@ -292,7 +313,8 @@ schedule, losing its status and run history. Upgrade Stackweaver, then import ag
 A schedule an older Stackweaver stored with other `config` keys than these four, or with one of them
 of the wrong type (such as a number for `limit`), keeps them on the server, and Stackweaver refuses to
 launch it until they are fixed. Terraform cannot show such values: each refresh and import reads the
-valid launch values, reads a mistyped one as unset, and warns, naming the keys and fields. An apply
+valid launch values, reads a mistyped one as unset, and warns, reporting unsupported keys without
+printing their names and naming any mistyped launch fields. An apply
 that changes `extra_vars`, `limit`, `tags` or `skip_tags` would rewrite the whole config, so the
 provider refuses it before any write rather than drop or overwrite them, and a plan that would replace
 the schedule, such as a change of `type`, fails for the same reason; other in-place edits
