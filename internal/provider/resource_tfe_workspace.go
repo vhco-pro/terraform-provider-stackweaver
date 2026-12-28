@@ -796,6 +796,11 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, false)
 	autoApplyNeedsTFE := d.HasChange("auto_apply") && !deferAutoApply
 	autoApplyRunTriggerNeedsTFE := d.HasChange("auto_apply_run_trigger") && !deferRunTrigger
+	var enableAfterMove tfe.WorkspaceUpdateOptions
+	tighterPolicy := ""
+	if projectMove != "" {
+		tighterPolicy = workspaceTighterAutoApplyPolicy(d, policy)
+	}
 	tagBindings := d.Get("tags").(map[string]interface{})
 	clearTagBindings := len(tagBindings) == 0 && !d.Get("ignore_additional_tags").(bool)
 
@@ -810,7 +815,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 	}()
 
 	executionChanged := d.HasChanges("operations", "execution_mode", "agent_pool_id")
-	otherChanged := d.HasChange("name") || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("queue_all_runs") ||
+	otherChanged := d.HasChange("name") || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
 		d.HasChange("vcs_repo") || d.HasChange("file_triggers_enabled") ||
 		d.HasChange("trigger_prefixes") || d.HasChange("trigger_patterns") ||
@@ -818,7 +823,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 		d.HasChange("description") || d.HasChange("global_remote_state") ||
 		d.HasChange("structured_run_output_enabled") || d.HasChange("assessments_enabled") ||
 		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") || d.HasChange("tags")
-	if executionChanged || otherChanged || d.HasChange("project_id") {
+	if executionChanged || otherChanged || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("project_id") {
 		autoApplyRunTrigger := d.Get("auto_apply_run_trigger").(bool)
 		if deferRunTrigger {
 			autoApplyRunTrigger = false
@@ -987,11 +992,11 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 			return nil
 		}
 
-		// Stackweaver delta: include a changed identity binding in the project move PATCH.
+		// Stackweaver delta: apply tighter auto-apply settings by the time the project move commits.
 		combined := false
 		if options.Project != nil {
 			var err error
-			combined, err = workspaceProjectExecutionMove(ctx, d, config, options)
+			combined, err = workspaceProjectExecutionMove(ctx, d, config, &options, tighterPolicy)
 			if err != nil {
 				return workspaceMoveFailed(d, meta, err)
 			}
@@ -1003,6 +1008,14 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 				options.AgentPoolID = nil
 				options.Operations = nil
 				options.SettingOverwrites = nil
+			} else {
+				// With a go-tfe move, send newly enabled flags in a later PATCH.
+				if options.AutoApply != nil && *options.AutoApply {
+					enableAfterMove.AutoApply, options.AutoApply = options.AutoApply, nil
+				}
+				if autoApplyRunTriggerNeedsTFE && *options.AutoApplyRunTrigger {
+					enableAfterMove.AutoApplyRunTrigger, options.AutoApplyRunTrigger = options.AutoApplyRunTrigger, nil
+				}
 			}
 		}
 
@@ -1013,11 +1026,16 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 				return err
 			}
 		}
-		if !combined || otherChanged {
+		if !combined || otherChanged || (autoApplyNeedsTFE && options.AutoApply != nil) ||
+			(autoApplyRunTriggerNeedsTFE && options.AutoApplyRunTrigger != nil) {
 			log.Printf("[DEBUG] Update workspace %s", id)
 			if _, err := config.Client.Workspaces.UpdateByID(ctx, id, options); err != nil {
+				err = fmt.Errorf("Error updating workspace %s: %w", id, err)
+				if options.Project != nil && tighterPolicy != "" {
+					return workspaceMoveFailed(d, meta, err)
+				}
 				d.Partial(true)
-				return fmt.Errorf("Error updating workspace %s: %w", id, err)
+				return err
 			}
 			if options.Project != nil {
 				moveTarget = "project " + projectMove
@@ -1134,7 +1152,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 
 	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
 	// returned after the workspace is read back so state holds what the server has.
-	if err := workspaceNativeUpdate(ctx, d, config, moved); err != nil {
+	if err := workspaceNativeUpdate(ctx, d, config, moved, tighterPolicy != ""); err != nil {
 		if moveTarget != "" {
 			return err
 		}
@@ -1147,6 +1165,11 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
 		}
 		return err
+	}
+	if enableAfterMove.AutoApply != nil || enableAfterMove.AutoApplyRunTrigger != nil {
+		if _, err := config.Client.Workspaces.UpdateByID(ctx, id, enableAfterMove); err != nil {
+			return fmt.Errorf("enabling auto-apply on workspace %s: %w", id, err)
+		}
 	}
 	if _, err := workspaceConfirmAndEnableAutoApply(ctx, d, config, policy, deferAutoApply, deferRunTrigger); err != nil {
 		if moveTarget != "" {
@@ -1659,15 +1682,40 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 	return changed, keys
 }
 
-// workspaceProjectExecutionMove sends the project relationship, a changed identity binding and
-// any changed execution settings together. Without a binding change, go-tfe sends the move.
-func workspaceProjectExecutionMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, options tfe.WorkspaceUpdateOptions) (bool, error) {
+func workspaceTighterAutoApplyPolicy(d *schema.ResourceData, policy string) string {
+	old, _ := d.GetChange("auto_apply_policy")
+	previous, _ := old.(string)
+	policies := []string{"all-changes", "creates-and-updates", "creates-only"}
+	if policy != "" && slices.Index(policies, policy) > slices.Index(policies, previous) {
+		return policy
+	}
+	return ""
+}
+
+// workspaceProjectExecutionMove sends a changed binding, execution settings and tighter auto-apply
+// settings with the move. When go-tfe sends the move, the native client tightens the policy first.
+func workspaceProjectExecutionMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, options *tfe.WorkspaceUpdateOptions, tighterPolicy string) (bool, error) {
 	native, _ := workspaceNativeChanges(d, false)
+	attrs := map[string]any{}
+	if tighterPolicy != "" {
+		attrs["auto-apply-policy"] = tighterPolicy
+	}
 	binding, ok := native["identity-binding-id"]
 	if !ok {
+		if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", attrs); err != nil {
+			return false, fmt.Errorf("tightening auto_apply_policy before moving workspace %s: %w", d.Id(), err)
+		}
 		return false, nil
 	}
-	attrs := map[string]any{"identity-binding-id": binding}
+	attrs["identity-binding-id"] = binding
+	if options.AutoApply != nil && !*options.AutoApply {
+		attrs["auto-apply"] = false
+		options.AutoApply = nil
+	}
+	if d.HasChange("auto_apply_run_trigger") && !d.Get("auto_apply_run_trigger").(bool) {
+		attrs["auto-apply-run-trigger"] = false
+		options.AutoApplyRunTrigger = nil
+	}
 	if options.AgentPoolID != nil {
 		attrs["agent-pool-id"] = *options.AgentPoolID
 	}
@@ -1894,14 +1942,18 @@ func workspaceMoveTarget(d *schema.ResourceData) string {
 	return workspaceMoveDescription(attrs)
 }
 
-// workspaceNativeUpdate applies the changed native settings. It skips the identity binding if
-// workspacePoolBindingMove or workspaceProjectExecutionMove already sent it.
-func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, bindingSent bool) error {
+// workspaceNativeUpdate applies native settings that the move has yet to send.
+func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, bindingSent, policySent bool) error {
 	changed, keys := workspaceNativeChanges(d, false)
 	if bindingSent {
 		delete(changed, "identity-binding-id")
-		keys = slices.DeleteFunc(keys, func(k string) bool { return k == "identity_binding_id" })
 	}
+	if policySent {
+		delete(changed, "auto-apply-policy")
+	}
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		return (bindingSent && k == "identity_binding_id") || (policySent && k == "auto_apply_policy")
+	})
 	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", changed); err != nil {
 		return fmt.Errorf("updating the native settings %s of workspace %s: %w", strings.Join(keys, ", "), d.Id(), err)
 	}

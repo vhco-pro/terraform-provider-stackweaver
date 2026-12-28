@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,7 @@ type workspaceProjectMoveAPI struct {
 	destinationBinding string
 	destinationPool    string
 	refuseTagClear     bool
+	refusePolicy       bool
 }
 
 func newWorkspaceProjectMoveAPI(initialProject string) *workspaceProjectMoveAPI {
@@ -194,6 +196,18 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		if targetProject == "prj-dest" && a.destinationBinding != "" && in.Data.Attributes["identity-binding-id"] != a.destinationBinding {
 			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
 				"status": "422", "detail": "the destination pool requires a different identity binding",
+			}}})
+			return
+		}
+		if in.Data.Attributes["name"] == "taken" {
+			write(http.StatusConflict, map[string]any{"errors": []any{map[string]any{
+				"status": "409", "title": "Conflict", "detail": "Workspace with this name already exists",
+			}}})
+			return
+		}
+		if a.refusePolicy && in.Data.Attributes["auto-apply-policy"] != nil {
+			write(http.StatusForbidden, map[string]any{"errors": []any{map[string]any{
+				"status": "403", "title": "Forbidden", "detail": "policy update was refused",
 			}}})
 			return
 		}
@@ -494,17 +508,19 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 	r := resourceTFEWorkspace()
 	for _, tc := range []struct {
-		name    string
-		pool    string
-		mode    string
-		newPool string
-		newMode string
-		refuse  bool
+		name         string
+		pool         string
+		mode         string
+		newPool      string
+		newMode      string
+		refuse       bool
+		refuseRename bool
 	}{
 		{name: "refused pool and mode change", mode: "remote", newPool: "apool-dest", newMode: "agent", refuse: true},
 		{name: "refused change out of agent mode", pool: "apool-source", mode: "agent", newMode: "remote", refuse: true},
 		{name: "pool scoped to destination", mode: "remote", newPool: "apool-dest", newMode: "agent"},
 		{name: "new binding with inherited pool", mode: "remote"},
+		{name: "disable both auto-apply flags before refused rename", mode: "remote", refuseRename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newWorkspaceProjectMoveAPI("prj-source")
@@ -527,6 +543,9 @@ func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 				"description": "original", "project_id": "prj-source", "ignore_additional_tags": true,
 				"auto_destroy_at": "2099-01-01T00:00:00Z",
 			})
+			if tc.refuseRename {
+				cfg["auto_apply"], cfg["auto_apply_run_trigger"] = true, true
+			}
 			state, diags := levelSDKApply(t, r, meta, nil, cfg)
 			if diags.HasError() {
 				t.Fatal(diags)
@@ -540,25 +559,34 @@ func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 			if tc.newMode != "" {
 				cfg["execution_mode"] = tc.newMode
 			}
+			if tc.refuseRename {
+				cfg["name"] = "taken"
+				cfg["auto_apply"], cfg["auto_apply_run_trigger"] = false, false
+			}
 			got, diags := levelSDKApply(t, r, meta, state, cfg)
 			wantProject, wantBinding, wantPool, wantMode := "prj-dest", "ib-dest", tc.pool, tc.mode
-			if tc.refuse {
-				if !diags.HasError() || !strings.Contains(workspaceDiagText(diags), "project move was refused") {
-					t.Fatalf("diagnostics = %v, want the project refusal", diags)
-				}
+			var wantError string
+			switch {
+			case tc.refuse:
+				wantError = "project move was refused"
 				wantProject, wantBinding = "prj-source", "ib-source"
-			} else {
-				if diags.HasError() {
-					t.Fatalf("combined move was refused: %v", diags)
-				}
-				if tc.newPool != "" {
-					wantPool, wantMode = tc.newPool, tc.newMode
-				}
+			case tc.refuseRename:
+				wantError = "Workspace with this name already exists"
+			case tc.newPool != "":
+				wantPool, wantMode = tc.newPool, tc.newMode
+			}
+			msg := workspaceDiagText(diags)
+			if diags.HasError() != (wantError != "") || !strings.Contains(msg, wantError) {
+				t.Fatalf("diagnostics = %v, want error %q", diags, wantError)
+			}
+			if tc.refuseRename && !strings.Contains(msg, "had already moved workspace ws-1 to project prj-dest") {
+				t.Errorf("diagnostics = %v, want the destination project after the refused rename", diags)
 			}
 			requests := api.take()
 			api.mu.Lock()
 			serverProject, serverBinding, serverMode := api.projectID, api.native["identity-binding-id"], api.tfeAttrs["execution-mode"]
 			serverPool, _ := api.tfeAttrs["agent-pool-id"].(string)
+			serverAutoApply, serverRunTrigger := api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"]
 			api.mu.Unlock()
 			if serverProject != wantProject || serverBinding != wantBinding || serverPool != wantPool || serverMode != wantMode {
 				t.Errorf("server project, binding, pool and mode = %s, %v, %s, %v; want %s, %s, %s, %s",
@@ -570,10 +598,21 @@ func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 				t.Errorf("state after move attempt = %+v, want server values", got)
 			}
 			native := levelWrites(requests, false)
-			if len(native) != 1 || len(levelWrites(requests, true)) != 0 {
-				t.Fatalf("writes = %+v, want one native PATCH", requests)
-			}
+			stockWrites := 0
 			want := []string{`"project":{"data":{"id":"prj-dest","type":"projects"}}`, `"identity-binding-id":"ib-dest"`}
+			if tc.refuseRename {
+				stockWrites = 1
+				want = append(want, `"auto-apply":false`, `"auto-apply-run-trigger":false`)
+				if serverAutoApply != false || serverRunTrigger != false {
+					t.Errorf("server auto-apply flags = %v, %v after refused rename, want false, false", serverAutoApply, serverRunTrigger)
+				}
+				if got == nil || got.Attributes["auto_apply"] != "false" || got.Attributes["auto_apply_run_trigger"] != "false" {
+					t.Errorf("state after refused rename = %+v, want both auto-apply flags off", got)
+				}
+			}
+			if len(native) != 1 || len(levelWrites(requests, true)) != stockWrites {
+				t.Fatalf("writes = %+v, want one native PATCH and %d go-tfe writes", requests, stockWrites)
+			}
 			if tc.newMode != "" {
 				want = append(want, fmt.Sprintf(`"execution-mode":%q`, tc.newMode))
 			}
@@ -586,7 +625,7 @@ func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 					t.Errorf("move PATCH = %+v, want %s", native[0], part)
 				}
 			}
-			if !tc.refuse {
+			if !tc.refuse && !tc.refuseRename {
 				if diff, _, _ := levelSDKPlan(t, r, meta, got, cfg); diff != nil {
 					t.Errorf("plan after move = %+v, want empty", diff.Attributes)
 				}
@@ -629,6 +668,145 @@ func TestWorkspaceProjectMoveWithStockSettings(t *testing.T) {
 	if moved.ID != state.ID || moved.Attributes["project_id"] != "prj-dest" ||
 		moved.Attributes["execution_mode"] != "local" || moved.Attributes["auto_apply"] != "false" {
 		t.Errorf("state after move = %+v, want destination project, local execution and auto-apply disabled", moved)
+	}
+}
+
+func TestWorkspaceProjectMoveAutoApplyPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		binding      bool
+		refusePolicy bool
+		refuseMove   bool
+		priorPolicy  string
+		nextPolicy   string
+		wantWrites   []string
+	}{
+		{
+			name: "tighten with binding change", binding: true,
+			priorPolicy: "all-changes", nextPolicy: "creates-only",
+			wantWrites: []string{"policy and move"},
+		},
+		{
+			name:        "tighten before stock move",
+			priorPolicy: "creates-and-updates", nextPolicy: "creates-only",
+			wantWrites: []string{"policy", "move"},
+		},
+		{
+			name: "refused tightening prevents stock move", refusePolicy: true,
+			priorPolicy: "creates-and-updates", nextPolicy: "creates-only",
+			wantWrites: []string{"policy"},
+		},
+		{
+			name: "tightened policy remains after refused stock move", refuseMove: true,
+			priorPolicy: "all-changes", nextPolicy: "creates-only",
+			wantWrites: []string{"policy", "move"},
+		},
+		{
+			name: "loosen to a still restrictive policy after a binding change", binding: true,
+			priorPolicy: "creates-only", nextPolicy: "creates-and-updates",
+			wantWrites: []string{"move", "policy"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newWorkspaceProjectMoveAPI("prj-source")
+			api.native["identity-binding-id"] = "ib-source"
+			meta := startWorkspaceProjectMoveAPI(t, api)
+			r := resourceTFEWorkspace()
+			cfg := workspaceNativeTestConfig(map[string]any{
+				"project_id": "prj-source", "auto_apply": true, "auto_apply_policy": tc.priorPolicy,
+				"ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+			})
+			state, diags := levelSDKApply(t, r, meta, nil, cfg)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+			api.mu.Lock()
+			api.refusePolicy = tc.refusePolicy
+			if tc.refuseMove {
+				api.refuseMoveStatus = http.StatusForbidden
+				api.refuseMoveErrors = []map[string]any{{"status": "403", "title": "Forbidden", "detail": "project move was refused"}}
+			}
+			api.mu.Unlock()
+			cfg["project_id"], cfg["auto_apply_policy"] = "prj-dest", tc.nextPolicy
+			if tc.binding {
+				cfg["identity_binding_id"] = "ib-dest"
+			}
+			got, diags := levelSDKApply(t, r, meta, state, cfg)
+			wantProject, wantPolicy := "prj-dest", tc.nextPolicy
+			var wantError string
+			switch {
+			case tc.refusePolicy:
+				wantProject, wantPolicy = "prj-source", tc.priorPolicy
+				wantError = "policy update was refused"
+			case tc.refuseMove:
+				wantProject = "prj-source"
+				wantError = "project move was refused"
+			}
+			if diags.HasError() != (wantError != "") || !strings.Contains(workspaceDiagText(diags), wantError) {
+				t.Errorf("diagnostics = %v, want error %q", diags, wantError)
+			}
+			if got == nil || got.Attributes["project_id"] != wantProject || got.Attributes["auto_apply_policy"] != wantPolicy {
+				t.Errorf("state after apply = %+v, want project %s and policy %s", got, wantProject, wantPolicy)
+			}
+			var writes []string
+			for _, req := range api.take() {
+				if req.method != http.MethodPatch {
+					continue
+				}
+				policy := strings.Contains(req.body, fmt.Sprintf(`"auto-apply-policy":%q`, tc.nextPolicy))
+				move := strings.Contains(req.body, `"id":"prj-dest"`)
+				switch {
+				case policy && move:
+					writes = append(writes, "policy and move")
+				case policy:
+					writes = append(writes, "policy")
+				case move:
+					writes = append(writes, "move")
+				default:
+					t.Errorf("unexpected PATCH: %s", req.body)
+				}
+			}
+			if !slices.Equal(writes, tc.wantWrites) {
+				t.Errorf("PATCH order = %v, want %v", writes, tc.wantWrites)
+			}
+		})
+	}
+}
+
+func TestWorkspaceProjectMoveEnablesAutoApplyAfterStockMove(t *testing.T) {
+	api := newWorkspaceProjectMoveAPI("prj-source")
+	meta := startWorkspaceProjectMoveAPI(t, api)
+	r := resourceTFEWorkspace()
+	cfg := workspaceNativeTestConfig(map[string]any{
+		"project_id": "prj-source", "auto_apply": false, "auto_apply_run_trigger": false,
+		"auto_apply_policy": "creates-only", "ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+	})
+	state, diags := levelSDKApply(t, r, meta, nil, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+	cfg["project_id"], cfg["auto_apply_policy"] = "prj-dest", "all-changes"
+	cfg["auto_apply"], cfg["auto_apply_run_trigger"] = true, true
+	got, diags := levelSDKApply(t, r, meta, state, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	var patches []levelRequest
+	for _, req := range api.take() {
+		if req.method == http.MethodPatch {
+			patches = append(patches, req)
+		}
+	}
+	if len(patches) == 0 || !strings.Contains(patches[0].body, `"id":"prj-dest"`) ||
+		strings.Contains(patches[0].body, `"auto-apply":true`) || strings.Contains(patches[0].body, `"auto-apply-run-trigger":true`) ||
+		strings.Contains(patches[0].body, `"auto-apply-policy"`) {
+		t.Errorf("PATCH requests = %+v, want the move before enabling either flag or loosening the policy", patches)
+	}
+	if got == nil || got.Attributes["project_id"] != "prj-dest" || got.Attributes["auto_apply_policy"] != "all-changes" ||
+		got.Attributes["auto_apply"] != "true" || got.Attributes["auto_apply_run_trigger"] != "true" {
+		t.Errorf("state after apply = %+v, want both flags enabled with all-changes in the destination", got)
 	}
 }
 
@@ -722,7 +900,7 @@ func TestAccStackweaverWorkspace_projectMove(t *testing.T) {
 	prjAName := testAccName("prj-move-a")
 	prjBName := testAccName("prj-move-b")
 
-	config := func(target, mode string, autoApply bool) string {
+	config := func(target, mode, policy string, autoApply bool) string {
 		return fmt.Sprintf(`
 resource "stackweaver_project" "a" {
   organization = %[1]q
@@ -735,11 +913,12 @@ resource "stackweaver_project" "b" {
 }
 
 resource "stackweaver_workspace" "test" {
-  organization   = %[1]q
-  name           = %[4]q
-  project_id     = stackweaver_project.%[5]s.id
-  execution_mode = %[6]q
-  auto_apply     = %[7]t
+  organization      = %[1]q
+  name              = %[4]q
+  project_id        = stackweaver_project.%[5]s.id
+  execution_mode    = %[6]q
+  auto_apply        = %[7]t
+  auto_apply_policy = %[8]q
 }
 
 data "stackweaver_workspace" "test" {
@@ -747,7 +926,7 @@ data "stackweaver_workspace" "test" {
   name         = stackweaver_workspace.test.name
   depends_on   = [stackweaver_workspace.test]
 }
-`, org, prjAName, prjBName, wsName, target, mode, autoApply)
+`, org, prjAName, prjBName, wsName, target, mode, autoApply, policy)
 	}
 
 	var originalID string
@@ -756,7 +935,7 @@ data "stackweaver_workspace" "test" {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				Config: config("a", "remote", true),
+				Config: config("a", "remote", "all-changes", true),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.a", "id"),
 					tfresource.TestCheckResourceAttrPair(dsAddr, "project_id", "stackweaver_project.a", "id"),
@@ -773,7 +952,7 @@ data "stackweaver_workspace" "test" {
 				),
 			},
 			{
-				Config: config("b", "local", false),
+				Config: config("b", "local", "creates-only", false),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate)},
 				},
@@ -782,6 +961,7 @@ data "stackweaver_workspace" "test" {
 					tfresource.TestCheckResourceAttrPair(dsAddr, "project_id", "stackweaver_project.b", "id"),
 					tfresource.TestCheckResourceAttr(wsAddr, "execution_mode", "local"),
 					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply", "false"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply_policy", "creates-only"),
 					func(s *terraform.State) error {
 						id, err := testAccStateID(s, wsAddr)
 						if err != nil {
@@ -795,7 +975,7 @@ data "stackweaver_workspace" "test" {
 				),
 			},
 			{
-				Config:           config("b", "local", false),
+				Config:           config("b", "local", "creates-only", false),
 				ConfigPlanChecks: expectEmptyPlan(),
 			},
 		},
@@ -812,7 +992,7 @@ func TestAccStackweaverWorkspace_projectMoveWithInheritedPools(t *testing.T) {
 	const ws = "stackweaver_workspace.test"
 	const effective = "data.stackweaver_effective_settings.test"
 
-	config := func(target, tags string) string {
+	config := func(target, policy, tags string, autoApply bool) string {
 		return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
@@ -847,18 +1027,22 @@ resource "stackweaver_identity_binding" "test" {
 }
 
 resource "stackweaver_workspace" "test" {
-  name                = %[4]q
-  project_id          = stackweaver_project.test[%[5]q].id
-  identity_binding_id = stackweaver_identity_binding.test[%[5]q].id
-  %[6]s
-  depends_on          = [stackweaver_project_settings.test]
+  name                   = %[4]q
+  project_id             = stackweaver_project.test[%[5]q].id
+  identity_binding_id    = stackweaver_identity_binding.test[%[5]q].id
+  auto_apply             = %[8]t
+  auto_apply_run_trigger = %[8]t
+  auto_apply_policy      = %[6]q
+  ignore_additional_tags = true
+  %[7]s
+  depends_on             = [stackweaver_project_settings.test]
 }
 
 data "stackweaver_effective_settings" "test" {
   object = "workspace"
   id     = stackweaver_workspace.test.id
 }
-`, org, sourcePool, destPool, name, target, tags)
+`, org, sourcePool, destPool, name, target, policy, tags, autoApply)
 	}
 	checkPlacement := func(target, pool string) tfresource.TestCheckFunc {
 		return tfresource.ComposeAggregateTestCheckFunc(
@@ -873,14 +1057,47 @@ data "stackweaver_effective_settings" "test" {
 		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(ws, plancheck.ResourceActionUpdate)},
 	}
 	const tag = `tags = { environment = "test" }`
+	var workspaceID string
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
-			{Config: config("source", ""), Check: checkPlacement("source", sourcePool)},
-			{Config: config("destination", ""), ConfigPlanChecks: inPlace, Check: checkPlacement("destination", destPool)},
-			{Config: config("destination", tag), ConfigPlanChecks: inPlace, Check: tfresource.TestCheckResourceAttr(ws, "tags.environment", "test")},
-			{Config: config("destination", tag), ConfigPlanChecks: expectEmptyPlan()},
+			{Config: config("source", "all-changes", "", true), Check: checkPlacement("source", sourcePool)},
+			{
+				Config:           config("destination", "creates-only", "", false),
+				ConfigPlanChecks: inPlace,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					checkPlacement("destination", destPool),
+					tfresource.TestCheckResourceAttr(ws, "auto_apply", "false"),
+					tfresource.TestCheckResourceAttr(ws, "auto_apply_run_trigger", "false"),
+					tfresource.TestCheckResourceAttr(ws, "auto_apply_policy", "creates-only"),
+					func(s *terraform.State) error {
+						var err error
+						workspaceID, err = testAccStateID(s, ws)
+						return err
+					},
+				),
+			},
+			{
+				PreConfig: func() {
+					bindings, err := testAccConfiguredClient.Client.Workspaces.AddTagBindings(ctx, workspaceID, tfe.WorkspaceAddTagBindingsOptions{
+						TagBindings: []*tfe.TagBinding{{Key: "outside", Value: "test"}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(bindings) != 1 || bindings[0].Key != "outside" {
+						t.Fatalf("tag bindings = %+v, want the outside tag", bindings)
+					}
+				},
+				Config:           config("destination", "creates-only", tag, false),
+				ConfigPlanChecks: inPlace,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(ws, "tags.environment", "test"),
+					tfresource.TestCheckNoResourceAttr(ws, "effective_tags.outside"),
+				),
+			},
+			{Config: config("destination", "creates-only", tag, false), ConfigPlanChecks: expectEmptyPlan()},
 		},
 	})
 }

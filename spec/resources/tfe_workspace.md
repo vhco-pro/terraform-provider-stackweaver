@@ -118,19 +118,21 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   (`POST`/`DELETE /workspaces/:id/relationships/tags`). Removing the `vcs_repo` block calls
   `RemoveVCSConnectionByID`. Changes to `tags` alone trigger an update. With
   `ignore_additional_tags = true`, setting `tags = {}` leaves the bindings on the workspace and
-  removes them from the `tags` state attribute. When `project_id` and `identity_binding_id` both
-  change, one native `PATCH /workspaces/:id` carries the project relationship, the binding and
-  any changed execution settings. A project move with no binding change uses the go-tfe PATCH,
-  which also carries changes to execution settings and `auto_apply`. Separate writes,
-  including VCS disconnection and `DeleteAllTagBindings`, wait until the API accepts the move.
+  removes them from the `tags` state attribute. A nonempty `tag-bindings` relationship replaces the
+  workspace's direct tags with the supplied set. When `project_id` and `identity_binding_id` both
+  change, one native `PATCH /workspaces/:id` carries the project relationship, the binding, changed
+  execution settings, flags being turned off and a tighter `auto_apply_policy`. With no binding
+  change, the go-tfe PATCH moves the workspace, updates execution settings and turns off either flag
+  if requested. A native PATCH applies a tighter policy before that go-tfe move. Enabling either flag,
+  loosening the policy, disconnecting VCS and `DeleteAllTagBindings` wait until the API accepts the move.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,
   `Workspaces.DeleteByID(id)` → `DELETE /workspaces/:id`. Safe-delete refuses (409) a workspace that
   still manages resources.
 - **Native settings:** after the go-tfe create or update, one native `PATCH /workspaces/:id` (JSON:API
-  type `workspaces`) carries the configured native settings whose value differs from state, and
-  nothing when none changed; every read follows the go-tfe read with a native `GET /workspaces/:id`.
+  type `workspaces`) carries the remaining configured native settings whose value differs from state.
+  Every read follows the go-tfe read with a native `GET /workspaces/:id`.
   The create is a `CreateContext`: after it, a refused native PATCH is a warning naming the settings
   and the state holds the values read back, so the workspace is never tainted; on update it is an
   error. When a restrictive `auto_apply_policy` (`creates-and-updates` or `creates-only`) is being
@@ -257,8 +259,11 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
     empty plan when omitted or removed from configuration, and surface API refusals cleanly.
 13. A project move, its execution setting changes and a changed identity binding are accepted or
     refused together. A move between projects with different default pools can select the destination
-    pool's binding in the same apply. With no binding change, the move, an execution mode change and
-    `auto_apply = false` go in one go-tfe PATCH.
+    pool's binding in the same apply. The move turns off `auto_apply` and `auto_apply_run_trigger`
+    when requested, even if a later workspace update fails. A tighter policy is applied in the move
+    PATCH when the binding changes. With no binding change, a tighter policy must succeed before the
+    go-tfe move PATCH. If the move fails, the state shows the tighter policy in the source project.
+    Enabling either flag or loosening the policy happens after the move.
 14. Adding a key-value tag alone saves it on the workspace. If clearing tags after a move fails, the
     state shows the destination project and the retained tags. A retry clears the tags.
 15. If enabling auto-apply fails after Stackweaver confirms a restrictive policy, the state shows

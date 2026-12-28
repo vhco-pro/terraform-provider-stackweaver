@@ -103,8 +103,12 @@ The following arguments are supported:
   the Stackweaver release after 5.192.0. The move requires admin permission on both projects.
   Stackweaver checks for unfinished work and whether the workspace can run in the destination project.
   You can change `agent_pool_id`, `execution_mode`, or `identity_binding_id` in the same apply.
-  Stackweaver accepts or refuses the move and those settings together. Separate writes, such as
-  removing all tags or disconnecting VCS, happen after the move. If one fails, the workspace can
+  Stackweaver accepts or refuses the move and those settings together. The move also turns off
+  `auto_apply` or `auto_apply_run_trigger` if requested. A tighter `auto_apply_policy` takes effect
+  in the same request when the identity binding changes. Otherwise the provider tightens the policy
+  before the move, and that policy stays in effect if the move fails. The provider enables either
+  flag or loosens the policy only after the move. Other separate writes, such as removing all tags
+  or disconnecting VCS, also happen after the move. If a later write fails, the workspace can
   already be in the destination project.
 * `queue_all_runs` - (Optional) Whether the workspace should start
   automatically performing runs immediately after its creation. Defaults to
@@ -146,8 +150,9 @@ will be used.
 * `tags` - (Optional) A map of key value tags for this workspace.
 * `ignore_additional_tags` - (Optional) Excludes tag keys outside the configuration from the `tags`
   attribute in Terraform state. With this option enabled, setting `tags = {}` leaves the workspace's
-  tag bindings in place. The tags can still appear in `effective_tags`. Apply this option before
-  relying on it.
+  tag bindings in place. The tags can still appear in `effective_tags`. When a workspace update
+  sends a nonempty `tags` map, Stackweaver removes direct tags whose keys are absent from that map.
+  Apply this option before relying on it.
 * `terraform_version` - (Optional) The version of Terraform to use for this
   workspace. This can be either an exact version or a
   [version constraint](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)
