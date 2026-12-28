@@ -66,7 +66,8 @@ These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
 
 - `auto_apply_policy` and `plan_expiry_hours` on `stackweaver_workspace` (`tfe_workspace`) and its data
   source. On an older API, the data source leaves both null, and an omitted configuration on the resource
-  plans no change; a configured value is ignored by an older API and shown again on the next plan.
+  plans no change; a configured value is ignored by an older API and shown again on the next plan, and a
+  new workspace with a policy other than `all-changes` keeps auto-apply off there.
 - changing `project_id` on `stackweaver_workspace` (`tfe_workspace`) moves the workspace in place.
 - `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and `variables` on
   `stackweaver_workspace_run` (and `tfe_workspace_run`). Leaving them out or at their defaults keeps
@@ -86,6 +87,9 @@ These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
   30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
   when omitted.
 - the `stackweaver_organization_usage` data source. On an older API reading it fails with a 404.
+
+Stackweaver 5.193.0 needs provider 0.27.0 or later for the `stackweaver_effective_settings` data source
+of a job template that has an agent pool. Provider 0.26.1 and earlier fail to read it with a decoding error.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
