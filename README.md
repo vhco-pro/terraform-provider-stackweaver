@@ -309,9 +309,12 @@ unrelated edit; the plan shows those returning to their defaults.
 Some arguments still keep their value when left out: every argument of `stackweaver_ansible_host` and
 `stackweaver_ansible_group`, which inventory syncs write too (except a host's `port` from 0.22.0), `sensitive` and `description` on a job
 template variable, `retention_days` on a job template, `vcs_connection_id` on an inventory, `vcs_branch`
-on a playbook and an inventory from 0.17.0, `hostname_var`, the `group_by_*` arguments and
-`instance_filters` on an inventory source, and `description` on a schedule. Set them explicitly
-to change them.
+on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory source from 0.21.0, and
+`description` on a schedule. Set them explicitly to change them.
+
+From 0.11.2 through 0.26.1, omitted `group_by_*` arguments and `instance_filters` on an inventory
+source return to their defaults. Starting with the release that includes this change, existing
+sources keep their stored values when those arguments are omitted.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 

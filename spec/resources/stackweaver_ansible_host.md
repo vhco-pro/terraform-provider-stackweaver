@@ -91,9 +91,11 @@ Wire contract lists the exact keys.
 2. Re-`plan` after apply shows **no drift** - `variables`/`enabled` settle to defaults
    (`{}`/`true`), and computed `source_id`/`created_at`/`updated_at` must not cause a perpetual diff.
 3. Updating `name`/`description`/`hostname`/`port`/`variables`/`enabled` applies **in place**.
-4. Changing `inventory_id` to another inventory forces **recreate** (ForceNew); another spelling of the same
+4. Changing `inventory_id` to another eligible inventory forces **recreate** (ForceNew); another spelling of the same
    inventory UUID keeps the host, its id and its group memberships, and an existing host's `inventory_id`
    unknown at plan fails at plan (`TestAccStackweaverAnsibleHost_inventoryIDKept`, #69).
+   A move into a VCS or constructed inventory fails at plan and keeps the original host and its
+   group memberships (`TestAnsibleHostAndGroupMovePlan`).
 5. `source_id` always reads back null, since the API returns no source ownership, and it never appears in
    the create request nor causes drift (#71).
 6. `destroy` removes it; a subsequent `GET /ansible/hosts/:id` returns 404.
