@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -687,6 +688,9 @@ func runOptionVariables(raw interface{}, path string) ([]*tfe.RunVariable, error
 	sort.Strings(keys)
 	var out []*tfe.RunVariable
 	for _, k := range keys {
+		if !hclsyntax.ValidIdentifier(k) {
+			return nil, fmt.Errorf("%s must have valid Terraform variable keys", path)
+		}
 		v, ok := m[k].(string)
 		if !ok {
 			return nil, fmt.Errorf("%s must contain non-null strings", path)

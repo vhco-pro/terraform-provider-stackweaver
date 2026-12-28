@@ -59,15 +59,18 @@ Stackweaver run options. The native client sends those options when the provider
   happened before apply. Other failures return the failed run ID and stop retries.
 - **Run variable diagnostics:** The provider redacts simple variable values in API errors during run
   creation. If any value requires suppressing the API detail, the diagnostic keeps the HTTP status,
-  lists the affected variable keys, and suggests checking their HCL expressions. Transport errors
-  and the client's not-found error retain their original causes.
+  lists the affected variable keys, and suggests checking their HCL expressions. Native run creation
+  preserves the status and redacted detail of documented API errors, including 404 responses.
+  Transport errors and responses without an API error document retain the client's original error.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` -> `is-destroy` on the
   wire, plus any configured `target-addrs`, `refresh: false`, and `variables`. `replace_addrs` and
   `refresh_only` are absent from the `destroy` schema because Stackweaver refuses them on destroy runs.
 - **Validation:** The plan refuses empty address strings, null list or map members, and
   `apply.0.refresh_only = true` with `apply.0.refresh = false`. Options unknown during planning must
   resolve before the provider stores them or uses them to start a run. The provider refuses to queue
-  a destroy run with malformed options in state.
+  a destroy run with malformed options in state. Apply and destroy runs require valid Terraform
+  input variable names as keys. The provider rejects invalid keys before sending the run and omits
+  them from the diagnostic.
 - **Read:** for an apply resource, `Runs.Read(id)` -> `GET /runs/:id`; a destroy-only resource has no
   server object to read (returns without touching state). Read does not overwrite configured block
   options or `variables` (whose values are never returned by the API), so state keeps the configured

@@ -25,9 +25,14 @@ func (c *Client) CreateRun(ctx context.Context, options tfe.RunCreateOptions) (*
 	if err := jsonapi.MarshalPayloadWithoutIncluded(&body, &options); err != nil {
 		return nil, errors.New("stackweaver: could not encode run request")
 	}
-	response, err := c.do(ctx, http.MethodPost, "/runs", body.Bytes())
+	const path = "/runs"
+	status, response, err := c.send(ctx, http.MethodPost, path, body.Bytes())
 	if err != nil {
-		return nil, redactRunCreateError(err, options.Variables)
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		apiErr := newAPIError(status, response).during(http.MethodPost, path)
+		return nil, redactRunCreateError(apiErr, options.Variables)
 	}
 
 	var run tfe.Run
@@ -65,9 +70,9 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 		secret, errUnquote := strconv.Unquote(value)
 		encoded, _ := json.Marshal(secret)
 		short := len([]rune(secret)) <= 3
-		// An error can quote the expression again, so only match strings without escapes in either form.
+		// Only match strings that need no escapes in the expression, JSON or Go quotes.
 		if errUnquote != nil || !strings.HasPrefix(value, `"`) || strings.Contains(value, "${") || strings.Contains(value, "%{") ||
-			value[1:len(value)-1] != secret || string(encoded) != value ||
+			value[1:len(value)-1] != secret || string(encoded) != value || strconv.Quote(secret) != value ||
 			(short && runVariableToken.FindString(secret) != secret) {
 			unsafeKeys = append(unsafeKeys, strconv.Quote(variable.Key))
 			continue

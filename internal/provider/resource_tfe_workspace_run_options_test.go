@@ -1023,6 +1023,21 @@ func TestWorkspaceRunOptionsWirePayloads(t *testing.T) {
 		if api.runs["run-1"].status != string(tfe.RunApplied) {
 			t.Fatalf("run status = %q, want applied", api.runs["run-1"].status)
 		}
+		creates := api.runCreates()
+		if len(creates) != 1 {
+			t.Fatalf("got %d run creates, want 1", len(creates))
+		}
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(creates[0].body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Data.Attributes["refresh-only"] != true {
+			t.Errorf("refresh-only = %v, want true", doc.Data.Attributes["refresh-only"])
+		}
 	})
 
 	t.Run("destroy options sent on delete", func(t *testing.T) {
@@ -1567,6 +1582,33 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRunOptionsRejectsInvalidVariableKey(t *testing.T) {
+	api := &workspaceRunAPI{
+		createStatus: http.StatusUnprocessableEntity,
+		createDetail: "variables must have valid Terraform variable keys.",
+	}
+	meta := startWorkspaceRunAPI(t, api)
+	const invalidKey = "test-password&not-a-key"
+	_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+		"workspace_id": "ws-1",
+		"apply": []map[string]any{{
+			"manual_confirm": false,
+			"wait_for_run":   false,
+			"variables":      map[string]string{invalidKey: `["a"]`},
+		}},
+	})
+	msg := fmt.Sprint(diags)
+	if strings.Contains(msg, invalidKey) {
+		t.Error("diagnostic exposed the invalid variable key")
+	}
+	if !diags.HasError() || !strings.Contains(msg, "apply.0.variables must have valid Terraform variable keys") {
+		t.Error("wanted a diagnostic identifying invalid Terraform variable keys in apply.0.variables")
+	}
+	if creates := api.runCreates(); len(creates) != 0 {
+		t.Errorf("got %d run creates with an invalid variable key, want 0", len(creates))
+	}
+}
+
 // --- acceptance tests ---
 
 func TestAccStackweaverWorkspaceRun_runOptions(t *testing.T) {
@@ -1698,6 +1740,10 @@ resource "stackweaver_workspace_run" "test" {
 			{
 				Config:      config(false, true),
 				ExpectError: regexp.MustCompile(`refresh_only.*refresh`),
+			},
+			{
+				Config:      strings.Replace(config(true, false), `example = jsonencode("hello")`, `"invalid key" = jsonencode(["a"])`, 1),
+				ExpectError: regexp.MustCompile(`apply\.0\.variables must have valid Terraform variable keys`),
 			},
 			{
 				Config: config(true, false) + `

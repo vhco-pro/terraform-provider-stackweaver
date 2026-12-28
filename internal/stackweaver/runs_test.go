@@ -61,6 +61,7 @@ func TestRedactRunCreateErrorSuppressesStringsWithEscapes(t *testing.T) {
 		{"escaped backslash", `"p\\ssword"`, fmt.Sprintf("%q", `"p\\ssword"`)},
 		{"HTML characters", `"p&ss<word>"`, `"p\u0026ss\u003cword\u003e"`},
 		{"line separator", "\"p\u2028ssword\"", `"p\u2028ssword"`},
+		{"nonbreaking space in Go quote", "\"p\u00a0ssword\"", fmt.Sprintf("%q", "\"p\u00a0ssword\"")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			apiErr := &APIError{StatusCode: http.StatusUnprocessableEntity, Detail: "rejected value " + tc.echo}
