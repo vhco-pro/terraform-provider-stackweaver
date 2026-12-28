@@ -14,6 +14,7 @@ import unittest
 import zipfile
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "check_release_artifacts.py"
+STAGE_SCRIPT = SCRIPT.with_name("stage_registry_manifest.sh")
 
 SAMPLE_GORELEASER = """\
 version: 2
@@ -110,21 +111,49 @@ def run_check(
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
+def run_stage(root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(STAGE_SCRIPT)], cwd=root, capture_output=True, text=True, check=False
+    )
+
+
 class CheckReleaseArtifactsTest(unittest.TestCase):
     def test_valid_snapshot_layout_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            dist, cfg, manifest = build_fake_release(pathlib.Path(tmp))
+            root = pathlib.Path(tmp)
+            dist, cfg, manifest = build_fake_release(root)
+            (dist / "terraform-provider-stackweaver_0.0.1_manifest.json").unlink()
+            staged = run_stage(root)
+            self.assertEqual(staged.returncode, 0, staged.stderr)
             result = run_check(dist, cfg, manifest)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertIn("OK:", result.stdout)
 
-    def test_valid_dist_with_copied_manifest_passes(self) -> None:
+    def test_staging_keeps_existing_dist_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             dist, cfg, manifest = build_fake_release(root)
             manifest.unlink()
+            staged = run_stage(root)
+            self.assertEqual(staged.returncode, 0, staged.stderr)
             result = run_check(dist, cfg, manifest)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_staging_requires_one_checksum_file(self) -> None:
+        for count in (0, 2):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                dist = root / "dist"
+                dist.mkdir()
+                (root / "terraform-registry-manifest.json").write_text(
+                    SAMPLE_MANIFEST, encoding="utf-8"
+                )
+                for version in range(count):
+                    (dist / f"terraform-provider-stackweaver_0.0.{version}_SHA256SUMS").touch()
+                staged = run_stage(root)
+                self.assertEqual(staged.returncode, 1, staged.stderr)
+                self.assertIn("Expected exactly one SHA256SUMS file", staged.stderr)
+                self.assertEqual(list(dist.glob("*_manifest.json")), [])
 
     def test_missing_archive_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

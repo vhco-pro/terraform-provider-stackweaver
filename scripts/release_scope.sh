@@ -18,9 +18,8 @@ if git diff --quiet --no-renames "$base" HEAD -- \
   .goreleaser.yml .github/workflows/ci.yml .github/workflows/release.yml \
   go.mod go.sum go.work go.work.sum vendor/ internal/ version/ \
   ':(glob)**/*.go' ':(glob)**/*.s' ':(glob)**/*.syso' \
-  'README*' 'LICENSE*' 'CHANGELOG*' \
   terraform-registry-manifest.json scripts/check_release_artifacts.py \
-  scripts/test_check_release_artifacts.py scripts/release_scope.sh \
+  scripts/stage_registry_manifest.sh scripts/test_check_release_artifacts.py scripts/release_scope.sh \
   scripts/test_release_scope.py scripts/requirements.txt \
   ':(exclude,glob)**/*_test.go' ':(exclude,glob)**/testdata/**' \
   ':(exclude,glob)**/test-fixtures/**'; then

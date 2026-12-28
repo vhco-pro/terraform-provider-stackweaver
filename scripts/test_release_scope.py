@@ -38,18 +38,21 @@ class ReleaseScopeTest(unittest.TestCase):
         self.git("add", "--all")
         self.git("commit", "-qm", "Fixture change")
 
-    def assert_scope(self, expected: str) -> None:
+    def assert_scope(
+        self, expected: str, *, event: str = "push", ref: str = "refs/heads/topic"
+    ) -> subprocess.CompletedProcess[str]:
         output = self.repo / "github-output"
         result = subprocess.run(
             ["bash", str(SCRIPT)], cwd=self.repo,
             env=self.env | {
-                "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/topic",
+                "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
                 "GITHUB_OUTPUT": str(output),
             },
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output.read_text(encoding="utf-8"), f"run={expected}\n")
+        return result
 
     def test_windows_only_source_change_selects_release(self) -> None:
         self.write(WINDOWS_SOURCE, "package client\n\nconst changed = true\n")
@@ -61,13 +64,29 @@ class ReleaseScopeTest(unittest.TestCase):
         self.commit()
         self.assert_scope("true")
 
-    def test_readme_change_selects_release(self) -> None:
-        self.write("README.md", "Included in the release archive.\n")
+    def test_readme_change_skips_release(self) -> None:
+        self.write("README.md", "# Provider\n")
         self.commit()
-        self.assert_scope("true")
+        self.assert_scope("false")
 
     def test_registry_docs_and_go_tests_skip_release(self) -> None:
         self.write("website/docs/index.md", "# Provider\n")
         self.write("internal/client/config_test.go", "package client\n")
         self.commit()
         self.assert_scope("false")
+
+    def test_main_selects_release_without_changes(self) -> None:
+        self.assert_scope("true", ref="refs/heads/main")
+
+    def test_dispatch_selects_release_without_changes(self) -> None:
+        self.assert_scope("true", event="workflow_dispatch")
+
+    def test_missing_origin_main_selects_release(self) -> None:
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        result = self.assert_scope("true")
+        self.assertIn("Could not resolve the merge base with main", result.stderr)
+
+    def test_manifest_staging_script_change_selects_release(self) -> None:
+        self.write("scripts/stage_registry_manifest.sh", "#!/usr/bin/env bash\n")
+        self.commit()
+        self.assert_scope("true")

@@ -447,23 +447,25 @@ Run acceptance tests against a live Stackweaver stack with a Terraform CLI dev o
 (`~/.terraformrc` `dev_overrides` pointing at the built binary; see the Registry docs). CI runs build + unit;
 full acceptance is driven locally because it needs a running stack.
 
-## Releases
-
 Run the release and Registry validator tests with Python 3 and Git. From an
 active Python virtual environment, run these commands.
 
 ```sh
-python -m pip install -r scripts/requirements.txt
+python -m pip install --require-hashes -r scripts/requirements.txt
 python -m unittest discover -s scripts -v
 ```
+
+## Releases
 
 Releases follow the shared vhco delivery standard
 ([tag-driven Go releases](https://github.com/vhco-pro/docs/blob/main/knowledge/tag-driven-go-releases.md)),
 in the same arrangement as
 [terraform-provider-garage](https://github.com/vhco-pro/terraform-provider-garage):
 
-1. Every branch push runs CI (`.github/workflows/ci.yml`): the shared
-   [go-ci-action](https://github.com/michielvha/go-ci-action) plus the build and unit jobs.
+1. CI (`.github/workflows/ci.yml`) runs the shared go-ci-action and the build and unit
+   jobs on pushes that match its path filters. The GoReleaser snapshot runs on those
+   pushes to `main`, on manual runs, and on topic branches with changes to release
+   inputs. A failed snapshot or artifact check blocks the version job.
 2. When the checks pass on `main`, [version-workflow](https://github.com/vhco-pro/version-workflow)
    computes the next version with GitVersion's bundled configuration from the Conventional
    Commit subjects (`feat` is minor; `fix`, `chore`, `perf`, `refactor` and `revert` are patch) and

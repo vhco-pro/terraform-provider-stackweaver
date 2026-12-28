@@ -11,17 +11,12 @@ name: CI
 on:
   push:
     branches: ['**']
-    paths:
-      - "**"
-      - "!*.md"
-      - "!website/**"
-      - "!docs/**"
-      - "!spec/**"
-      - "!plan/**"
-      # GoReleaser includes these files in the archives.
-      - "README*"
-      - "LICENSE*"
-      - "CHANGELOG*"
+    paths-ignore:
+      - "*.md"
+      - "website/**"
+      - "docs/**"
+      - "spec/**"
+      - "plan/**"
   workflow_dispatch:
 
 permissions:
@@ -76,16 +71,17 @@ jobs:
       - name: Test release and Registry validators
         run: |
           python3 -m venv "$RUNNER_TEMP/registry-checks"
-          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install --require-hashes -r scripts/requirements.txt
           "$RUNNER_TEMP/registry-checks/bin/python" -m unittest discover -s scripts -p 'test_check_*.py' -v
           "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_docs_frontmatter.py website/docs
 
-  # Snapshot release build without publishing or signing. Runs on main,
-  # manual dispatch, or when a file that can break the release build changes.
+  # Snapshot release build without publishing or signing. Runs for CI pushes
+  # to main, manual runs, and branch changes to release inputs.
   release-build:
     needs: [build]
     if: ${{ needs.build.outputs.run-release-build == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -101,24 +97,12 @@ jobs:
           version: v2.20.3
           args: release --snapshot --clean --skip=publish,sign
       - name: Stage the Registry manifest
-        shell: bash
-        run: |
-          shopt -s nullglob
-          sums=(dist/*_SHA256SUMS)
-          if [[ "${#sums[@]}" != 1 ]]; then
-            echo 'Expected exactly one SHA256SUMS file in dist/' >&2
-            exit 1
-          fi
-          manifest="${sums[0]%_SHA256SUMS}_manifest.json"
-          if [[ ! -e "$manifest" ]]; then
-            cp terraform-registry-manifest.json "$manifest"
-          fi
-      - name: Verify release artifacts and Registry frontmatter
+        run: bash scripts/stage_registry_manifest.sh
+      - name: Verify release artifacts
         run: |
           python3 -m venv "$RUNNER_TEMP/registry-checks"
-          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install -r scripts/requirements.txt
+          "$RUNNER_TEMP/registry-checks/bin/python" -m pip install --require-hashes -r scripts/requirements.txt
           "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_release_artifacts.py
-          "$RUNNER_TEMP/registry-checks/bin/python" scripts/check_docs_frontmatter.py website/docs
 
   # Tags main, and a branch whose open PR has the release:preview label at this
   # commit. Every other run only calculates the version.
