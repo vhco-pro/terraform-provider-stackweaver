@@ -27,7 +27,7 @@ resource in `internal/provider/resource_stackweaver_vcs_connection.go`.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | The API cannot update these fields in place. A trailing slash is ignored when comparing URLs. `name` is `account_name` on the wire. |
-| `username` | string | Optional+Computed | - | `git` with `token` | no | |
+| `username` | string | Optional+Computed | - | `git` on create with `token` | no | Removing it from the configuration keeps the stored value. To restore the default, set `username = "git"`. |
 | `token`, `private_key`, `passphrase` | string | Optional | - | - | write-only | sent on create and when `credential_version` changes |
 | `credential_version` | int | Optional | - | - | no | Local. Required when setting `generate_key = false` with a private key on an imported SSH connection. |
 | `generate_key` | bool | Optional+Computed | `false` to `true` | `false`; null after an import | no | the API stages a generated key on an update, so changing a known `false` to `true` replaces; setting `true` on an imported connection (null in state) does not replace or generate a key and records `true` locally when nothing else changes |

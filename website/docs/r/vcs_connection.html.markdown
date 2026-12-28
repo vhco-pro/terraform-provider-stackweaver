@@ -86,7 +86,7 @@ The following arguments are supported:
 * `name` - (Required) Name of the connection, unique among the organization's Generic Git connections without regard to letter case. Changing it replaces the connection.
 * `url` - (Required) Address of the server: `https://host[:port][/prefix]`, `ssh://user@host[:port][/prefix]` or `user@host:[prefix]`. Changing the address replaces the connection. A trailing slash is ignored when comparing addresses.
 * `auth_method` - (Required) `token` or `none` with an HTTPS address, `ssh_key` with an SSH address. Changing it replaces the connection.
-* `username` - (Optional) User name sent with the token. Only for `auth_method = "token"`. Defaults to `git` with `token`; null for `ssh_key` and `none`.
+* `username` - (Optional) User name sent with the token. Only for `auth_method = "token"`. Defaults to `git` on create. Removing it from the configuration keeps the stored value. To restore the default, set `username = "git"`. Null for `ssh_key` and `none`.
 * `token` - (Optional, Sensitive, Write-only) Token or password. Only for `auth_method = "token"`, and required with it. Sent on create and when `credential_version` changes.
 * `private_key` - (Optional, Sensitive, Write-only) SSH private key. Only for `auth_method = "ssh_key"`, and required with it unless `generate_key` is `true`; cannot be set when `generate_key` is `true`. Sent on create, when `credential_version` changes, or when `generate_key` changes from `true` to `false`.
 * `passphrase` - (Optional, Sensitive, Write-only) Passphrase of `private_key`. Requires `private_key` and `auth_method = "ssh_key"`. Stackweaver decrypts the key with it once and does not store it.
