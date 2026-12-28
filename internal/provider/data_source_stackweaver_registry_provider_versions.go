@@ -70,9 +70,10 @@ func (d *dataSourceStackweaverRegistryProviderVersions) Schema(_ context.Context
 				Computed:    true,
 			},
 			"organization": schema.StringAttribute{
-				Description: "Name of the organization. Defaults to the provider's organization.",
+				Description: "Name of the organization. Defaults to the provider's organization when omitted.",
 				Optional:    true,
 				Computed:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"registry_name": schema.StringAttribute{
 				Description: "Whether the provider is public or private. Defaults to private.",
@@ -121,7 +122,7 @@ func (d *dataSourceStackweaverRegistryProviderVersions) Schema(_ context.Context
 							Computed:    true,
 						},
 						"size_bytes": schema.Int64Attribute{
-							Description: "Stored size of the version's binaries and checksum files, in bytes.",
+							Description: "Stored size of the version's binaries and checksum files, in bytes. Null when not reported by the server.",
 							Computed:    true,
 						},
 						"created_at": schema.StringAttribute{
@@ -174,12 +175,9 @@ func (d *dataSourceStackweaverRegistryProviderVersions) Read(ctx context.Context
 		resp.Diagnostics.AddError("Provider not configured", "The provider must be configured with a hostname and token to read stackweaver_registry_provider_versions.")
 		return
 	}
-	org := m.Organization.ValueString()
-	if m.Organization.IsNull() || m.Organization.IsUnknown() || org == "" {
-		org = d.config.Organization
-	}
-	if org == "" {
-		resp.Diagnostics.AddError("No organization", "Set organization on the data source or on the provider.")
+	org, diags := resolveRegistryOrganization(m.Organization, d.config.Organization)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	registryName := "private"
@@ -210,7 +208,7 @@ func (d *dataSourceStackweaverRegistryProviderVersions) Read(ctx context.Context
 			"protocols":            protocols,
 			"shasums_uploaded":     types.BoolValue(v.ShasumsUploaded),
 			"shasums_sig_uploaded": types.BoolValue(v.ShasumsSigUploaded),
-			"size_bytes":           types.Int64Value(v.SizeBytes),
+			"size_bytes":           types.Int64PointerValue(v.SizeBytes),
 			"created_at":           types.StringValue(v.CreatedAt),
 			"updated_at":           types.StringValue(v.UpdatedAt),
 		})

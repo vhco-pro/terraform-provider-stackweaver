@@ -12,6 +12,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -138,6 +139,82 @@ func TestRegistryProviderVersionsDataSourceRead(t *testing.T) {
 	resp.State.GetAttribute(ctx, path.Root("versions").AtListIndex(1).AtName("size_bytes"), &v1Size)
 	if v0Ver.ValueString() != "1.0.0" || v0Size.ValueInt64() != 1024 || v1Size.ValueInt64() != 2048 {
 		t.Errorf("v0=(%v, %v) v1_size=%v", v0Ver, v0Size, v1Size)
+	}
+}
+
+func TestRegistryProviderVersionsDataSourceSizeBytesMissingNullAndZero(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sizeAttr string
+		wantNull bool
+	}{
+		{"missing", "", true},
+		{"null", `,"size-bytes":null`, true},
+		{"zero", `,"size-bytes":0`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+				return 200, `{"data":[{"id":"v-1","type":"registry-provider-versions","attributes":{
+  "version":"1.0.0","key-id":"KEY1","protocols":["5.0"],"shasums-uploaded":true,"shasums-sig-uploaded":true` + tc.sizeAttr + `,
+  "created-at":"2026-12-20T00:00:00Z","updated-at":"2026-12-20T00:00:00Z"}}],
+  "meta":{"pagination":{"current-page":1,"page-size":100,"prev-page":null,"next-page":null,"total-pages":1,"total-count":1}}}`
+			})
+			meta := ConfiguredClient{Stackweaver: c, Organization: "acme"}
+			resp := readFrameworkDataSource(t, NewRegistryProviderVersionsDataSource(), meta, map[string]tftypes.Value{
+				"name": tftypes.NewValue(tftypes.String, "demo"),
+			})
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected error: %v", resp.Diagnostics)
+			}
+			var size types.Int64
+			resp.State.GetAttribute(context.Background(), path.Root("versions").AtListIndex(0).AtName("size_bytes"), &size)
+			if tc.wantNull {
+				if !size.IsNull() {
+					t.Errorf("size_bytes = %v, want null", size)
+				}
+			} else {
+				if size.IsNull() || size.ValueInt64() != 0 {
+					t.Errorf("size_bytes = %v, want known 0", size)
+				}
+			}
+		})
+	}
+}
+
+func TestRegistryProviderVersionsDataSourceRejectsBlankAndUnknownOrg(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  tftypes.Value
+	}{
+		{"empty", tftypes.NewValue(tftypes.String, "")},
+		{"whitespace", tftypes.NewValue(tftypes.String, "   ")},
+		{"unknown", tftypes.NewValue(tftypes.String, tftypes.UnknownValue)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+				return 200, `{"data":[],"meta":{"pagination":{"current-page":1,"page-size":100,"prev-page":null,"next-page":null,"total-pages":1,"total-count":0}}}`
+			})
+			meta := ConfiguredClient{Stackweaver: c, Organization: "default-org"}
+			resp := readFrameworkDataSource(t, NewRegistryProviderVersionsDataSource(), meta, map[string]tftypes.Value{
+				"organization": tc.val,
+				"name":         tftypes.NewValue(tftypes.String, "demo"),
+			})
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("%s organization succeeded with state %v, want attribute error", tc.name, resp.State.Raw)
+			}
+			foundOrgPath := false
+			for _, d := range resp.Diagnostics.Errors() {
+				if p, ok := d.(diag.DiagnosticWithPath); ok && p.Path().Equal(path.Root("organization")) {
+					foundOrgPath = true
+				}
+			}
+			if !foundOrgPath {
+				t.Errorf("%s organization error %v is not an attribute diagnostic on organization", tc.name, resp.Diagnostics)
+			}
+			if got := api.seen(); len(got) != 0 {
+				t.Errorf("%s organization queried API: %v", tc.name, got)
+			}
+		})
 	}
 }
 

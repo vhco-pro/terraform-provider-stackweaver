@@ -6,9 +6,13 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
@@ -47,24 +51,25 @@ func (d *dataSourceStackweaverRegistryStorage) Schema(_ context.Context, _ datas
 		Description: "Reads an organization's private registry storage usage and effective storage limit.",
 		Attributes: map[string]schema.Attribute{
 			"organization": schema.StringAttribute{
-				Description: "Name of the organization. Defaults to the provider's organization.",
+				Description: "Name of the organization. Defaults to the provider's organization when omitted.",
 				Optional:    true,
 				Computed:    true,
+				Validators:  []validator.String{trimmedValue()},
 			},
 			"id": schema.StringAttribute{
 				Description: "The organization's name.",
 				Computed:    true,
 			},
 			"used_bytes": schema.Int64Attribute{
-				Description: "Bytes held in storage by the organization's published modules and providers, including files awaiting removal.",
+				Description: "Bytes held in storage by the organization's published modules and providers, including files awaiting removal. Null when not reported by the server.",
 				Computed:    true,
 			},
 			"removing_bytes": schema.Int64Attribute{
-				Description: "Part of used_bytes awaiting removal from storage.",
+				Description: "Part of used_bytes awaiting removal from storage. Null when not reported by the server.",
 				Computed:    true,
 			},
 			"limit_bytes": schema.Int64Attribute{
-				Description: "Effective registry storage limit of the organization, in bytes.",
+				Description: "Effective registry storage limit of the organization, in bytes. Null when not reported by the server.",
 				Computed:    true,
 			},
 			"limit_level": schema.StringAttribute{
@@ -79,6 +84,31 @@ func (d *dataSourceStackweaverRegistryStorage) Configure(_ context.Context, req 
 	platformConfigure(req, resp, &d.config)
 }
 
+// resolveRegistryOrganization resolves an Optional+Computed organization attribute on a registry
+// data source. It defaults to defaultOrg only when attr is null; an unknown value or a configured
+// blank or padded value produces an attribute error rather than querying another tenant.
+func resolveRegistryOrganization(attr types.String, defaultOrg string) (string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	p := path.Root("organization")
+	if attr.IsUnknown() {
+		diags.AddAttributeError(p, "Unknown organization", "The organization attribute is not yet known and cannot default to the provider's organization.")
+		return "", diags
+	}
+	if attr.IsNull() {
+		if strings.TrimSpace(defaultOrg) == "" {
+			diags.AddAttributeError(p, "No organization", "Set organization on the data source or on the provider.")
+			return "", diags
+		}
+		return defaultOrg, diags
+	}
+	org := attr.ValueString()
+	if org == "" || strings.TrimSpace(org) != org {
+		diags.AddAttributeError(p, "Invalid value", "organization "+trimmedValueMessage+".")
+		return "", diags
+	}
+	return org, diags
+}
+
 func (d *dataSourceStackweaverRegistryStorage) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var m modelStackweaverRegistryStorage
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
@@ -89,12 +119,9 @@ func (d *dataSourceStackweaverRegistryStorage) Read(ctx context.Context, req dat
 		resp.Diagnostics.AddError("Provider not configured", "The provider must be configured with a hostname and token to read stackweaver_registry_storage.")
 		return
 	}
-	org := m.Organization.ValueString()
-	if m.Organization.IsNull() || m.Organization.IsUnknown() || org == "" {
-		org = d.config.Organization
-	}
-	if org == "" {
-		resp.Diagnostics.AddError("No organization", "Set organization on the data source or on the provider.")
+	org, diags := resolveRegistryOrganization(m.Organization, d.config.Organization)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -106,9 +133,9 @@ func (d *dataSourceStackweaverRegistryStorage) Read(ctx context.Context, req dat
 
 	m.ID = types.StringValue(org)
 	m.Organization = types.StringValue(org)
-	m.UsedBytes = types.Int64Value(st.UsedBytes)
-	m.RemovingBytes = types.Int64Value(st.RemovingBytes)
-	m.LimitBytes = types.Int64Value(st.LimitBytes)
+	m.UsedBytes = types.Int64PointerValue(st.UsedBytes)
+	m.RemovingBytes = types.Int64PointerValue(st.RemovingBytes)
+	m.LimitBytes = types.Int64PointerValue(st.LimitBytes)
 	m.LimitLevel = types.StringValue(st.LimitLevel)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }

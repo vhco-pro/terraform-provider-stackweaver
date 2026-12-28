@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -83,6 +84,80 @@ func TestRegistryStorageDataSourceDefaultOrgAndMissingOrg(t *testing.T) {
 	resp = readFrameworkDataSource(t, NewRegistryStorageDataSource(), meta, nil)
 	if !resp.Diagnostics.HasError() {
 		t.Fatal("missing organization returned no error")
+	}
+}
+
+func TestRegistryStorageDataSourceMissingNullAndZero(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attrs    string
+		wantNull bool
+	}{
+		{"missing", `"limit-level":"deployment"`, true},
+		{"null", `"used-bytes":null,"removing-bytes":null,"limit-bytes":null,"limit-level":"deployment"`, true},
+		{"zero", `"used-bytes":0,"removing-bytes":0,"limit-bytes":0,"limit-level":"deployment"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &seamRecorder{response: `{"data":{"id":"org-uuid-1","type":"registry-storage","attributes":{` + tc.attrs + `}}}`}
+			meta := newSeamClient(t, rec)
+			resp := readFrameworkDataSource(t, NewRegistryStorageDataSource(), meta, map[string]tftypes.Value{
+				"organization": tftypes.NewValue(tftypes.String, "acme"),
+			})
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected error: %v", resp.Diagnostics)
+			}
+			ctx := context.Background()
+			for _, attr := range []string{"used_bytes", "removing_bytes", "limit_bytes"} {
+				var v types.Int64
+				resp.State.GetAttribute(ctx, path.Root(attr), &v)
+				if tc.wantNull {
+					if !v.IsNull() {
+						t.Errorf("%s = %v, want null", attr, v)
+					}
+				} else {
+					if v.IsNull() || v.ValueInt64() != 0 {
+						t.Errorf("%s = %v, want known 0", attr, v)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRegistryStorageDataSourceRejectsBlankAndUnknownOrg(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  tftypes.Value
+	}{
+		{"empty", tftypes.NewValue(tftypes.String, "")},
+		{"whitespace", tftypes.NewValue(tftypes.String, "   ")},
+		{"unknown", tftypes.NewValue(tftypes.String, tftypes.UnknownValue)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &seamRecorder{response: `{"data":{"id":"org-uuid-1","type":"registry-storage","attributes":{"used-bytes":1,"removing-bytes":0,"limit-bytes":100,"limit-level":"deployment"}}}`}
+			meta := newSeamClient(t, rec)
+			meta.Organization = "default-org"
+			resp := readFrameworkDataSource(t, NewRegistryStorageDataSource(), meta, map[string]tftypes.Value{
+				"organization": tc.val,
+			})
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("%s organization succeeded with state %v, want attribute error", tc.name, resp.State.Raw)
+			}
+			var attrDiag diag.DiagnosticWithPath
+			foundOrgPath := false
+			for _, d := range resp.Diagnostics.Errors() {
+				if p, ok := d.(diag.DiagnosticWithPath); ok && p.Path().Equal(path.Root("organization")) {
+					foundOrgPath = true
+					attrDiag = p
+				}
+			}
+			if !foundOrgPath || attrDiag == nil {
+				t.Errorf("%s organization error %v is not an attribute diagnostic on organization", tc.name, resp.Diagnostics)
+			}
+			if len(rec.requests) != 0 {
+				t.Errorf("%s organization queried API: %v", tc.name, rec.requests)
+			}
+		})
 	}
 }
 

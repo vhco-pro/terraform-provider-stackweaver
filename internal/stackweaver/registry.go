@@ -27,12 +27,13 @@ func NewRegistryService(c *Client) *RegistryService {
 	return &RegistryService{client: c}
 }
 
-// RegistryStorage is an organization's registry storage usage and effective limit.
+// RegistryStorage is an organization's registry storage usage and effective limit. Byte counts
+// are nil when the API omits them or returns null.
 type RegistryStorage struct {
 	ID            string
-	UsedBytes     int64
-	RemovingBytes int64
-	LimitBytes    int64
+	UsedBytes     *int64
+	RemovingBytes *int64
+	LimitBytes    *int64
 	LimitLevel    string
 }
 
@@ -53,9 +54,9 @@ func (s *RegistryService) ReadStorage(ctx context.Context, organization string) 
 	var resource struct {
 		ID         string `json:"id"`
 		Attributes struct {
-			UsedBytes     int64  `json:"used-bytes"`
-			RemovingBytes int64  `json:"removing-bytes"`
-			LimitBytes    int64  `json:"limit-bytes"`
+			UsedBytes     *int64 `json:"used-bytes"`
+			RemovingBytes *int64 `json:"removing-bytes"`
+			LimitBytes    *int64 `json:"limit-bytes"`
 			LimitLevel    string `json:"limit-level"`
 		} `json:"attributes"`
 	}
@@ -72,7 +73,8 @@ func (s *RegistryService) ReadStorage(ctx context.Context, organization string) 
 	}, nil
 }
 
-// RegistryProviderVersion is one published version of a registry provider.
+// RegistryProviderVersion is one published version of a registry provider. SizeBytes is nil when
+// the API omits it or returns null.
 type RegistryProviderVersion struct {
 	ID                 string
 	Version            string
@@ -80,7 +82,7 @@ type RegistryProviderVersion struct {
 	Protocols          []string
 	ShasumsUploaded    bool
 	ShasumsSigUploaded bool
-	SizeBytes          int64
+	SizeBytes          *int64
 	CreatedAt          string
 	UpdatedAt          string
 }
@@ -93,7 +95,7 @@ type registryProviderVersionResource struct {
 		Protocols          []string `json:"protocols"`
 		ShasumsUploaded    bool     `json:"shasums-uploaded"`
 		ShasumsSigUploaded bool     `json:"shasums-sig-uploaded"`
-		SizeBytes          int64    `json:"size-bytes"`
+		SizeBytes          *int64   `json:"size-bytes"`
 		CreatedAt          string   `json:"created-at"`
 		UpdatedAt          string   `json:"updated-at"`
 	} `json:"attributes"`

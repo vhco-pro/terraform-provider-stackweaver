@@ -27,11 +27,11 @@ reading every page via `meta.pagination.next-page`.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string | Computed | - | - | no | `<organization>/<registry_name>/<namespace>/<name>` |
-| `organization` | string | Optional+Computed | - | provider default | no | organization name |
+| `organization` | string | Optional+Computed | - | provider default | no | organization name; defaults only when omitted (null); blank or padded values are rejected |
 | `registry_name` | string | Optional+Computed | - | `private` | no | `private` or `public` |
 | `namespace` | string | Optional+Computed | - | org (for private) | no | required for `public`, forbidden for `private` |
 | `name` | string | Required | - | - | no | provider name |
-| `versions` | list(object) | Computed | - | - | no | each item has `id`, `version`, `key_id`, `protocols`, `shasums_uploaded`, `shasums_sig_uploaded`, `size_bytes`, `created_at`, `updated_at` |
+| `versions` | list(object) | Computed | - | - | no | each item has `id`, `version`, `key_id`, `protocols`, `shasums_uploaded`, `shasums_sig_uploaded`, `size_bytes` (null when omitted or null on the wire), `created_at`, `updated_at` |
 
 ## Wire contract
 

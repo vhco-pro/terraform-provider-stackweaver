@@ -25,11 +25,11 @@ and effective limit.
 
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
-| `organization` | string | Optional+Computed | - | provider default | no | organization name |
+| `organization` | string | Optional+Computed | - | provider default | no | organization name; defaults only when omitted (null); blank or padded values are rejected |
 | `id` | string | Computed | - | - | no | organization name |
-| `used_bytes` | int | Computed | - | - | no | bytes used, including files awaiting removal |
-| `removing_bytes` | int | Computed | - | - | no | part of `used_bytes` awaiting removal |
-| `limit_bytes` | int | Computed | - | - | no | effective storage limit in bytes |
+| `used_bytes` | int | Computed | - | - | no | bytes used, including files awaiting removal; null when omitted or null on the wire |
+| `removing_bytes` | int | Computed | - | - | no | part of `used_bytes` awaiting removal; null when omitted or null on the wire |
+| `limit_bytes` | int | Computed | - | - | no | effective storage limit in bytes; null when omitted or null on the wire |
 | `limit_level` | string | Computed | - | - | no | `organization` or `deployment` |
 
 ## Wire contract
