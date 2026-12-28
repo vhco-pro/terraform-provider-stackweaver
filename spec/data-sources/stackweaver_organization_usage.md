@@ -76,8 +76,11 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
    `TestOrganizationUsageReadRefusals`, `TestOrganizationUsageDataSourceRegistered`,
    `TestOrganizationUsageDataSourceSchema`, `TestOrganizationUsageDataSourceRead`,
    `TestOrganizationUsageDataSourceRefusals`).
-2. Acceptance test reads the current month, an empty past month returning zeros, and confirms an
-   invalid month fails with 422 (`TestAccStackweaverOrganizationUsageDataSource_basic`).
+2. Acceptance test runs a fixture run in the current UTC month, verifies nonzero usage survives the
+   read by comparing the UUID, member count and both capacity objects with the live API response,
+   checks an empty past month returning zeros, and confirms an invalid month fails with 422
+   (`TestAccStackweaverOrganizationUsageDataSource_basic`; comparison logic unit-tested by
+   `TestOrganizationUsageAccCheckMatchesAPI`).
 
 ## Runtime criterion
 

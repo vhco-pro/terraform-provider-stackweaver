@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func organizationUsageDocument(id, attributes string) string {
@@ -370,16 +372,337 @@ func TestOrganizationUsageDataSourceRefusals(t *testing.T) {
 
 // --- acceptance tests ---
 
-// TestAccStackweaverOrganizationUsageDataSource_basic reads the current month, a past month with
-// no records, and verifies that an invalid month returns the API's refusal.
+func organizationUsageAccInt(raw any) (int64, error) {
+	switch v := raw.(type) {
+	case float64:
+		return int64(v), nil
+	case int64:
+		return v, nil
+	case int:
+		return int64(v), nil
+	default:
+		return 0, fmt.Errorf("unexpected numeric value %T (%v)", raw, raw)
+	}
+}
+
+func organizationUsageAccBigFloat(raw any) (*big.Float, error) {
+	var text string
+	switch v := raw.(type) {
+	case float64:
+		text = strconv.FormatFloat(v, 'g', -1, 64)
+	case int64:
+		text = strconv.FormatInt(v, 10)
+	case int:
+		text = strconv.Itoa(v)
+	case string:
+		text = v
+	default:
+		return nil, fmt.Errorf("unexpected seconds value %T (%v)", raw, raw)
+	}
+	f, _, err := big.ParseFloat(text, 10, organizationUsageNumberPrecision, big.ToNearestEven)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %q: %w", text, err)
+	}
+	return f, nil
+}
+
+// organizationUsageAccCheck compares every attribute of data.stackweaver_organization_usage at addr
+// (UUID, organization names, month, member count and both capacity objects) against the API
+// document doc. When requireNonzero is true, it also requires the summary to carry nonzero usage
+// so an empty fixture cannot pass.
+func organizationUsageAccCheck(addr, org string, doc map[string]any, requireNonzero bool) tfresource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not found in state", addr)
+		}
+		wantID := testAccDataString(doc, "id")
+		wantOrgName, _ := testAccAttribute(doc, "organization-name").(string)
+		wantMonth, _ := testAccAttribute(doc, "month").(string)
+		if wantID == "" || wantOrgName == "" || wantMonth == "" {
+			return fmt.Errorf("API response is missing identity or month: %v", doc)
+		}
+		checks := []tfresource.TestCheckFunc{
+			tfresource.TestCheckResourceAttr(addr, "id", wantID),
+			tfresource.TestCheckResourceAttr(addr, "organization", org),
+			tfresource.TestCheckResourceAttr(addr, "organization_name", wantOrgName),
+			tfresource.TestCheckResourceAttr(addr, "month", wantMonth),
+		}
+
+		if rawMembers := testAccAttribute(doc, "member-count"); rawMembers == nil {
+			checks = append(checks, tfresource.TestCheckNoResourceAttr(addr, "member_count"))
+		} else {
+			n, err := organizationUsageAccInt(rawMembers)
+			if err != nil {
+				return fmt.Errorf("API member-count: %w", err)
+			}
+			checks = append(checks, tfresource.TestCheckResourceAttr(addr, "member_count", strconv.FormatInt(n, 10)))
+		}
+
+		var totalRuns, totalMinutes int64
+		hasPositiveSeconds := false
+		for _, block := range []string{"hosted", "own"} {
+			rawCap := testAccAttribute(doc, block)
+			if rawCap == nil {
+				for _, field := range []string{"runs", "jobs", "syncs", "seconds", "minutes"} {
+					checks = append(checks, tfresource.TestCheckNoResourceAttr(addr, block+"."+field))
+				}
+				continue
+			}
+			capMap, ok := rawCap.(map[string]any)
+			if !ok {
+				return fmt.Errorf("API %s is %T, want object", block, rawCap)
+			}
+			for _, field := range []string{"runs", "jobs", "syncs", "minutes"} {
+				attrPath := block + "." + field
+				rawVal, present := capMap[field]
+				if !present || rawVal == nil {
+					checks = append(checks, tfresource.TestCheckNoResourceAttr(addr, attrPath))
+					continue
+				}
+				n, err := organizationUsageAccInt(rawVal)
+				if err != nil {
+					return fmt.Errorf("API %s: %w", attrPath, err)
+				}
+				if field == "runs" {
+					totalRuns += n
+				}
+				if field == "minutes" {
+					totalMinutes += n
+				}
+				checks = append(checks, tfresource.TestCheckResourceAttr(addr, attrPath, strconv.FormatInt(n, 10)))
+			}
+			secPath := block + ".seconds"
+			rawSec, present := capMap["seconds"]
+			if !present || rawSec == nil {
+				checks = append(checks, tfresource.TestCheckNoResourceAttr(addr, secPath))
+			} else {
+				wantSec, err := organizationUsageAccBigFloat(rawSec)
+				if err != nil {
+					return fmt.Errorf("API %s: %w", secPath, err)
+				}
+				if wantSec.Cmp(big.NewFloat(0)) > 0 {
+					hasPositiveSeconds = true
+				}
+				gotRaw, exists := rs.Primary.Attributes[secPath]
+				if !exists {
+					return fmt.Errorf("%s: attribute %s not set, want %s", addr, secPath, wantSec.Text('g', -1))
+				}
+				gotSec, err := organizationUsageAccBigFloat(gotRaw)
+				if err != nil {
+					return fmt.Errorf("%s: %s: %w", addr, secPath, err)
+				}
+				if gotSec.Cmp(wantSec) != 0 {
+					return fmt.Errorf("%s: %s = %s, want %s", addr, secPath, gotRaw, wantSec.Text('g', -1))
+				}
+			}
+		}
+
+		if requireNonzero && (totalRuns < 1 || totalMinutes < 1 || !hasPositiveSeconds) {
+			return fmt.Errorf("expected nonzero usage in populated fixture, got total runs=%d minutes=%d positive_seconds=%v",
+				totalRuns, totalMinutes, hasPositiveSeconds)
+		}
+
+		return tfresource.ComposeAggregateTestCheckFunc(checks...)(s)
+	}
+}
+
+func TestOrganizationUsageAccCheckMatchesAPI(t *testing.T) {
+	const orgUUID = "11111111-2222-3333-4444-555555555555"
+	const addr = "data.stackweaver_organization_usage.current"
+
+	populatedAPI := map[string]any{
+		"data": map[string]any{
+			"id":   orgUUID,
+			"type": "usage-summaries",
+			"attributes": map[string]any{
+				"month":             "2026-12",
+				"organization-name": "acme",
+				"member-count":      float64(4),
+				"hosted": map[string]any{
+					"runs":    float64(2),
+					"jobs":    float64(1),
+					"syncs":   float64(3),
+					"seconds": float64(170.5),
+					"minutes": float64(3),
+				},
+				"own": map[string]any{
+					"runs":    float64(1),
+					"jobs":    float64(0),
+					"syncs":   float64(1),
+					"seconds": float64(150),
+					"minutes": float64(3),
+				},
+			},
+		},
+	}
+
+	makeState := func(attrs map[string]string) *terraform.State {
+		return &terraform.State{
+			Modules: []*terraform.ModuleState{{
+				Path: []string{"root"},
+				Resources: map[string]*terraform.ResourceState{
+					addr: {
+						Type: "stackweaver_organization_usage",
+						Primary: &terraform.InstanceState{
+							ID:         attrs["id"],
+							Attributes: attrs,
+						},
+					},
+				},
+			}},
+		}
+	}
+
+	matchingState := makeState(map[string]string{
+		"id":                orgUUID,
+		"organization":      "acme",
+		"organization_name": "acme",
+		"month":             "2026-12",
+		"member_count":      "4",
+		"hosted.runs":       "2",
+		"hosted.jobs":       "1",
+		"hosted.syncs":      "3",
+		"hosted.seconds":    "170.5",
+		"hosted.minutes":    "3",
+		"own.runs":          "1",
+		"own.jobs":          "0",
+		"own.syncs":         "1",
+		"own.seconds":       "150",
+		"own.minutes":       "3",
+	})
+	if err := organizationUsageAccCheck(addr, "acme", populatedAPI, true)(matchingState); err != nil {
+		t.Fatalf("matching populated state failed check: %v", err)
+	}
+
+	// Hardcoded zeros must fail against a populated API response.
+	zeroState := makeState(map[string]string{
+		"id":                orgUUID,
+		"organization":      "acme",
+		"organization_name": "acme",
+		"month":             "2026-12",
+		"member_count":      "0",
+		"hosted.runs":       "0",
+		"hosted.jobs":       "0",
+		"hosted.syncs":      "0",
+		"hosted.seconds":    "0",
+		"hosted.minutes":    "0",
+		"own.runs":          "0",
+		"own.jobs":          "0",
+		"own.syncs":         "0",
+		"own.seconds":       "0",
+		"own.minutes":       "0",
+	})
+	if err := organizationUsageAccCheck(addr, "acme", populatedAPI, true)(zeroState); err == nil {
+		t.Error("hardcoded zeros passed against populated API response, want error")
+	}
+
+	// Wrong UUID must fail.
+	wrongUUIDState := makeState(map[string]string{
+		"id":                "99999999-9999-9999-9999-999999999999",
+		"organization":      "acme",
+		"organization_name": "acme",
+		"month":             "2026-12",
+		"member_count":      "4",
+		"hosted.runs":       "2",
+		"hosted.jobs":       "1",
+		"hosted.syncs":      "3",
+		"hosted.seconds":    "170.5",
+		"hosted.minutes":    "3",
+		"own.runs":          "1",
+		"own.jobs":          "0",
+		"own.syncs":         "1",
+		"own.seconds":       "150",
+		"own.minutes":       "3",
+	})
+	if err := organizationUsageAccCheck(addr, "acme", populatedAPI, true)(wrongUUIDState); err == nil {
+		t.Error("wrong UUID passed check, want error")
+	}
+
+	// An unpopulated (all-zero) API response must fail when requireNonzero is true, and pass when false.
+	emptyAPI := map[string]any{
+		"data": map[string]any{
+			"id":   orgUUID,
+			"type": "usage-summaries",
+			"attributes": map[string]any{
+				"month":             "2020-01",
+				"organization-name": "acme",
+				"member-count":      float64(2),
+				"hosted": map[string]any{
+					"runs":    float64(0),
+					"jobs":    float64(0),
+					"syncs":   float64(0),
+					"seconds": float64(0),
+					"minutes": float64(0),
+				},
+				"own": map[string]any{
+					"runs":    float64(0),
+					"jobs":    float64(0),
+					"syncs":   float64(0),
+					"seconds": float64(0),
+					"minutes": float64(0),
+				},
+			},
+		},
+	}
+	emptyState := makeState(map[string]string{
+		"id":                orgUUID,
+		"organization":      "acme",
+		"organization_name": "acme",
+		"month":             "2020-01",
+		"member_count":      "2",
+		"hosted.runs":       "0",
+		"hosted.jobs":       "0",
+		"hosted.syncs":      "0",
+		"hosted.seconds":    "0",
+		"hosted.minutes":    "0",
+		"own.runs":          "0",
+		"own.jobs":          "0",
+		"own.syncs":         "0",
+		"own.seconds":       "0",
+		"own.minutes":       "0",
+	})
+	if err := organizationUsageAccCheck(addr, "acme", emptyAPI, true)(emptyState); err == nil {
+		t.Error("unpopulated all-zero API response passed when requireNonzero=true, want error")
+	}
+	if err := organizationUsageAccCheck(addr, "acme", emptyAPI, false)(emptyState); err != nil {
+		t.Errorf("matching empty state failed when requireNonzero=false: %v", err)
+	}
+
+	// Null capacity objects must match absent attributes.
+	nullCapsAPI := map[string]any{
+		"data": map[string]any{
+			"id":   orgUUID,
+			"type": "usage-summaries",
+			"attributes": map[string]any{
+				"month":             "2020-02",
+				"organization-name": "acme",
+				"member-count":      float64(1),
+				"hosted":            nil,
+				"own":               nil,
+			},
+		},
+	}
+	nullCapsState := makeState(map[string]string{
+		"id":                orgUUID,
+		"organization":      "acme",
+		"organization_name": "acme",
+		"month":             "2020-02",
+		"member_count":      "1",
+	})
+	if err := organizationUsageAccCheck(addr, "acme", nullCapsAPI, false)(nullCapsState); err != nil {
+		t.Errorf("matching null-capacities state failed: %v", err)
+	}
+}
+
+// TestAccStackweaverOrganizationUsageDataSource_basic runs a fixture run in the current UTC month
+// so the organization has nonzero usage, compares the current month's UUID, member count and both
+// capacity objects with the live API response, verifies a past month with no records returns zeros,
+// and confirms that an invalid month returns the API's 422 refusal.
 func TestAccStackweaverOrganizationUsageDataSource_basic(t *testing.T) {
 	org := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ORGANIZATION")[0]
-	current := testAccAPI(t, http.MethodGet, "/organizations/"+org+"/usage", nil)
-	wantMonth, _ := testAccAttribute(current, "month").(string)
-	wantOrgName, _ := testAccAttribute(current, "organization-name").(string)
-	if wantMonth == "" {
-		t.Fatal("the API reports no month")
-	}
+	platformAccRun(t, org)
+
 	const currentAddr = "data.stackweaver_organization_usage.current"
 	const emptyAddr = "data.stackweaver_organization_usage.empty"
 
@@ -398,23 +721,24 @@ data "stackweaver_organization_usage" "empty" {
 }
 `, org, org),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttrSet(currentAddr, "id"),
-					tfresource.TestCheckResourceAttr(currentAddr, "organization", org),
-					tfresource.TestCheckResourceAttr(currentAddr, "organization_name", wantOrgName),
-					tfresource.TestCheckResourceAttr(currentAddr, "month", wantMonth),
-					tfresource.TestCheckResourceAttrSet(currentAddr, "member_count"),
-					tfresource.TestCheckResourceAttrSet(currentAddr, "hosted.runs"),
-					tfresource.TestCheckResourceAttrSet(currentAddr, "hosted.minutes"),
-					tfresource.TestCheckResourceAttrSet(currentAddr, "own.runs"),
-					tfresource.TestCheckResourceAttrSet(currentAddr, "own.minutes"),
+					func(s *terraform.State) error {
+						current := testAccAPI(t, http.MethodGet, "/organizations/"+org+"/usage", nil)
+						return organizationUsageAccCheck(currentAddr, org, current, true)(s)
+					},
+					func(s *terraform.State) error {
+						empty := testAccAPI(t, http.MethodGet, "/organizations/"+org+"/usage?month=2020-01", nil)
+						return organizationUsageAccCheck(emptyAddr, org, empty, false)(s)
+					},
 					tfresource.TestCheckResourceAttr(emptyAddr, "month", "2020-01"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "hosted.runs", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "hosted.jobs", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "hosted.syncs", "0"),
+					tfresource.TestCheckResourceAttr(emptyAddr, "hosted.seconds", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "hosted.minutes", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "own.runs", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "own.jobs", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "own.syncs", "0"),
+					tfresource.TestCheckResourceAttr(emptyAddr, "own.seconds", "0"),
 					tfresource.TestCheckResourceAttr(emptyAddr, "own.minutes", "0"),
 				),
 			},
