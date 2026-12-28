@@ -777,7 +777,7 @@ func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error 
 	}
 	if err := resourceTFEWorkspaceUpdateRest(d, meta, moved); err != nil {
 		if moved {
-			return workspaceFailedAfterMove(d, meta, err)
+			return workspaceFailedAfterMove(d, meta, workspaceMoveTarget(d), err)
 		}
 		return err
 	}
@@ -795,6 +795,8 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, false)
 	autoApplyNeedsTFE := d.HasChange("auto_apply") && !deferAutoApply
 	autoApplyRunTriggerNeedsTFE := d.HasChange("auto_apply_run_trigger") && !deferRunTrigger
+	tagBindings := d.Get("tags").(map[string]interface{})
+	clearTagBindings := len(tagBindings) == 0 && !d.Get("ignore_additional_tags").(bool)
 
 	if d.HasChange("name") || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
@@ -805,7 +807,8 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 		d.HasChange("description") || d.HasChange("agent_pool_id") ||
 		d.HasChange("global_remote_state") || d.HasChange("structured_run_output_enabled") ||
 		d.HasChange("assessments_enabled") || d.HasChange("project_id") ||
-		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") {
+		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") ||
+		(clearTagBindings && d.HasChange("tags")) {
 		autoApplyRunTrigger := d.Get("auto_apply_run_trigger").(bool)
 		if deferRunTrigger {
 			autoApplyRunTrigger = false
@@ -906,22 +909,11 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			}
 		}
 
-		if tagBindings, ok := d.Get("tags").(map[string]interface{}); ok {
-			for key, val := range tagBindings {
-				options.TagBindings = append(options.TagBindings, &tfe.TagBinding{
-					Key:   key,
-					Value: val.(string),
-				})
-			}
-
-			// If we have no tag bindings and this a deliberate change in config
-			// directly delete the existing bindings.
-			if len(options.TagBindings) == 0 && !d.Get("ignore_additional_tags").(bool) {
-				err := config.Client.Workspaces.DeleteAllTagBindings(ctx, id)
-				if err != nil {
-					return fmt.Errorf("Error removing tag bindings from workspace %s: %w", id, err)
-				}
-			}
+		for key, val := range tagBindings {
+			options.TagBindings = append(options.TagBindings, &tfe.TagBinding{
+				Key:   key,
+				Value: val.(string),
+			})
 		}
 
 		// Process all configured options.
@@ -973,17 +965,25 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			}
 		}
 
-		// Remove vcs_repo from the workspace
-		// if the value of vcs_repo has been changed
-		// by removing it from the config
-		if d.HasChange("vcs_repo") {
-			_, ok := d.GetOk("vcs_repo")
-			if !ok {
-				_, err := config.Client.Workspaces.RemoveVCSConnectionByID(ctx, id)
-				if err != nil {
-					d.Partial(true)
+		clearWorkspaceSettings := func() error {
+			if clearTagBindings {
+				if err := config.Client.Workspaces.DeleteAllTagBindings(ctx, id); err != nil {
+					return fmt.Errorf("Error removing tag bindings from workspace %s: %w", id, err)
+				}
+			}
+			if d.HasChange("vcs_repo") && options.VCSRepo == nil {
+				if _, err := config.Client.Workspaces.RemoveVCSConnectionByID(ctx, id); err != nil {
 					return fmt.Errorf("Error removing VCS repo from workspace %s: %w", id, err)
 				}
+			}
+			return nil
+		}
+
+		// Stackweaver can refuse a project move. Wait for it before clearing tags or disconnecting VCS.
+		if options.Project == nil {
+			if err := clearWorkspaceSettings(); err != nil {
+				d.Partial(true)
+				return err
 			}
 		}
 
@@ -993,6 +993,11 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			d.Partial(true)
 			return fmt.Errorf(
 				"Error updating workspace %s: %w", id, err)
+		}
+		if options.Project != nil {
+			if err := clearWorkspaceSettings(); err != nil {
+				return workspaceFailedAfterMove(d, meta, "project "+options.Project.ID, err)
+			}
 		}
 	}
 
@@ -1780,15 +1785,15 @@ func workspaceMoveFailed(d *schema.ResourceData, meta interface{}, err error) er
 	return err
 }
 
-// workspaceFailedAfterMove reports err, a failure after workspacePoolBindingMove committed, with the
+// workspaceFailedAfterMove reports err, a failure after a workspace move committed, with the
 // move named, and makes the saved state honest. Partial mode, which the update's go-tfe error paths
 // set, keeps the whole prior state (SDKv2 ResourceData.State), which no longer matches Stackweaver,
 // so it is turned off and the workspace read back: then the state holds what Stackweaver has, and a
 // retry applies the remaining changes in place. When the read-back fails too, partial mode is
 // restored, so the state keeps no planned value that was not applied, and the error asks for a
 // refresh before a retry instead of claiming the state matches.
-func workspaceFailedAfterMove(d *schema.ResourceData, meta interface{}, err error) error {
-	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to %s", d.Id(), workspaceMoveTarget(d))
+func workspaceFailedAfterMove(d *schema.ResourceData, meta interface{}, target string, err error) error {
+	moved := fmt.Sprintf("Stackweaver had already moved workspace %s to %s", d.Id(), target)
 	d.Partial(false)
 	if resetErr := workspaceResetToPrior(d); resetErr != nil {
 		d.Partial(true)

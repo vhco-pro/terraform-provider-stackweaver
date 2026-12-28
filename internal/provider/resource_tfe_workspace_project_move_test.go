@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -34,6 +35,7 @@ type workspaceProjectMoveAPI struct {
 	projectID string
 	tfeAttrs  map[string]any
 	native    map[string]any
+	tagBound  bool
 
 	refuseMoveStatus int
 	refuseMoveErrors []map[string]any
@@ -80,14 +82,20 @@ func (a *workspaceProjectMoveAPI) doc() map[string]any {
 		}
 		attrs[k] = v
 	}
+	relationships := map[string]any{
+		"organization": map[string]any{"data": map[string]any{"id": a.orgName, "type": "organizations"}},
+		"project":      map[string]any{"data": map[string]any{"id": a.projectID, "type": "projects"}},
+	}
+	if a.tagBound {
+		relationships["effective-tag-bindings"] = map[string]any{
+			"data": []any{map[string]any{"id": "tag-1", "type": "effective-tag-bindings"}},
+		}
+	}
 	return map[string]any{
-		"id":         a.wsID,
-		"type":       "workspaces",
-		"attributes": attrs,
-		"relationships": map[string]any{
-			"organization": map[string]any{"data": map[string]any{"id": a.orgName, "type": "organizations"}},
-			"project":      map[string]any{"data": map[string]any{"id": a.projectID, "type": "projects"}},
-		},
+		"id":            a.wsID,
+		"type":          "workspaces",
+		"attributes":    attrs,
+		"relationships": relationships,
 	}
 }
 
@@ -119,6 +127,9 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 						Type string `json:"type"`
 					} `json:"data"`
 				} `json:"project"`
+				TagBindings *struct {
+					Data []json.RawMessage `json:"data"`
+				} `json:"tag-bindings"`
 			} `json:"relationships"`
 		} `json:"data"`
 	}
@@ -143,7 +154,14 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		write(http.StatusCreated, map[string]any{"data": a.doc()})
 
 	case r.Method == http.MethodGet && r.URL.Path == wsByID:
-		write(http.StatusOK, map[string]any{"data": a.doc()})
+		doc := map[string]any{"data": a.doc()}
+		if a.tagBound {
+			doc["included"] = []any{map[string]any{
+				"id": "tag-1", "type": "effective-tag-bindings",
+				"attributes": map[string]any{"key": "environment", "value": "test"},
+			}}
+		}
+		write(http.StatusOK, doc)
 
 	case r.Method == http.MethodGet && r.URL.Path == wsByID+"/relationships/remote-state-consumers":
 		write(http.StatusOK, map[string]any{
@@ -162,6 +180,9 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		}
 		if targetProject != "" {
 			a.projectID = targetProject
+		}
+		if tags := in.Data.Relationships.TagBindings; tags != nil && tags.Data != nil && len(tags.Data) == 0 {
+			a.tagBound = false
 		}
 		levelMerge(a.tfeAttrs, in.Data.Attributes)
 		write(http.StatusOK, map[string]any{"data": a.doc()})
@@ -349,6 +370,8 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newWorkspaceProjectMoveAPI("prj-source")
+			api.tfeAttrs["vcs-repo"] = map[string]any{"identifier": "example/network", "oauth-token-id": "ot-1"}
+			api.tagBound = true
 			meta := startWorkspaceProjectMoveAPI(t, api)
 
 			cfgSource := map[string]any{
@@ -360,6 +383,9 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 			state, diags := levelSDKApply(t, r, meta, nil, cfgSource)
 			if diags.HasError() {
 				t.Fatal(diags)
+			}
+			if state.Attributes["vcs_repo.0.identifier"] != "example/network" || state.Attributes["tags.environment"] != "test" {
+				t.Fatalf("prior state lacks the VCS repository or tag binding: %+v", state.Attributes)
 			}
 			api.take()
 
@@ -373,6 +399,7 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 				"organization": "acme",
 				"description":  "changed alongside move",
 				"project_id":   "prj-dest",
+				"tags":         cty.MapValEmpty(cty.String),
 			}
 			planDiff, _, _ := levelSDKPlan(t, r, meta, state, cfgDest)
 			if planDiff == nil || planDiff.RequiresNew() {
@@ -390,18 +417,44 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 				}
 			}
 
-			// State and server remain unchanged at the source project and prior description.
+			// The refused move leaves the prior state and server settings intact.
 			if failed == nil || failed.ID != "ws-1" || failed.Attributes["project_id"] != "prj-source" || failed.Attributes["description"] != "original" {
 				t.Fatalf("state after refused move = %+v, want ws-1 in prj-source with description original", failed)
 			}
-			if api.projectID != "prj-source" {
-				t.Fatalf("server project = %q, want prj-source", api.projectID)
+			if failed.Attributes["vcs_repo.0.identifier"] != "example/network" || failed.Attributes["tags.environment"] != "test" {
+				t.Errorf("state after refused move lost the VCS repository or tag binding: %+v", failed.Attributes)
 			}
+			api.mu.Lock()
+			if api.projectID != "prj-source" {
+				t.Errorf("server project = %q, want prj-source", api.projectID)
+			}
+			if api.tfeAttrs["description"] != "original" {
+				t.Errorf("server description = %q, want original", api.tfeAttrs["description"])
+			}
+			if api.tfeAttrs["vcs-repo"] == nil {
+				t.Error("refused move disconnected the server's VCS repository")
+			}
+			if !api.tagBound {
+				t.Error("refused move cleared the server's tag binding")
+			}
+			api.mu.Unlock()
 
 			// A later plan is still an in-place update, never a replacement.
 			retryDiff, _, _ := levelSDKPlan(t, r, meta, failed, cfgDest)
 			if retryDiff == nil || retryDiff.RequiresNew() {
 				t.Fatalf("retry plan = %+v, want in-place update", retryDiff)
+			}
+
+			api.mu.Lock()
+			api.refuseMoveStatus = 0
+			api.mu.Unlock()
+			moved, diags := levelSDKApply(t, r, meta, failed, cfgDest)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if moved.ID != "ws-1" || moved.Attributes["project_id"] != "prj-dest" ||
+				moved.Attributes["vcs_repo.0.identifier"] != "" || moved.Attributes["tags.environment"] != "" {
+				t.Fatalf("retry did not move the workspace and remove its VCS repository and tag binding: %+v", moved.Attributes)
 			}
 		})
 	}

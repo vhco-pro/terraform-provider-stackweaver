@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-cty/cty/msgpack"
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov5"
 	sdkdiag "github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -278,10 +280,38 @@ func workspaceDataSourceRead(t *testing.T, meta ConfiguredClient, config map[str
 
 func TestWorkspaceAutoApplyPolicySchema(t *testing.T) {
 	p := Provider()
+	api := newWorkspaceAutoApplyAPI()
+	p.SetMeta(startWorkspaceAutoApplyAPI(t, api))
+	server := p.GRPCProvider()
 	for _, name := range []string{"tfe_workspace", "stackweaver_workspace"} {
 		r := p.ResourcesMap[name]
 		if r == nil {
 			t.Fatalf("resource %s is not registered", name)
+		}
+
+		validate := func(attr string, value any, wantValid bool) {
+			t.Helper()
+			config := levelConfigValue(t, r, workspaceNativeTestConfig(map[string]any{attr: value}))
+			raw, err := msgpack.Marshal(config, r.CoreConfigSchema().ImpliedType())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := server.ValidateResourceTypeConfig(t.Context(), &tfprotov5.ValidateResourceTypeConfigRequest{
+				TypeName: name,
+				Config:   &tfprotov5.DynamicValue{MsgPack: raw},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var errors []string
+			for _, diagnostic := range resp.Diagnostics {
+				if diagnostic.Severity == tfprotov5.DiagnosticSeverityError {
+					errors = append(errors, diagnostic.Summary)
+				}
+			}
+			if wantValid && len(errors) != 0 || !wantValid && (len(errors) != 1 || !strings.Contains(errors[0], attr)) {
+				t.Errorf("%s: validating %s = %v: valid %v, errors %v", name, attr, value, wantValid, errors)
+			}
 		}
 
 		policy, ok := r.Schema["auto_apply_policy"]
@@ -294,9 +324,6 @@ func TestWorkspaceAutoApplyPolicySchema(t *testing.T) {
 		if strings.TrimSpace(policy.Description) == "" {
 			t.Errorf("%s: auto_apply_policy has no description", name)
 		}
-		if policy.ValidateFunc == nil {
-			t.Fatalf("%s: auto_apply_policy has no validator", name)
-		}
 		for v, wantValid := range map[string]bool{
 			"all-changes":         true,
 			"creates-and-updates": true,
@@ -305,10 +332,7 @@ func TestWorkspaceAutoApplyPolicySchema(t *testing.T) {
 			"none":                false,
 			"ALL-CHANGES":         false,
 		} {
-			_, errs := policy.ValidateFunc(v, "auto_apply_policy")
-			if (len(errs) == 0) != wantValid {
-				t.Errorf("%s: auto_apply_policy = %q: valid %v, errors %v", name, v, wantValid, errs)
-			}
+			validate("auto_apply_policy", v, wantValid)
 		}
 
 		expiry, ok := r.Schema["plan_expiry_hours"]
@@ -321,14 +345,8 @@ func TestWorkspaceAutoApplyPolicySchema(t *testing.T) {
 		if strings.TrimSpace(expiry.Description) == "" {
 			t.Errorf("%s: plan_expiry_hours has no description", name)
 		}
-		if expiry.ValidateFunc == nil {
-			t.Fatalf("%s: plan_expiry_hours has no validator", name)
-		}
 		for v, wantValid := range map[int]bool{-1: false, 0: true, 1: true, 336: true, 8760: true, 8761: false} {
-			_, errs := expiry.ValidateFunc(v, "plan_expiry_hours")
-			if (len(errs) == 0) != wantValid {
-				t.Errorf("%s: plan_expiry_hours = %d: valid %v, errors %v", name, v, wantValid, errs)
-			}
+			validate("plan_expiry_hours", v, wantValid)
 		}
 
 		ds := p.DataSourcesMap[name]
@@ -349,6 +367,11 @@ func TestWorkspaceAutoApplyPolicySchema(t *testing.T) {
 			if strings.TrimSpace(a.Description) == "" {
 				t.Errorf("data source %s: %s has no description", name, k)
 			}
+		}
+	}
+	for _, req := range api.take() {
+		if req.method != http.MethodGet {
+			t.Errorf("configuration validation sent a write: %s %s", req.method, req.path)
 		}
 	}
 }
@@ -1026,11 +1049,13 @@ data "stackweaver_workspace" "test" {
 			},
 			{
 				Config:      config(`auto_apply_policy = "invalid"`),
-				ExpectError: regexp.MustCompile(`auto_apply_policy`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`expected auto_apply_policy to be one of`),
 			},
 			{
 				Config:      config(`plan_expiry_hours = 8761`),
-				ExpectError: regexp.MustCompile(`plan_expiry_hours`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`expected plan_expiry_hours to be in the range`),
 			},
 		},
 	})

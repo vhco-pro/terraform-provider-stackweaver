@@ -114,7 +114,8 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Update:** `Workspaces.UpdateByID(id, WorkspaceUpdateOptions)` → `PATCH /workspaces/:id`. Same
   attribute + `vcs-repo` handling. `tag_names` diffs are applied out-of-band via `AddTags`/`RemoveTags`
   (`POST`/`DELETE /workspaces/:id/relationships/tags`). Removing the `vcs_repo` block calls
-  `RemoveVCSConnectionByID`.
+  `RemoveVCSConnectionByID`. When the update changes `project_id`, VCS disconnection and
+  `DeleteAllTagBindings` wait until the API accepts the project change.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,

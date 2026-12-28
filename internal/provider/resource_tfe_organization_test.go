@@ -1830,6 +1830,10 @@ func levelConfigValue(t *testing.T, r *schema.Resource, config map[string]any) c
 			vals[name] = cty.NullVal(at)
 			continue
 		}
+		if v, ok := v.(cty.Value); ok {
+			vals[name] = v
+			continue
+		}
 		switch at {
 		case cty.String:
 			vals[name] = cty.StringVal(v.(string))

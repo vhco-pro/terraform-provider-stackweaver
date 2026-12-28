@@ -171,7 +171,16 @@ The following Stackweaver settings need the Stackweaver release after 5.192.0. L
 configuration keeps the server's value and plans no change. On create, Stackweaver defaults them to
 `all-changes` and `336` hours. Neither setting is inherited from the project.
 
-* `auto_apply_policy` - (Optional) Which plan actions may apply automatically when `auto_apply` or `auto_apply_run_trigger` is enabled. Allowed values are `all-changes`, `creates-and-updates` and `creates-only`. Plans with disallowed actions wait for confirmation.
+* `auto_apply_policy` - (Optional) Which plan actions may apply automatically when `auto_apply` or
+  `auto_apply_run_trigger` is enabled.
+
+  * `all-changes` allows every action, including deletes and replacements.
+  * `creates-and-updates` allows only creates and in-place updates.
+  * `creates-only` allows only creates.
+
+  Plans with disallowed actions wait for confirmation. An explicit per-run auto-apply request bypasses
+  the workspace policy.
+
 * `plan_expiry_hours` - (Optional) Hours a plan may wait for confirmation before it is discarded, from `0` to `8760`. `0` disables expiry.
 
 When Stackweaver refuses one of these settings while the workspace is created, the apply still
