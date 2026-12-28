@@ -34,14 +34,18 @@ Declare at most one `stackweaver_vcs_connection_scope` per connection.
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `id` | string | Computed | - | - | no | equals `vcs_connection_id` |
 | `vcs_connection_id` | string | Required | yes | - | no | canonical lowercase UUID (plan-time) |
-| `organization_scoped` | bool | Optional+Computed | no | `false` | no | `true` serves every project and organization-wide users; `false` limits to `project_ids` |
-| `project_ids` | set(string) | Optional | no | - | no | authoritative allowed project IDs; canonical lowercase UUIDs (plan-time); omitted or empty clears allowed projects |
+| `organization_scoped` | bool | Optional+Computed | no | server value | no | `true` serves every project and organization-wide users; `false` limits to `project_ids`; omitted preserves the server's value |
+| `project_ids` | set(string) | Optional+Computed | no | server value | no | authoritative allowed project IDs; canonical lowercase UUIDs without null elements (plan-time); omitted preserves the server's allowed projects; `[]` clears them |
 
 ## Wire contract
 
-- **Create and update:** `PATCH /vcs-connections/:id` with `data.type = "vcs-connections"`,
-  `data.attributes.organization-scoped` and `data.relationships.allowed-projects.data` (typed
-  `projects` references, sorted by ID; `[]` when omitted or empty). A no-op update sends no write.
+- **Create and update:** `PATCH /vcs-connections/:id` with `data.type = "vcs-connections"` and only
+  the configured (and on update, changed) fields: `data.attributes.organization-scoped` and/or
+  `data.relationships.allowed-projects.data` (typed `projects` references, sorted by ID; `[]` only
+  when `project_ids = []` is explicitly configured). Adopting a connection with only
+  `vcs_connection_id` reads its current scope via `GET /vcs-connections/:id` without sending a
+  `PATCH`. A no-op update sends no write. Null elements inside `project_ids` and any still-unknown
+  configured write values are rejected with an attribute diagnostic before any write.
 - **Read:** `GET /vcs-connections/:id`. A documented 404 removes the resource from state; an
   undocumented 404 is reported as an error and keeps the resource in state.
 - **Delete:** `PATCH /vcs-connections/:id` with `data.attributes.organization-scoped = true` only,

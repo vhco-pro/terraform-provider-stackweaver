@@ -63,10 +63,12 @@ The following arguments are supported:
 * `vcs_connection_id` - (Required) ID of the VCS connection, as a canonical lowercase UUID. Changing
   it replaces the resource.
 * `organization_scoped` - (Optional) Whether every project of the organization and organization-wide
-  resources may use the connection. Defaults to `false`, which limits the connection to `project_ids`.
+  resources may use the connection. When omitted, Stackweaver keeps its current setting and
+  Terraform stores that value in state.
 * `project_ids` - (Optional) IDs of the projects allowed to use the connection while
-  `organization_scoped` is `false`, as canonical lowercase UUIDs. Setting an empty set or omitting
-  this argument clears the allowed projects.
+  `organization_scoped` is `false`, as canonical lowercase UUIDs. When omitted, Stackweaver keeps
+  its current allowed projects and Terraform stores them in state. Set `project_ids = []` to clear
+  the allowed projects.
 
 Stackweaver refuses a change that would cut off a workspace, playbook, inventory, registry module
 or Git credential outside the proposed projects, and names the affected resources in the error.

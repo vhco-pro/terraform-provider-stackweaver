@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -232,7 +233,18 @@ func (h *vcsScopeTestHarness) plan(cfg modelStackweaverVCSConnectionScope, prior
 		p.ID = prior.ID
 	}
 	if p.OrganizationScoped.IsNull() {
-		p.OrganizationScoped = types.BoolValue(false)
+		if prior != nil {
+			p.OrganizationScoped = prior.OrganizationScoped
+		} else {
+			p.OrganizationScoped = types.BoolUnknown()
+		}
+	}
+	if p.ProjectIDs.IsNull() {
+		if prior != nil {
+			p.ProjectIDs = prior.ProjectIDs
+		} else {
+			p.ProjectIDs = types.SetUnknown(types.StringType)
+		}
 	}
 	return p
 }
@@ -310,8 +322,11 @@ func TestVCSConnectionScopeResourceSchema(t *testing.T) {
 		"id":                  markComputed,
 		"vcs_connection_id":   markRequired,
 		"organization_scoped": markOptionalComputed,
-		"project_ids":         markOptional,
+		"project_ids":         markOptionalComputed,
 	})
+	if orgAttr, ok := s.Attributes["organization_scoped"].(schema.BoolAttribute); !ok || orgAttr.Default != nil {
+		t.Error("organization_scoped must not have a static Default; omitted values come from the server")
+	}
 	if !stringRequiresReplace(t, s, "vcs_connection_id") {
 		t.Error("changing vcs_connection_id must require replacement")
 	}
@@ -323,6 +338,25 @@ func TestVCSConnectionScopeResourceSchema(t *testing.T) {
 	}
 	if d := validateString(t, s, "vcs_connection_id", types.StringValue(vcsScopeTestConn1)); d.HasError() {
 		t.Errorf("canonical UUID vcs_connection_id refused: %v", d)
+	}
+
+	// Null elements inside project_ids must be rejected at validation time.
+	projAttr, ok := s.Attributes["project_ids"].(schema.SetAttribute)
+	if !ok {
+		t.Fatal("project_ids is not a SetAttribute")
+	}
+	nullElemSet := types.SetValueMust(types.StringType, []attr.Value{types.StringNull()})
+	var nullElemDiags diag.Diagnostics
+	for _, v := range projAttr.Validators {
+		var vResp validator.SetResponse
+		v.ValidateSet(context.Background(), validator.SetRequest{
+			Path:        path.Root("project_ids"),
+			ConfigValue: nullElemSet,
+		}, &vResp)
+		nullElemDiags.Append(vResp.Diagnostics...)
+	}
+	if !nullElemDiags.HasError() {
+		t.Error("null element inside project_ids was accepted by schema validators")
 	}
 }
 
@@ -380,7 +414,8 @@ func TestVCSConnectionScopeLifecycle(t *testing.T) {
 		t.Errorf("no-op update changed state: %+v", again)
 	}
 
-	// Switch to organization_scoped = true and remove project_ids.
+	// Switch to organization_scoped = true while omitting project_ids: preserves existing projects
+	// and omits relationships from PATCH.
 	widen := modelStackweaverVCSConnectionScope{
 		ID:                 types.StringNull(),
 		VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
@@ -391,12 +426,19 @@ func TestVCSConnectionScopeLifecycle(t *testing.T) {
 	if d.HasError() {
 		t.Fatalf("widen update: %v", d)
 	}
-	if !state.OrganizationScoped.ValueBool() || !state.ProjectIDs.IsNull() {
-		t.Fatalf("widened state = %+v, want organization_scoped=true and project_ids=null", state)
+	if !state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(vcsScopeSet(vcsScopeTestProj2, vcsScopeTestProj3)) {
+		t.Fatalf("widened state = %+v, want organization_scoped=true and preserved [p2, p3]", state)
 	}
-	h.api.writes()
+	if w := h.api.writes(); len(w) != 1 || w[0].method != http.MethodPatch {
+		t.Fatalf("widen writes = %+v, want one PATCH", w)
+	} else {
+		data, _ := w[0].body["data"].(map[string]any)
+		if _, hasRels := data["relationships"]; hasRels {
+			t.Errorf("widen PATCH sent relationships when project_ids was omitted: %v", data)
+		}
+	}
 
-	// Switch back to limited with explicit empty project_ids = [].
+	// Switch back to limited with explicit empty project_ids = [] clears allowed projects.
 	emptyLimited := modelStackweaverVCSConnectionScope{
 		ID:                 types.StringNull(),
 		VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
@@ -409,6 +451,9 @@ func TestVCSConnectionScopeLifecycle(t *testing.T) {
 	}
 	if state.OrganizationScoped.ValueBool() || state.ProjectIDs.IsNull() || len(state.ProjectIDs.Elements()) != 0 {
 		t.Fatalf("empty limited state = %+v, want organization_scoped=false and empty set", state)
+	}
+	if len(h.api.connections[vcsScopeTestConn1].projectIDs) != 0 {
+		t.Errorf("server projects after explicit empty clear = %v, want empty", h.api.connections[vcsScopeTestConn1].projectIDs)
 	}
 	h.api.writes()
 
@@ -441,8 +486,37 @@ func TestVCSConnectionScopeLifecycle(t *testing.T) {
 }
 
 func TestVCSConnectionScopeDefaultsAndOmittedArguments(t *testing.T) {
-	t.Run("omitted organization_scoped defaults to false", func(t *testing.T) {
+	t.Run("adopting with only vcs_connection_id preserves existing scope without PATCH", func(t *testing.T) {
 		h := newVCSScopeTestHarness(t)
+		h.api.connections[vcsScopeTestConn1] = &vcsScopeTestRecord{
+			id:                 vcsScopeTestConn1,
+			organizationScoped: false,
+			projectIDs:         []string{vcsScopeTestProj1, vcsScopeTestProj2},
+		}
+		h.api.inUseProject = vcsScopeTestProj2
+		h.api.inUseName = "prod-network"
+
+		cfg := modelStackweaverVCSConnectionScope{
+			ID:                 types.StringNull(),
+			VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
+			OrganizationScoped: types.BoolNull(),
+			ProjectIDs:         types.SetNull(types.StringType),
+		}
+		state, d := h.create(cfg)
+		if d.HasError() {
+			t.Fatalf("create with omitted scope: %v", d)
+		}
+		if w := h.api.writes(); len(w) != 0 {
+			t.Errorf("adopting with omitted fields sent writes %+v, want none", w)
+		}
+		if state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(vcsScopeSet(vcsScopeTestProj1, vcsScopeTestProj2)) {
+			t.Fatalf("state = %+v, want preserved organization_scoped=false and [p1, p2]", state)
+		}
+	})
+
+	t.Run("omitted organization_scoped preserves server flag and leaves attributes out of PATCH", func(t *testing.T) {
+		h := newVCSScopeTestHarness(t)
+		h.api.connections[vcsScopeTestConn1].organizationScoped = true
 		cfg := modelStackweaverVCSConnectionScope{
 			ID:                 types.StringNull(),
 			VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
@@ -453,13 +527,22 @@ func TestVCSConnectionScopeDefaultsAndOmittedArguments(t *testing.T) {
 		if d.HasError() {
 			t.Fatalf("create: %v", d)
 		}
-		if state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(cfg.ProjectIDs) {
-			t.Fatalf("state = %+v, want organization_scoped=false and [p1]", state)
+		if !state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(cfg.ProjectIDs) {
+			t.Fatalf("state = %+v, want preserved organization_scoped=true and [p1]", state)
+		}
+		w := h.api.writes()
+		if len(w) != 1 || w[0].method != http.MethodPatch {
+			t.Fatalf("writes = %+v, want one PATCH", w)
+		}
+		data, _ := w[0].body["data"].(map[string]any)
+		if _, hasAttrs := data["attributes"]; hasAttrs {
+			t.Errorf("PATCH included attributes when organization_scoped was omitted: %v", data)
 		}
 	})
 
-	t.Run("organization_scoped true with omitted project_ids clears pre-existing projects", func(t *testing.T) {
+	t.Run("organization_scoped true with omitted project_ids preserves pre-existing projects", func(t *testing.T) {
 		h := newVCSScopeTestHarness(t)
+		h.api.connections[vcsScopeTestConn1].organizationScoped = false
 		h.api.connections[vcsScopeTestConn1].projectIDs = []string{vcsScopeTestProj1}
 		cfg := modelStackweaverVCSConnectionScope{
 			ID:                 types.StringNull(),
@@ -471,13 +554,344 @@ func TestVCSConnectionScopeDefaultsAndOmittedArguments(t *testing.T) {
 		if d.HasError() {
 			t.Fatalf("create: %v", d)
 		}
-		if !state.OrganizationScoped.ValueBool() || !state.ProjectIDs.IsNull() {
-			t.Fatalf("state = %+v, want organization_scoped=true and project_ids=null", state)
+		if !state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(vcsScopeSet(vcsScopeTestProj1)) {
+			t.Fatalf("state = %+v, want organization_scoped=true and preserved [p1]", state)
+		}
+		w := h.api.writes()
+		if len(w) != 1 || w[0].method != http.MethodPatch {
+			t.Fatalf("writes = %+v, want one PATCH", w)
+		}
+		data, _ := w[0].body["data"].(map[string]any)
+		if _, hasRels := data["relationships"]; hasRels {
+			t.Errorf("PATCH included relationships when project_ids was omitted: %v", data)
+		}
+		if !slices.Equal(h.api.connections[vcsScopeTestConn1].projectIDs, []string{vcsScopeTestProj1}) {
+			t.Errorf("server projects = %v, want preserved [p1]", h.api.connections[vcsScopeTestConn1].projectIDs)
+		}
+	})
+
+	t.Run("explicit empty project_ids clears pre-existing projects without changing organization_scoped", func(t *testing.T) {
+		h := newVCSScopeTestHarness(t)
+		h.api.connections[vcsScopeTestConn1].organizationScoped = true
+		h.api.connections[vcsScopeTestConn1].projectIDs = []string{vcsScopeTestProj1}
+		cfg := modelStackweaverVCSConnectionScope{
+			ID:                 types.StringNull(),
+			VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
+			OrganizationScoped: types.BoolNull(),
+			ProjectIDs:         vcsScopeSet(),
+		}
+		state, d := h.create(cfg)
+		if d.HasError() {
+			t.Fatalf("create: %v", d)
+		}
+		if !state.OrganizationScoped.ValueBool() || state.ProjectIDs.IsNull() || len(state.ProjectIDs.Elements()) != 0 {
+			t.Fatalf("state = %+v, want organization_scoped=true and empty project_ids", state)
 		}
 		if len(h.api.connections[vcsScopeTestConn1].projectIDs) != 0 {
 			t.Errorf("server projects = %v, want cleared", h.api.connections[vcsScopeTestConn1].projectIDs)
 		}
+		w := h.api.writes()
+		if len(w) != 1 || w[0].method != http.MethodPatch {
+			t.Fatalf("writes = %+v, want one PATCH", w)
+		}
+		data, _ := w[0].body["data"].(map[string]any)
+		if _, hasAttrs := data["attributes"]; hasAttrs {
+			t.Errorf("PATCH included attributes when organization_scoped was omitted: %v", data)
+		}
 	})
+
+	t.Run("update changing only one field omits the other from PATCH", func(t *testing.T) {
+		h := newVCSScopeTestHarness(t)
+		h.api.connections[vcsScopeTestConn1] = &vcsScopeTestRecord{
+			id:                 vcsScopeTestConn1,
+			organizationScoped: false,
+			projectIDs:         []string{vcsScopeTestProj1},
+		}
+		state := modelStackweaverVCSConnectionScope{
+			ID:                 types.StringValue(vcsScopeTestConn1),
+			VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
+			OrganizationScoped: types.BoolValue(false),
+			ProjectIDs:         vcsScopeSet(vcsScopeTestProj1),
+		}
+		// Change only project_ids while organization_scoped is omitted.
+		onlyProjects := modelStackweaverVCSConnectionScope{
+			ID:                 types.StringNull(),
+			VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
+			OrganizationScoped: types.BoolNull(),
+			ProjectIDs:         vcsScopeSet(vcsScopeTestProj1, vcsScopeTestProj2),
+		}
+		state, d := h.update(onlyProjects, state)
+		if d.HasError() {
+			t.Fatalf("update project_ids only: %v", d)
+		}
+		w := h.api.writes()
+		if len(w) != 1 {
+			t.Fatalf("writes = %+v, want 1", w)
+		}
+		data, _ := w[0].body["data"].(map[string]any)
+		if _, hasAttrs := data["attributes"]; hasAttrs {
+			t.Errorf("project-only update sent attributes: %v", data)
+		}
+		if state.OrganizationScoped.ValueBool() || !state.ProjectIDs.Equal(onlyProjects.ProjectIDs) {
+			t.Fatalf("state after project-only update = %+v", state)
+		}
+	})
+}
+
+func TestVCSConnectionScopeOmittedProtocol(t *testing.T) {
+	for name, tc := range map[string]struct {
+		initialOrgScoped bool
+		initialProjects  []string
+		inUseProject     string
+	}{
+		"limited connection with in-use workspace": {
+			initialOrgScoped: false,
+			initialProjects:  []string{vcsScopeTestProj1, vcsScopeTestProj2},
+			inUseProject:     vcsScopeTestProj2,
+		},
+		"organization-scoped connection with no projects": {
+			initialOrgScoped: true,
+			initialProjects:  nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newVCSScopeTestAPI()
+			api.connections[vcsScopeTestConn1] = &vcsScopeTestRecord{
+				id:                 vcsScopeTestConn1,
+				organizationScoped: tc.initialOrgScoped,
+				projectIDs:         slices.Clone(tc.initialProjects),
+			}
+			api.inUseProject = tc.inUseProject
+			api.inUseName = "prod-network"
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/.well-known/terraform.json", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"tfe.v2":"/api/v2/","tfe.v2.1":"/api/v2/","tfe.v2.2":"/api/v2/"}`)
+			})
+			mux.HandleFunc("/api/v2/ping", func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("TFP-API-Version", "2.5") })
+			mux.Handle("/api/v2/", api)
+			srv := httptest.NewTLSServer(mux)
+			t.Cleanup(srv.Close)
+
+			server := providerserver.NewProtocol6(NewFrameworkProvider())()
+			schemas, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+			if err != nil || protocolError(schemas.Diagnostics) != "" {
+				t.Fatalf("schema: %v %s", err, protocolError(schemas.Diagnostics))
+			}
+			resSchema := schemas.ResourceSchemas["stackweaver_vcs_connection_scope"]
+			objType := resSchema.ValueType().(tftypes.Object)
+			dynamic := func(typ tftypes.Type, v tftypes.Value) *tfprotov6.DynamicValue {
+				d, err := tfprotov6.NewDynamicValue(typ, v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &d
+			}
+			cfgType := schemas.Provider.ValueType()
+			configured, err := server.ConfigureProvider(t.Context(), &tfprotov6.ConfigureProviderRequest{
+				Config: dynamic(cfgType, tftypes.NewValue(cfgType, map[string]tftypes.Value{
+					"hostname":        tftypes.NewValue(tftypes.String, strings.TrimPrefix(srv.URL, "https://")),
+					"token":           tftypes.NewValue(tftypes.String, "t"),
+					"organization":    tftypes.NewValue(tftypes.String, "demo"),
+					"ssl_skip_verify": tftypes.NewValue(tftypes.Bool, true),
+				})),
+			})
+			if err != nil || protocolError(configured.Diagnostics) != "" {
+				t.Fatalf("configure: %v %s", err, protocolError(configured.Diagnostics))
+			}
+
+			// Plan create with only vcs_connection_id set.
+			omittedConfig := map[string]tftypes.Value{
+				"id":                  tftypes.NewValue(tftypes.String, nil),
+				"vcs_connection_id":   tftypes.NewValue(tftypes.String, vcsScopeTestConn1),
+				"organization_scoped": tftypes.NewValue(tftypes.Bool, nil),
+				"project_ids":         tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+			}
+			proposedCreate := map[string]tftypes.Value{
+				"id":                  tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+				"vcs_connection_id":   omittedConfig["vcs_connection_id"],
+				"organization_scoped": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue),
+				"project_ids":         tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, tftypes.UnknownValue),
+			}
+			createPlan, err := server.PlanResourceChange(t.Context(), &tfprotov6.PlanResourceChangeRequest{
+				TypeName:         "stackweaver_vcs_connection_scope",
+				Config:           dynamic(objType, tftypes.NewValue(objType, omittedConfig)),
+				PriorState:       dynamic(objType, tftypes.NewValue(objType, nil)),
+				ProposedNewState: dynamic(objType, tftypes.NewValue(objType, proposedCreate)),
+			})
+			if err != nil || protocolError(createPlan.Diagnostics) != "" {
+				t.Fatalf("create plan: %v %s", err, protocolError(createPlan.Diagnostics))
+			}
+
+			// Apply create: must preserve server scope without sending PATCH.
+			applied, err := server.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+				TypeName:     "stackweaver_vcs_connection_scope",
+				Config:       dynamic(objType, tftypes.NewValue(objType, omittedConfig)),
+				PriorState:   dynamic(objType, tftypes.NewValue(objType, nil)),
+				PlannedState: createPlan.PlannedState,
+			})
+			if err != nil || protocolError(applied.Diagnostics) != "" {
+				t.Fatalf("create apply: %v %s", err, protocolError(applied.Diagnostics))
+			}
+			if w := api.writes(); len(w) != 0 {
+				t.Errorf("adopt apply sent writes %+v, want none", w)
+			}
+			stateVal, err := applied.NewState.Unmarshal(objType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stateMap map[string]tftypes.Value
+			if err := stateVal.As(&stateMap); err != nil {
+				t.Fatal(err)
+			}
+			if !stateMap["organization_scoped"].Equal(tftypes.NewValue(tftypes.Bool, tc.initialOrgScoped)) {
+				t.Errorf("state organization_scoped = %v, want %t", stateMap["organization_scoped"], tc.initialOrgScoped)
+			}
+
+			// Follow-up plan with omitted config (ProposedNewState uses Unknown for omitted Optional+Computed,
+			// as Terraform Core sends) must produce an empty plan.
+			followUpProposed := map[string]tftypes.Value{
+				"id":                  tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+				"vcs_connection_id":   omittedConfig["vcs_connection_id"],
+				"organization_scoped": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue),
+				"project_ids":         tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, tftypes.UnknownValue),
+			}
+			followUpPlan, err := server.PlanResourceChange(t.Context(), &tfprotov6.PlanResourceChangeRequest{
+				TypeName:         "stackweaver_vcs_connection_scope",
+				Config:           dynamic(objType, tftypes.NewValue(objType, omittedConfig)),
+				PriorState:       applied.NewState,
+				ProposedNewState: dynamic(objType, tftypes.NewValue(objType, followUpProposed)),
+			})
+			if err != nil || protocolError(followUpPlan.Diagnostics) != "" {
+				t.Fatalf("follow-up plan: %v %s", err, protocolError(followUpPlan.Diagnostics))
+			}
+			if len(followUpPlan.RequiresReplace) != 0 {
+				t.Errorf("follow-up plan requires replace: %v", followUpPlan.RequiresReplace)
+			}
+			followUpVal, err := followUpPlan.PlannedState.Unmarshal(objType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !followUpVal.Equal(stateVal) {
+				t.Errorf("follow-up plan is not empty:\nplanned = %v\nprior   = %v", followUpVal, stateVal)
+			}
+		})
+	}
+}
+
+func TestVCSConnectionScopeInvalidWriteValues(t *testing.T) {
+	nullElemSet := types.SetValueMust(types.StringType, []attr.Value{types.StringValue(vcsScopeTestProj1), types.StringNull()})
+	unknownElemSet := types.SetValueMust(types.StringType, []attr.Value{types.StringValue(vcsScopeTestProj1), types.StringUnknown()})
+
+	hasAttrError := func(diags diag.Diagnostics, attrName string) bool {
+		want := path.Root(attrName)
+		for _, d := range diags {
+			if d.Severity() != diag.SeverityError {
+				continue
+			}
+			if ad, ok := d.(diag.DiagnosticWithPath); ok && ad.Path().Equal(want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for name, tc := range map[string]struct {
+		cfg      modelStackweaverVCSConnectionScope
+		plan     modelStackweaverVCSConnectionScope
+		wantAttr string
+		onUpdate bool
+	}{
+		"create with null element in project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: nullElemSet},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringUnknown(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: nullElemSet},
+			wantAttr: "project_ids",
+		},
+		"update with null element in project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: nullElemSet},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringValue(vcsScopeTestConn1), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: nullElemSet},
+			wantAttr: "project_ids",
+			onUpdate: true,
+		},
+		"create with unknown element in project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: unknownElemSet},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringUnknown(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: unknownElemSet},
+			wantAttr: "project_ids",
+		},
+		"update with unknown element in project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: unknownElemSet},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringValue(vcsScopeTestConn1), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: unknownElemSet},
+			wantAttr: "project_ids",
+			onUpdate: true,
+		},
+		"create with unknown configured project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: types.SetUnknown(types.StringType)},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringUnknown(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: types.SetUnknown(types.StringType)},
+			wantAttr: "project_ids",
+		},
+		"update with unknown configured project_ids": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: types.SetUnknown(types.StringType)},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringValue(vcsScopeTestConn1), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolValue(false), ProjectIDs: types.SetUnknown(types.StringType)},
+			wantAttr: "project_ids",
+			onUpdate: true,
+		},
+		"create with unknown configured organization_scoped": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolUnknown(), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringUnknown(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolUnknown(), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			wantAttr: "organization_scoped",
+		},
+		"update with unknown configured organization_scoped": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolUnknown(), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringValue(vcsScopeTestConn1), VCSConnectionID: types.StringValue(vcsScopeTestConn1), OrganizationScoped: types.BoolUnknown(), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			wantAttr: "organization_scoped",
+			onUpdate: true,
+		},
+		"create with unknown vcs_connection_id": {
+			cfg:      modelStackweaverVCSConnectionScope{ID: types.StringNull(), VCSConnectionID: types.StringUnknown(), OrganizationScoped: types.BoolValue(false), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			plan:     modelStackweaverVCSConnectionScope{ID: types.StringUnknown(), VCSConnectionID: types.StringUnknown(), OrganizationScoped: types.BoolValue(false), ProjectIDs: vcsScopeSet(vcsScopeTestProj1)},
+			wantAttr: "vcs_connection_id",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newVCSScopeTestHarness(t)
+			h.api.connections[vcsScopeTestConn1].organizationScoped = false
+			h.api.connections[vcsScopeTestConn1].projectIDs = []string{vcsScopeTestProj1, vcsScopeTestProj2}
+
+			var diags diag.Diagnostics
+			if tc.onUpdate {
+				prior := modelStackweaverVCSConnectionScope{
+					ID:                 types.StringValue(vcsScopeTestConn1),
+					VCSConnectionID:    types.StringValue(vcsScopeTestConn1),
+					OrganizationScoped: types.BoolValue(false),
+					ProjectIDs:         vcsScopeSet(vcsScopeTestProj1, vcsScopeTestProj2),
+				}
+				resp := &resource.UpdateResponse{State: tfsdk.State{Schema: h.s, Raw: h.raw(prior)}}
+				h.r.Update(context.Background(), resource.UpdateRequest{
+					Config: tfsdk.Config{Schema: h.s, Raw: h.raw(tc.cfg)},
+					Plan:   tfsdk.Plan{Schema: h.s, Raw: h.raw(tc.plan)},
+					State:  tfsdk.State{Schema: h.s, Raw: h.raw(prior)},
+				}, resp)
+				diags = resp.Diagnostics
+			} else {
+				resp := &resource.CreateResponse{State: tfsdk.State{Schema: h.s, Raw: h.null()}}
+				h.r.Create(context.Background(), resource.CreateRequest{
+					Config: tfsdk.Config{Schema: h.s, Raw: h.raw(tc.cfg)},
+					Plan:   tfsdk.Plan{Schema: h.s, Raw: h.raw(tc.plan)},
+				}, resp)
+				diags = resp.Diagnostics
+			}
+			if !hasAttrError(diags, tc.wantAttr) {
+				t.Errorf("diagnostics = %v, want attribute error on %q", diags, tc.wantAttr)
+			}
+			if w := h.api.writes(); len(w) != 0 {
+				t.Errorf("invalid write sent %+v, want no PATCH", w)
+			}
+			if !slices.Equal(h.api.connections[vcsScopeTestConn1].projectIDs, []string{vcsScopeTestProj1, vcsScopeTestProj2}) {
+				t.Errorf("server projects mutated to %v", h.api.connections[vcsScopeTestConn1].projectIDs)
+			}
+		})
+	}
 }
 
 func TestVCSConnectionScopeImportAndPlanProtocol(t *testing.T) {

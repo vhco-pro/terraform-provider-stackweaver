@@ -7,16 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -48,11 +48,19 @@ type modelStackweaverVCSConnectionScope struct {
 	ProjectIDs         types.Set    `tfsdk:"project_ids"`
 }
 
+func vcsScopeProjectSet(ids []string) types.Set {
+	elems := make([]attr.Value, 0, len(ids))
+	for _, id := range ids {
+		elems = append(elems, types.StringValue(id))
+	}
+	return types.SetValueMust(types.StringType, elems)
+}
+
 func (m *modelStackweaverVCSConnectionScope) applyServer(s *stackweaver.VCSConnectionScope) {
 	m.ID = types.StringValue(s.ID)
 	m.VCSConnectionID = types.StringValue(s.ID)
 	m.OrganizationScoped = types.BoolValue(*s.OrganizationScoped)
-	m.ProjectIDs = gitCredentialIDSet(s.ProjectIDs, m.ProjectIDs)
+	m.ProjectIDs = vcsScopeProjectSet(s.ProjectIDs)
 }
 
 func checkVCSScopeSupported(s *stackweaver.VCSConnectionScope, id string, diags *diag.Diagnostics) bool {
@@ -66,24 +74,78 @@ func checkVCSScopeSupported(s *stackweaver.VCSConnectionScope, id string, diags 
 	return false
 }
 
-func vcsScopeWriteOptions(plan modelStackweaverVCSConnectionScope) stackweaver.VCSConnectionScopeOptions {
-	orgScoped := plan.OrganizationScoped.ValueBool()
-	ids := setStrings(plan.ProjectIDs)
-	if ids == nil {
-		ids = []string{}
+// vcsScopeProjectIDs returns the known project IDs of set, rejecting an unknown set or any null or
+// unknown element with an attribute diagnostic on project_ids.
+func vcsScopeProjectIDs(set types.Set, diags *diag.Diagnostics) ([]string, bool) {
+	if set.IsUnknown() {
+		diags.AddAttributeError(
+			path.Root("project_ids"),
+			"Unknown project_ids value",
+			"project_ids must be known before updating the VCS connection scope.",
+		)
+		return nil, false
 	}
-	return stackweaver.VCSConnectionScopeOptions{
-		OrganizationScoped: &orgScoped,
-		ProjectIDs:         ids,
+	if set.IsNull() {
+		return nil, true
 	}
+	elems := set.Elements()
+	ids := make([]string, 0, len(elems))
+	for _, elem := range elems {
+		s, ok := elem.(types.String)
+		if !ok || s.IsNull() {
+			diags.AddAttributeError(
+				path.Root("project_ids"),
+				"Invalid project_ids element",
+				"project_ids must not contain null elements.",
+			)
+			return nil, false
+		}
+		if s.IsUnknown() {
+			diags.AddAttributeError(
+				path.Root("project_ids"),
+				"Unknown project_ids element",
+				"Every element of project_ids must be known before updating the VCS connection scope.",
+			)
+			return nil, false
+		}
+		ids = append(ids, s.ValueString())
+	}
+	return ids, true
 }
 
-func vcsScopeEqualIDs(a, b types.Set) bool {
-	sa := setStrings(a)
-	sb := setStrings(b)
-	sort.Strings(sa)
-	sort.Strings(sb)
-	return slices.Equal(sa, sb)
+// vcsScopeWriteOptions builds the PATCH payload for Create (prior == nil) or Update (prior != nil).
+// Omitted configuration fields are left nil so the server keeps their current values. Any configured
+// field whose planned value is still unknown, or any project_ids set containing a null or unknown
+// element, is rejected with an attribute diagnostic before writing.
+func vcsScopeWriteOptions(cfg, plan modelStackweaverVCSConnectionScope, prior *modelStackweaverVCSConnectionScope, diags *diag.Diagnostics) (stackweaver.VCSConnectionScopeOptions, bool) {
+	var opts stackweaver.VCSConnectionScopeOptions
+	ok := true
+	if !cfg.OrganizationScoped.IsNull() {
+		if plan.OrganizationScoped.IsUnknown() || plan.OrganizationScoped.IsNull() {
+			diags.AddAttributeError(
+				path.Root("organization_scoped"),
+				"Unknown organization_scoped value",
+				"organization_scoped must be known before updating the VCS connection scope.",
+			)
+			ok = false
+		} else if prior == nil || !plan.OrganizationScoped.Equal(prior.OrganizationScoped) {
+			v := plan.OrganizationScoped.ValueBool()
+			opts.OrganizationScoped = &v
+		}
+	}
+	if !cfg.ProjectIDs.IsNull() {
+		ids, idsOK := vcsScopeProjectIDs(plan.ProjectIDs, diags)
+		if !idsOK {
+			ok = false
+		} else if prior == nil || !plan.ProjectIDs.Equal(prior.ProjectIDs) {
+			opts.ProjectIDs = ids
+		}
+	}
+	return opts, ok
+}
+
+func vcsScopeOptionsEmpty(opts stackweaver.VCSConnectionScopeOptions) bool {
+	return opts.OrganizationScoped == nil && opts.ProjectIDs == nil
 }
 
 // Configure implements resource.ResourceWithConfigure.
@@ -132,16 +194,21 @@ func (r *resourceStackweaverVCSConnectionScope) Schema(_ context.Context, _ reso
 				Validators:    []validator.String{canonicalID()},
 			},
 			"organization_scoped": schema.BoolAttribute{
-				Description: "Whether the connection is available to every project of the organization and to organization-wide resources. Defaults to false, which limits the connection to project_ids.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description:   "Whether the connection is available to every project of the organization and to organization-wide resources. When omitted, the server keeps its current setting.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"project_ids": schema.SetAttribute{
-				Description: "IDs of the projects allowed to use the connection while organization_scoped is false. Removing this argument or setting an empty set clears the allowed projects.",
-				Optional:    true,
-				ElementType: types.StringType,
-				Validators:  []validator.Set{setvalidator.ValueStringsAre(canonicalID())},
+				Description:   "IDs of the projects allowed to use the connection while organization_scoped is false. When omitted, the server keeps its current allowed projects; set an empty set to clear them.",
+				Optional:      true,
+				Computed:      true,
+				ElementType:   types.StringType,
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+				Validators: []validator.Set{
+					setvalidator.NoNullValues(),
+					setvalidator.ValueStringsAre(canonicalID()),
+				},
 			},
 		},
 	}
@@ -149,9 +216,22 @@ func (r *resourceStackweaverVCSConnectionScope) Schema(_ context.Context, _ reso
 
 // Create implements resource.Resource.
 func (r *resourceStackweaverVCSConnectionScope) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan modelStackweaverVCSConnectionScope
+	var cfg, plan modelStackweaverVCSConnectionScope
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.VCSConnectionID.IsUnknown() || plan.VCSConnectionID.IsNull() {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("vcs_connection_id"),
+			"Unknown vcs_connection_id value",
+			"vcs_connection_id must be known before setting the VCS connection scope.",
+		)
+		return
+	}
+	opts, ok := vcsScopeWriteOptions(cfg, plan, nil, &resp.Diagnostics)
+	if !ok {
 		return
 	}
 	svc := r.service(&resp.Diagnostics)
@@ -159,7 +239,15 @@ func (r *resourceStackweaverVCSConnectionScope) Create(ctx context.Context, req 
 		return
 	}
 	id := plan.VCSConnectionID.ValueString()
-	scope, err := svc.Update(ctx, id, vcsScopeWriteOptions(plan))
+	var (
+		scope *stackweaver.VCSConnectionScope
+		err   error
+	)
+	if vcsScopeOptionsEmpty(opts) {
+		scope, err = svc.Read(ctx, id)
+	} else {
+		scope, err = svc.Update(ctx, id, opts)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error setting VCS connection scope", err.Error())
 		return
@@ -204,14 +292,38 @@ func (r *resourceStackweaverVCSConnectionScope) Read(ctx context.Context, req re
 
 // Update implements resource.Resource.
 func (r *resourceStackweaverVCSConnectionScope) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan, state modelStackweaverVCSConnectionScope
+	var cfg, plan, state modelStackweaverVCSConnectionScope
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if plan.OrganizationScoped.Equal(state.OrganizationScoped) && vcsScopeEqualIDs(plan.ProjectIDs, state.ProjectIDs) {
+	opts, ok := vcsScopeWriteOptions(cfg, plan, &state, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	id := state.VCSConnectionID.ValueString()
+	if id == "" {
+		id = state.ID.ValueString()
+	}
+	if vcsScopeOptionsEmpty(opts) {
 		plan.ID = state.ID
+		if plan.OrganizationScoped.IsUnknown() || plan.ProjectIDs.IsUnknown() {
+			svc := r.service(&resp.Diagnostics)
+			if svc == nil {
+				return
+			}
+			scope, err := svc.Read(ctx, id)
+			if err != nil {
+				resp.Diagnostics.AddError("Error reading VCS connection scope", err.Error())
+				return
+			}
+			if !checkVCSScopeSupported(scope, id, &resp.Diagnostics) {
+				return
+			}
+			plan.applyServer(scope)
+		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		return
 	}
@@ -219,8 +331,7 @@ func (r *resourceStackweaverVCSConnectionScope) Update(ctx context.Context, req 
 	if svc == nil {
 		return
 	}
-	id := state.VCSConnectionID.ValueString()
-	scope, err := svc.Update(ctx, id, vcsScopeWriteOptions(plan))
+	scope, err := svc.Update(ctx, id, opts)
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating VCS connection scope", err.Error())
 		return
