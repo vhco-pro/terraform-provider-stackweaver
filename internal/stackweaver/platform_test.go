@@ -315,8 +315,9 @@ func TestPlatformListVCSConnectionsScope(t *testing.T) {
 		return platformTestReply{200, `{"data":[
   {"id":"c-1","type":"vcs-connections","attributes":{"provider":"github","account_name":"Acme","account_type":"Organization","installation_id":"1","organization-scoped":false},"relationships":{"allowed-projects":{"data":[{"id":"` + proj1 + `","type":"projects"}],"meta":{"total":1}}}},
   {"id":"c-2","type":"vcs-connections","attributes":{"provider":"github","account_name":"OrgWide","account_type":"Organization","installation_id":"2","organization-scoped":true},"relationships":{"allowed-projects":{"data":[],"meta":{"total":0}}}},
-  {"id":"c-3","type":"vcs-connections","attributes":{"provider":"github","account_name":"Legacy","account_type":"Organization","installation_id":"3"}}
-],"meta":{"pagination":{"current-page":1,"page-size":3,"prev-page":null,"next-page":null,"total-pages":1,"total-count":3}}}`}
+  {"id":"c-3","type":"vcs-connections","attributes":{"provider":"github","account_name":"Legacy","account_type":"Organization","installation_id":"3"}},
+  {"id":"c-4","type":"vcs-connections","attributes":{"provider":"github","account_name":"Partial","account_type":"Organization","installation_id":"4","organization-scoped":false},"relationships":{"allowed-projects":{"data":[{"id":"` + proj1 + `","type":"projects"}],"meta":{"total":3}}}}
+],"meta":{"pagination":{"current-page":1,"page-size":4,"prev-page":null,"next-page":null,"total-pages":1,"total-count":4}}}`}
 	})
 	conns, err := svc.ListVCSConnections(context.Background(), "acme")
 	if err != nil {
@@ -326,6 +327,7 @@ func TestPlatformListVCSConnectionsScope(t *testing.T) {
 		{ID: "c-1", Provider: "github", AccountName: "Acme", AccountType: "Organization", InstallationID: "1", OrganizationScoped: &no, ProjectIDs: []string{proj1}},
 		{ID: "c-2", Provider: "github", AccountName: "OrgWide", AccountType: "Organization", InstallationID: "2", OrganizationScoped: &yes, ProjectIDs: []string{}},
 		{ID: "c-3", Provider: "github", AccountName: "Legacy", AccountType: "Organization", InstallationID: "3", OrganizationScoped: nil, ProjectIDs: nil},
+		{ID: "c-4", Provider: "github", AccountName: "Partial", AccountType: "Organization", InstallationID: "4", OrganizationScoped: &no, ProjectIDs: []string{proj1}},
 	}
 	if len(conns) != len(want) {
 		t.Fatalf("got %d connections, want %d", len(conns), len(want))

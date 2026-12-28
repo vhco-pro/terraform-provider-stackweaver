@@ -387,7 +387,9 @@ type PlatformVCSConnection struct {
 	VerifiedAt *string
 	// OrganizationScoped is nil when the API does not report it.
 	OrganizationScoped *bool
-	// ProjectIDs is nil when the API does not report allowed-projects.
+	// ProjectIDs is nil when the API does not report allowed-projects. Callers without VCS
+	// management permission receive only the allowed projects they can read, which may be fewer
+	// than the relationship's meta.total.
 	ProjectIDs []string
 }
 

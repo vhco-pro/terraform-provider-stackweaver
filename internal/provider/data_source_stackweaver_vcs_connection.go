@@ -114,7 +114,7 @@ func (d *dataSourceStackweaverVCSConnection) Schema(_ context.Context, _ datasou
 			"project_ids": schema.SetAttribute{
 				Computed:    true,
 				ElementType: types.StringType,
-				Description: "IDs of the projects allowed to use the connection when `organization_scoped` is false. Null when the Stackweaver server does not report it.",
+				Description: "IDs of the projects allowed to use the connection when `organization_scoped` is false. Callers without permission to manage VCS settings receive only the allowed projects they can read, which may be fewer than the full allowlist. Null when the Stackweaver server does not report it.",
 			},
 		},
 	}

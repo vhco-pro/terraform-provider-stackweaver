@@ -1293,6 +1293,11 @@ func TestVCSConnectionDataSourceScope(t *testing.T) {
 			wantOrgScoped: types.BoolValue(false),
 			wantProjects:  vcsScopeSet(vcsScopeTestProj1, vcsScopeTestProj2),
 		},
+		"partial allowlist when API total exceeds readable projects": {
+			doc:           `{"data":[{"id":"` + vcsScopeTestConn1 + `","type":"vcs-connections","attributes":{"provider":"github","account_name":"Acme","account_type":"Organization","installation_id":"4242","organization-scoped":false},"relationships":{"allowed-projects":{"data":[{"id":"` + vcsScopeTestProj1 + `","type":"projects"}],"meta":{"total":3}}}}]}`,
+			wantOrgScoped: types.BoolValue(false),
+			wantProjects:  vcsScopeSet(vcsScopeTestProj1),
+		},
 		"organization scoped with no projects": {
 			doc:           `{"data":[{"id":"` + vcsScopeTestConn1 + `","type":"vcs-connections","attributes":{"provider":"github","account_name":"Acme","account_type":"Organization","installation_id":"4242","organization-scoped":true},"relationships":{"allowed-projects":{"data":[],"meta":{"total":0}}}}]}`,
 			wantOrgScoped: types.BoolValue(true),

@@ -87,6 +87,9 @@ func TestPlatformVCSConnectionDataSourceSchema(t *testing.T) {
 	if description := s.Attributes["vcs_provider"].GetDescription(); !strings.Contains(description, "`git`") {
 		t.Errorf("vcs_provider description omits git: %s", description)
 	}
+	if description := s.Attributes["project_ids"].GetDescription(); !strings.Contains(description, "can read") {
+		t.Errorf("project_ids description omits caller visibility limit: %s", description)
+	}
 }
 
 // TestPlatformVCSConnectionDataSourceArguments checks that a lookup names either vcs_provider with
