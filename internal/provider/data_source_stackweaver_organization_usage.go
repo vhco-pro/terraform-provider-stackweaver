@@ -5,7 +5,9 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math/big"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -44,12 +46,16 @@ type modelStackweaverOrganizationUsage struct {
 	Own              types.Object `tfsdk:"own"`
 }
 
+// organizationUsageNumberPrecision matches Terraform's number literal precision so large integer
+// and decimal second totals are preserved without 64-bit floating-point rounding.
+const organizationUsageNumberPrecision = 512
+
 func organizationUsageCapacityAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
 		"runs":    types.Int64Type,
 		"jobs":    types.Int64Type,
 		"syncs":   types.Int64Type,
-		"seconds": types.Float64Type,
+		"seconds": types.NumberType,
 		"minutes": types.Int64Type,
 	}
 }
@@ -71,7 +77,7 @@ func organizationUsageCapacitySchema(description, capacityLabel string) schema.S
 				Computed:    true,
 				Description: fmt.Sprintf("Number of distinct sync work items with at least one execution ending in the month on %s.", capacityLabel),
 			},
-			"seconds": schema.Float64Attribute{
+			"seconds": schema.NumberAttribute{
 				Computed:    true,
 				Description: fmt.Sprintf("Total launcher execution time in seconds for executions ending in the month on %s.", capacityLabel),
 			},
@@ -83,17 +89,36 @@ func organizationUsageCapacitySchema(description, capacityLabel string) schema.S
 	}
 }
 
+func organizationUsageSecondsValue(n *json.Number) (types.Number, diag.Diagnostics) {
+	if n == nil {
+		return types.NumberNull(), nil
+	}
+	f, _, err := big.ParseFloat(n.String(), 10, organizationUsageNumberPrecision, big.ToNearestEven)
+	if err != nil || f.IsInf() {
+		var diags diag.Diagnostics
+		diags.AddError("Invalid organization usage seconds", fmt.Sprintf("cannot represent %q as a Terraform number", n.String()))
+		return types.NumberNull(), diags
+	}
+	return types.NumberValue(f), nil
+}
+
 func organizationUsageCapacityObject(c *stackweaver.OrganizationUsageCapacity) (types.Object, diag.Diagnostics) {
 	if c == nil {
 		return types.ObjectNull(organizationUsageCapacityAttrTypes()), nil
 	}
-	return types.ObjectValue(organizationUsageCapacityAttrTypes(), map[string]attr.Value{
-		"runs":    types.Int64Value(c.Runs),
-		"jobs":    types.Int64Value(c.Jobs),
-		"syncs":   types.Int64Value(c.Syncs),
-		"seconds": types.Float64Value(c.Seconds),
-		"minutes": types.Int64Value(c.Minutes),
+	seconds, diags := organizationUsageSecondsValue(c.Seconds)
+	if diags.HasError() {
+		return types.ObjectNull(organizationUsageCapacityAttrTypes()), diags
+	}
+	obj, objDiags := types.ObjectValue(organizationUsageCapacityAttrTypes(), map[string]attr.Value{
+		"runs":    types.Int64PointerValue(c.Runs),
+		"jobs":    types.Int64PointerValue(c.Jobs),
+		"syncs":   types.Int64PointerValue(c.Syncs),
+		"seconds": seconds,
+		"minutes": types.Int64PointerValue(c.Minutes),
 	})
+	diags.Append(objDiags...)
+	return obj, diags
 }
 
 // Metadata implements datasource.DataSource.
@@ -195,7 +220,7 @@ func (d *dataSourceStackweaverOrganizationUsage) Read(ctx context.Context, req d
 		Organization:     m.Organization,
 		OrganizationName: types.StringValue(usage.OrganizationName),
 		Month:            resolvedMonth,
-		MemberCount:      types.Int64Value(usage.MemberCount),
+		MemberCount:      types.Int64PointerValue(usage.MemberCount),
 		Hosted:           hosted,
 		Own:              own,
 	}

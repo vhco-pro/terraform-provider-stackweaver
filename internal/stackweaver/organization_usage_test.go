@@ -75,13 +75,17 @@ func TestOrganizationUsageRead(t *testing.T) {
 	if got := cs.last(t); got != "GET /api/v2/organizations/acme/usage" {
 		t.Errorf("request = %q, want GET /api/v2/organizations/acme/usage", got)
 	}
-	if u.ID != "11111111-2222-3333-4444-555555555555" || u.OrganizationName != "acme" || u.Month != "2026-12" || u.MemberCount != 5 {
+	if u.ID != "11111111-2222-3333-4444-555555555555" || u.OrganizationName != "acme" || u.Month != "2026-12" || u.MemberCount == nil || *u.MemberCount != 5 {
 		t.Errorf("summary header = %+v", u)
 	}
-	if u.Hosted == nil || u.Hosted.Runs != 2 || u.Hosted.Jobs != 3 || u.Hosted.Syncs != 4 || u.Hosted.Seconds != 170.5 || u.Hosted.Minutes != 3 {
+	if u.Hosted == nil || u.Hosted.Runs == nil || *u.Hosted.Runs != 2 || u.Hosted.Jobs == nil || *u.Hosted.Jobs != 3 ||
+		u.Hosted.Syncs == nil || *u.Hosted.Syncs != 4 || u.Hosted.Seconds == nil || u.Hosted.Seconds.String() != "170.5" ||
+		u.Hosted.Minutes == nil || *u.Hosted.Minutes != 3 {
 		t.Errorf("hosted = %+v", u.Hosted)
 	}
-	if u.Own == nil || u.Own.Runs != 1 || u.Own.Jobs != 0 || u.Own.Syncs != 2 || u.Own.Seconds != 150 || u.Own.Minutes != 3 {
+	if u.Own == nil || u.Own.Runs == nil || *u.Own.Runs != 1 || u.Own.Jobs == nil || *u.Own.Jobs != 0 ||
+		u.Own.Syncs == nil || *u.Own.Syncs != 2 || u.Own.Seconds == nil || u.Own.Seconds.String() != "150" ||
+		u.Own.Minutes == nil || *u.Own.Minutes != 3 {
 		t.Errorf("own = %+v", u.Own)
 	}
 
@@ -93,7 +97,7 @@ func TestOrganizationUsageRead(t *testing.T) {
 		t.Errorf("request = %q", got)
 	}
 
-	// Empty month returning zeros.
+	// Empty month returning explicit zeros keeps non-nil zero pointers.
 	cs.mu.Lock()
 	cs.response = `{"data":{"id":"11111111-2222-3333-4444-555555555555","type":"usage-summaries","attributes":{
 		"month":"2026-01","organization-name":"acme","member-count":0,
@@ -104,8 +108,36 @@ func TestOrganizationUsageRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read empty month: %v", err)
 	}
-	if u.Hosted == nil || *u.Hosted != (OrganizationUsageCapacity{}) || u.Own == nil || *u.Own != (OrganizationUsageCapacity{}) || u.MemberCount != 0 {
-		t.Errorf("empty month = %+v (hosted=%+v own=%+v)", u, u.Hosted, u.Own)
+	if u.MemberCount == nil || *u.MemberCount != 0 {
+		t.Errorf("member_count = %v, want explicit 0", u.MemberCount)
+	}
+	for name, capVal := range map[string]*OrganizationUsageCapacity{"hosted": u.Hosted, "own": u.Own} {
+		if capVal == nil || capVal.Runs == nil || *capVal.Runs != 0 || capVal.Jobs == nil || *capVal.Jobs != 0 ||
+			capVal.Syncs == nil || *capVal.Syncs != 0 || capVal.Seconds == nil || capVal.Seconds.String() != "0" ||
+			capVal.Minutes == nil || *capVal.Minutes != 0 {
+			t.Errorf("%s = %+v, want explicit zeros", name, capVal)
+		}
+	}
+
+	// Missing or null counters inside a capacity object stay nil instead of decoding as zero.
+	cs.mu.Lock()
+	cs.response = `{"data":{"id":"11111111-2222-3333-4444-555555555555","type":"usage-summaries","attributes":{
+		"month":"2026-03","organization-name":"acme","member-count":null,
+		"hosted":{"runs":2,"jobs":null,"seconds":null},"own":{}}}}`
+	cs.mu.Unlock()
+	u, err = svc.Read(ctx, "acme", "2026-03")
+	if err != nil {
+		t.Fatalf("read partial counters: %v", err)
+	}
+	if u.MemberCount != nil {
+		t.Errorf("member_count = %d, want nil", *u.MemberCount)
+	}
+	if u.Hosted == nil || u.Hosted.Runs == nil || *u.Hosted.Runs != 2 ||
+		u.Hosted.Jobs != nil || u.Hosted.Syncs != nil || u.Hosted.Seconds != nil || u.Hosted.Minutes != nil {
+		t.Errorf("hosted = %+v, want runs=2 and nil for missing/null metrics", u.Hosted)
+	}
+	if u.Own == nil || u.Own.Runs != nil || u.Own.Jobs != nil || u.Own.Syncs != nil || u.Own.Seconds != nil || u.Own.Minutes != nil {
+		t.Errorf("own = %+v, want non-nil capacity with nil metrics", u.Own)
 	}
 
 	// Capacity blocks explicitly null.
@@ -128,6 +160,93 @@ func TestOrganizationUsageRead(t *testing.T) {
 	}
 	if cs.count() != before {
 		t.Errorf("empty organization sent a request")
+	}
+}
+
+func TestOrganizationUsageReadValidation(t *testing.T) {
+	const orgUUID = "11111111-2222-3333-4444-555555555555"
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "missing attributes",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries"}}`,
+		},
+		{
+			name: "empty attributes",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries","attributes":{}}}`,
+		},
+		{
+			name: "missing id",
+			body: `{"data":{"type":"usage-summaries","attributes":{"month":"2026-12","organization-name":"acme"}}}`,
+		},
+		{
+			name: "unexpected type",
+			body: `{"data":{"id":"` + orgUUID + `","type":"organizations","attributes":{"month":"2026-12","organization-name":"acme"}}}`,
+		},
+		{
+			name: "missing organization name",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries","attributes":{"month":"2026-12"}}}`,
+		},
+		{
+			name: "missing month",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries","attributes":{"organization-name":"acme"}}}`,
+		},
+		{
+			name: "invalid month",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries","attributes":{"month":"2026-13","organization-name":"acme"}}}`,
+		},
+		{
+			name: "non-numeric seconds string",
+			body: `{"data":{"id":"` + orgUUID + `","type":"usage-summaries","attributes":{"month":"2026-12","organization-name":"acme","hosted":{"seconds":"170.5"}}}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := &usageCaptureServer{response: tc.body}
+			srv := httptest.NewServer(cs)
+			t.Cleanup(srv.Close)
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, err := NewOrganizationUsageService(c).Read(context.Background(), "acme", "")
+			if err == nil {
+				t.Fatalf("read succeeded with %+v, want validation error", u)
+			}
+		})
+	}
+}
+
+func TestOrganizationUsageReadLargeOwnSeconds(t *testing.T) {
+	const largeOwnSeconds = int64(9007199254740993) // 2^53 + 1; float64 rounds this to 9007199254740992.
+	cs := &usageCaptureServer{
+		response: `{"data":{"id":"11111111-2222-3333-4444-555555555555","type":"usage-summaries","attributes":{` +
+			`"month":"2026-12","organization-name":"acme","member-count":1,` +
+			`"hosted":{"runs":0,"jobs":0,"syncs":0,"seconds":0.25,"minutes":1},` +
+			`"own":{"runs":1,"jobs":0,"syncs":0,"seconds":9007199254740993,"minutes":150119987579017}}}}`,
+	}
+	srv := httptest.NewServer(cs)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := NewOrganizationUsageService(c).Read(context.Background(), "acme", "2026-12")
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if u.Own == nil || u.Own.Seconds == nil {
+		t.Fatalf("own.seconds = nil, want %d", largeOwnSeconds)
+	}
+	got, err := u.Own.Seconds.Int64()
+	if err != nil {
+		t.Fatalf("own.seconds Int64(): %v", err)
+	}
+	if got != largeOwnSeconds {
+		t.Fatalf("own.seconds = %d, want exact %d", got, largeOwnSeconds)
 	}
 }
 

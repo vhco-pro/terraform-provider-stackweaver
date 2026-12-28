@@ -5,6 +5,7 @@ package provider
 
 import (
 	"fmt"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -110,8 +111,8 @@ func TestOrganizationUsageDataSourceRead(t *testing.T) {
 		if v := platformStateValue[types.Int64](t, st, hosted.AtName("syncs")); v.ValueInt64() != 3 {
 			t.Errorf("hosted.syncs = %s", v)
 		}
-		if v := platformStateValue[types.Float64](t, st, hosted.AtName("seconds")); v.ValueFloat64() != 170.5 {
-			t.Errorf("hosted.seconds = %s", v)
+		if v := platformStateValue[types.Number](t, st, hosted.AtName("seconds")); v.IsNull() || v.ValueBigFloat().Text('f', -1) != "170.5" {
+			t.Errorf("hosted.seconds = %s, want 170.5", v)
 		}
 		if v := platformStateValue[types.Int64](t, st, hosted.AtName("minutes")); v.ValueInt64() != 3 {
 			t.Errorf("hosted.minutes = %s", v)
@@ -127,8 +128,8 @@ func TestOrganizationUsageDataSourceRead(t *testing.T) {
 		if v := platformStateValue[types.Int64](t, st, own.AtName("syncs")); v.ValueInt64() != 1 {
 			t.Errorf("own.syncs = %s", v)
 		}
-		if v := platformStateValue[types.Float64](t, st, own.AtName("seconds")); v.ValueFloat64() != 150 {
-			t.Errorf("own.seconds = %s", v)
+		if v := platformStateValue[types.Number](t, st, own.AtName("seconds")); v.IsNull() || v.ValueBigFloat().Text('f', -1) != "150" {
+			t.Errorf("own.seconds = %s, want 150", v)
 		}
 		if v := platformStateValue[types.Int64](t, st, own.AtName("minutes")); v.ValueInt64() != 3 {
 			t.Errorf("own.minutes = %s", v)
@@ -162,7 +163,7 @@ func TestOrganizationUsageDataSourceRead(t *testing.T) {
 					t.Errorf("%s.%s = %s, want 0", capName, field, v)
 				}
 			}
-			if v := platformStateValue[types.Float64](t, st, capPath.AtName("seconds")); v.IsNull() || v.ValueFloat64() != 0 {
+			if v := platformStateValue[types.Number](t, st, capPath.AtName("seconds")); v.IsNull() || v.ValueBigFloat().Cmp(big.NewFloat(0)) != 0 {
 				t.Errorf("%s.seconds = %s, want 0", capName, v)
 			}
 		}
@@ -185,6 +186,86 @@ func TestOrganizationUsageDataSourceRead(t *testing.T) {
 		}
 		if v := platformStateValue[types.Object](t, st, path.Root("own")); !v.IsNull() {
 			t.Errorf("own = %s, want null", v)
+		}
+	})
+
+	t.Run("missing or null counters stay null instead of zero", func(t *testing.T) {
+		c, _ := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+			return 200, organizationUsageDocument(orgUUID,
+				`"month":"2026-03","organization-name":"acme","member-count":null,`+
+					`"hosted":{"runs":2,"jobs":null,"seconds":null},`+
+					`"own":{}`)
+		})
+		st, diags := platformDataSourceRead(t, NewOrganizationUsageDataSource(), c, map[string]tftypes.Value{
+			"organization": tftypes.NewValue(tftypes.String, "acme"),
+			"month":        tftypes.NewValue(tftypes.String, "2026-03"),
+		})
+		if diags.HasError() {
+			t.Fatalf("read partial counters: %v", diags)
+		}
+		if v := platformStateValue[types.Int64](t, st, path.Root("member_count")); !v.IsNull() {
+			t.Errorf("member_count = %s, want null", v)
+		}
+		hosted := path.Root("hosted")
+		if v := platformStateValue[types.Int64](t, st, hosted.AtName("runs")); v.IsNull() || v.ValueInt64() != 2 {
+			t.Errorf("hosted.runs = %s, want 2", v)
+		}
+		for _, field := range []string{"jobs", "syncs", "minutes"} {
+			if v := platformStateValue[types.Int64](t, st, hosted.AtName(field)); !v.IsNull() {
+				t.Errorf("hosted.%s = %s, want null", field, v)
+			}
+		}
+		if v := platformStateValue[types.Number](t, st, hosted.AtName("seconds")); !v.IsNull() {
+			t.Errorf("hosted.seconds = %s, want null", v)
+		}
+		own := path.Root("own")
+		if v := platformStateValue[types.Object](t, st, own); v.IsNull() {
+			t.Fatalf("own = null, want object with null counters")
+		}
+		for _, field := range []string{"runs", "jobs", "syncs", "minutes"} {
+			if v := platformStateValue[types.Int64](t, st, own.AtName(field)); !v.IsNull() {
+				t.Errorf("own.%s = %s, want null", field, v)
+			}
+		}
+		if v := platformStateValue[types.Number](t, st, own.AtName("seconds")); !v.IsNull() {
+			t.Errorf("own.seconds = %s, want null", v)
+		}
+	})
+
+	t.Run("large integer own seconds preserved without rounding", func(t *testing.T) {
+		const largeOwnSeconds = int64(9007199254740993)
+		c, _ := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+			return 200, organizationUsageDocument(orgUUID,
+				`"month":"2026-04","organization-name":"acme","member-count":1,`+
+					`"hosted":{"runs":0,"jobs":0,"syncs":0,"seconds":0.25,"minutes":1},`+
+					`"own":{"runs":1,"jobs":0,"syncs":0,"seconds":9007199254740993,"minutes":150119987579017}`)
+		})
+		st, diags := platformDataSourceRead(t, NewOrganizationUsageDataSource(), c, map[string]tftypes.Value{
+			"organization": tftypes.NewValue(tftypes.String, "acme"),
+			"month":        tftypes.NewValue(tftypes.String, "2026-04"),
+		})
+		if diags.HasError() {
+			t.Fatalf("read large seconds: %v", diags)
+		}
+		v := platformStateValue[types.Number](t, st, path.Root("own").AtName("seconds"))
+		if v.IsNull() {
+			t.Fatal("own.seconds = null, want 9007199254740993")
+		}
+		got, acc := v.ValueBigFloat().Int64()
+		if acc != big.Exact || got != largeOwnSeconds {
+			t.Errorf("own.seconds = %s (acc=%v), want exact %d", v, acc, largeOwnSeconds)
+		}
+	})
+
+	t.Run("missing summary attributes return error", func(t *testing.T) {
+		c, _ := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+			return 200, `{"data":{"id":"` + orgUUID + `","type":"usage-summaries"}}`
+		})
+		_, diags := platformDataSourceRead(t, NewOrganizationUsageDataSource(), c, map[string]tftypes.Value{
+			"organization": tftypes.NewValue(tftypes.String, "acme"),
+		})
+		if !diags.HasError() {
+			t.Fatal("missing attributes succeeded, want error")
 		}
 	})
 

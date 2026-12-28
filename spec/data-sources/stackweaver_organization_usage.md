@@ -32,19 +32,19 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
 | `month` | string | Optional+Computed | - | current UTC month | no | `YYYY-MM` in UTC |
 | `id` | string | Computed | - | - | no | the organization's UUID |
 | `organization_name` | string | Computed | - | - | no | organization name reported in the summary |
-| `member_count` | int64 | Computed | - | - | no | present number of members in the organization |
-| `hosted` | object | Computed | - | - | no | usage on hosted launchers; null if the API returns null |
-| `hosted.runs` | int64 | Computed | - | - | no | distinct runs ending in the month |
-| `hosted.jobs` | int64 | Computed | - | - | no | distinct Ansible jobs ending in the month |
-| `hosted.syncs` | int64 | Computed | - | - | no | distinct sync work items ending in the month |
-| `hosted.seconds` | float64 | Computed | - | - | no | total execution time in seconds |
-| `hosted.minutes` | int64 | Computed | - | - | no | total execution time in minutes (month seconds rounded up once) |
-| `own` | object | Computed | - | - | no | usage on the organization's own launchers; null if the API returns null |
-| `own.runs` | int64 | Computed | - | - | no | distinct runs ending in the month |
-| `own.jobs` | int64 | Computed | - | - | no | distinct Ansible jobs ending in the month |
-| `own.syncs` | int64 | Computed | - | - | no | distinct sync work items ending in the month |
-| `own.seconds` | float64 | Computed | - | - | no | total execution time in seconds |
-| `own.minutes` | int64 | Computed | - | - | no | total execution time in minutes (month seconds rounded up once) |
+| `member_count` | int64 | Computed | - | - | no | present number of members in the organization; null if omitted or null |
+| `hosted` | object | Computed | - | - | no | usage on hosted launchers; null if the API returns null or omits it |
+| `hosted.runs` | int64 | Computed | - | - | no | distinct runs ending in the month; null if omitted or null |
+| `hosted.jobs` | int64 | Computed | - | - | no | distinct Ansible jobs ending in the month; null if omitted or null |
+| `hosted.syncs` | int64 | Computed | - | - | no | distinct sync work items ending in the month; null if omitted or null |
+| `hosted.seconds` | number | Computed | - | - | no | total execution time in seconds (exact numeric representation); null if omitted or null |
+| `hosted.minutes` | int64 | Computed | - | - | no | total execution time in minutes (month seconds rounded up once); null if omitted or null |
+| `own` | object | Computed | - | - | no | usage on the organization's own launchers; null if the API returns null or omits it |
+| `own.runs` | int64 | Computed | - | - | no | distinct runs ending in the month; null if omitted or null |
+| `own.jobs` | int64 | Computed | - | - | no | distinct Ansible jobs ending in the month; null if omitted or null |
+| `own.syncs` | int64 | Computed | - | - | no | distinct sync work items ending in the month; null if omitted or null |
+| `own.seconds` | number | Computed | - | - | no | total execution time in seconds (exact numeric representation); null if omitted or null |
+| `own.minutes` | int64 | Computed | - | - | no | total execution time in minutes (month seconds rounded up once); null if omitted or null |
 
 ## Wire contract
 
@@ -52,7 +52,11 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
   when `month` is set).
 - **JSON:API type:** `usage-summaries`, with `id` (UUID) and attributes `month`,
   `organization-name`, `member-count`, `hosted` (`runs`, `jobs`, `syncs`, `seconds`, `minutes`) and
-  `own` (`runs`, `jobs`, `syncs`, `seconds`, `minutes`).
+  `own` (`runs`, `jobs`, `syncs`, `seconds`, `minutes`). The client validates `id`, `type`,
+  `attributes`, `organization-name` and `month` (`YYYY-MM`), decodes metrics with presence so
+  missing or null counters stay null instead of zero, and decodes `seconds` as an exact JSON number
+  mapped to Terraform `number` so both fractional `hosted.seconds` and large integer `own.seconds`
+  values are preserved without 64-bit floating-point rounding.
 - **Empty month:** returns zeros (or null if the API returns null for a capacity object), never an
   error.
 - **Access:** organization members (using a session or user token) and organization tokens with
