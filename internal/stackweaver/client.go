@@ -314,25 +314,18 @@ func (e *APIError) during(method, path string) *APIError {
 	return e
 }
 
-const (
-	redactedToken       = "[REDACTED]"
-	minRedactedTokenLen = 8
-)
+const redactedToken = "[REDACTED]"
 
-// redactToken replaces occurrences of the configured bearer token in s with [REDACTED]. Very
-// short dummy tokens used in unit tests are skipped so ordinary words in error messages are not
-// mangled.
+// redactToken removes the configured bearer token and its trimmed form as sent by HTTP.
 func redactToken(s, token string) string {
-	if s == "" {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
 		return s
 	}
-	if len(token) >= minRedactedTokenLen {
-		s = strings.ReplaceAll(s, token, redactedToken)
+	if trimmed != token {
+		return strings.NewReplacer(token, redactedToken, trimmed, redactedToken).Replace(s)
 	}
-	if trimmed := strings.TrimSpace(token); trimmed != token && len(trimmed) >= minRedactedTokenLen {
-		s = strings.ReplaceAll(s, trimmed, redactedToken)
-	}
-	return s
+	return strings.ReplaceAll(s, token, redactedToken)
 }
 
 // apiError decodes a non-2xx response into an *APIError for method and path, redacting the

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -122,7 +124,7 @@ func newAdminOrgSettingsTestResource(t *testing.T, api *adminOrgSettingsTestAPI)
 	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,8 +473,28 @@ func TestAdminOrganizationSettingsRefusalsAndOlderAPI(t *testing.T) {
 // --- acceptance tests ---
 
 func TestAccStackweaverAdminOrganizationSettings_basic(t *testing.T) {
-	testAccPlatformPreCheck(t)
-	org := testAccOrganization()
+	adminToken := testAccPlatformPreCheck(t, "STACKWEAVER_ACC_ADMIN_TOKEN")[0]
+	deploymentLimit := testAccRegistryDeploymentLimit(t, adminToken)
+	if deploymentLimit == math.MaxInt64 {
+		t.Fatal("deployment registry storage limit leaves no greater value to test")
+	}
+	aboveDeployment := fmt.Sprint(deploymentLimit + 1)
+
+	org := testAccName("admin-org")
+	testAccAPI(t, http.MethodPost, "/organizations", map[string]any{
+		"data": map[string]any{"type": "organizations", "attributes": map[string]any{
+			"name": org, "email": levelAccEmail,
+		}},
+	})
+	orgToken := os.Getenv("TFE_TOKEN")
+	t.Cleanup(func() {
+		_, status, err := testAccAPIRaw(http.MethodDelete, "/organizations/"+org, nil, orgToken)
+		if err != nil || status < 200 || status >= 300 {
+			t.Errorf("deleting test organization %q: HTTP %d, error %v", org, status, err)
+		}
+	})
+	t.Setenv("TFE_TOKEN", adminToken)
+
 	const addr = "stackweaver_admin_organization_settings.test"
 	config := func(limit string) string {
 		if limit != "" {
@@ -490,11 +512,10 @@ resource "stackweaver_admin_organization_settings" "test" {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				// Above the 50 GiB default, only possible as a platform administrator.
-				Config: config("64424509440"),
+				Config: config(aboveDeployment),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttr(addr, "organization", org),
-					tfresource.TestCheckResourceAttr(addr, "registry_storage_limit", "64424509440"),
+					tfresource.TestCheckResourceAttr(addr, "registry_storage_limit", aboveDeployment),
 				),
 			},
 			{

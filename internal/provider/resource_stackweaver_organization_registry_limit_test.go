@@ -25,6 +25,9 @@ func TestOrganizationRegistryStorageLimitSchema(t *testing.T) {
 	if !a.Optional || !a.Computed || a.Required || a.Default != nil || a.DefaultFunc != nil || a.ForceNew {
 		t.Error("registry_storage_limit must be Optional and Computed with no default and not ForceNew")
 	}
+	if a.Description == "" {
+		t.Error("registry_storage_limit must have a schema description")
+	}
 	if a.ValidateFunc == nil {
 		t.Fatal("registry_storage_limit has no range validator")
 	}

@@ -25,6 +25,9 @@ func TestOrganizationDeletionRetentionDaysSchema(t *testing.T) {
 	if !a.Optional || !a.Computed || a.Required || a.Default != nil || a.DefaultFunc != nil || a.ForceNew {
 		t.Error("deletion_retention_days must be Optional and Computed with no default and not ForceNew")
 	}
+	if a.Description == "" {
+		t.Error("deletion_retention_days must have a schema description")
+	}
 	if a.ValidateFunc == nil {
 		t.Fatal("deletion_retention_days has no range validator")
 	}

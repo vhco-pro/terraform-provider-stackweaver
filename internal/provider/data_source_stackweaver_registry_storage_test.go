@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
-	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func TestRegistryStorageDataSourceRegistrationAndSchema(t *testing.T) {
@@ -185,29 +186,22 @@ func TestRegistryStorageDataSourceRefusals(t *testing.T) {
 	}
 }
 
-// --- acceptance tests ---
-
-func TestAccStackweaverRegistryStorageDataSource_basic(t *testing.T) {
-	testAccRunnerPreCheck(t)
-	const addr = "data.stackweaver_registry_storage.test"
-	tfresource.Test(t, tfresource.TestCase{
-		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps: []tfresource.TestStep{
-			{
-				Config: fmt.Sprintf(`
-data "stackweaver_registry_storage" "test" {
-  organization = %q
-}
-`, testAccOrganization()),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttr(addr, "organization", testAccOrganization()),
-					tfresource.TestCheckResourceAttrSet(addr, "used_bytes"),
-					tfresource.TestCheckResourceAttrSet(addr, "removing_bytes"),
-					tfresource.TestCheckResourceAttrSet(addr, "limit_bytes"),
-					tfresource.TestCheckResourceAttrSet(addr, "limit_level"),
-				),
-			},
-		},
+func testAccRegistryDeploymentLimit(t *testing.T, token string) int64 {
+	t.Helper()
+	c, err := stackweaver.NewClient(stackweaver.Config{
+		BaseURL: "https://" + strings.TrimSpace(os.Getenv("TFE_HOSTNAME")),
+		Token:   token,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := stackweaver.NewPlatformService(c).ReadSettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := settings.Deployment.RegistryStorageLimit
+	if limit == nil || *limit < 1 {
+		t.Fatal("deployment settings did not report a positive registry storage limit")
+	}
+	return *limit
 }

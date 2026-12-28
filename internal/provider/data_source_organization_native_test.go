@@ -93,7 +93,7 @@ func startOrgDataSourceAPI(t *testing.T, api *orgDataSourceAPI) ConfiguredClient
 	}
 	swClient, err := stackweaver.NewClient(stackweaver.Config{
 		BaseURL:    srv.URL,
-		Token:      "t",
+		Token:      "test-token",
 		HTTPClient: srv.Client(),
 		Sleep:      func(context.Context, time.Duration) error { return nil },
 	})
@@ -111,6 +111,11 @@ func TestOrganizationDataSourceRegistryStorageLimitSchema(t *testing.T) {
 	}
 	if !a.Computed || a.Optional || a.Required {
 		t.Error("registry_storage_limit must be Computed only")
+	}
+	for _, name := range []string{"registry_storage_limit", "deletion_retention_days"} {
+		if attr := r.Schema[name]; attr == nil || attr.Description == "" {
+			t.Errorf("%s must have a schema description", name)
+		}
 	}
 	if r.ReadContext == nil {
 		t.Error("organization data source must use ReadContext")

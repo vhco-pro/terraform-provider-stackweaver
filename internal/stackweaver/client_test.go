@@ -68,7 +68,7 @@ func (s *recordingServer) requests() []string {
 // newRetryTestClient returns a client of srv whose waits are recorded instead of slept.
 func newRetryTestClient(t *testing.T, srv *httptest.Server) (*Client, *[]time.Duration) {
 	t.Helper()
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,6 +541,7 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 	const sentinel = "sw-sentinel-token-9f8e7d6c5b4a"
 	cases := []struct {
 		name      string
+		token     string
 		status    int
 		body      string
 		call      func(ctx context.Context, c *Client) error
@@ -550,6 +551,16 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 			name:   "do detail",
 			status: http.StatusForbidden,
 			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"rejected Bearer ` + sentinel + ` for organization acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1})
+			},
+			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
+		},
+		{
+			name:   "short token in detail",
+			token:  "sw!42",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"title":"Forbidden","detail":"rejected Bearer sw!42 for organization acme"}]}`,
 			call: func(ctx context.Context, c *Client) error {
 				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1})
 			},
@@ -609,13 +620,17 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			token := tc.token
+			if token == "" {
+				token = sentinel
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/vnd.api+json")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			t.Cleanup(srv.Close)
-			c, err := NewClient(Config{BaseURL: srv.URL, Token: sentinel, HTTPClient: srv.Client()})
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: token, HTTPClient: srv.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -623,18 +638,18 @@ func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
-			if strings.Contains(err.Error(), sentinel) {
-				t.Errorf("error leaked configured token: %q", err.Error())
+			if strings.Contains(err.Error(), token) {
+				t.Error("error leaked configured token")
 			}
 			for _, part := range tc.wantParts {
 				if !strings.Contains(err.Error(), part) {
-					t.Errorf("error %q missing %q", err.Error(), part)
+					t.Errorf("error missing %q", part)
 				}
 			}
 			var apiErr *APIError
 			if errors.As(err, &apiErr) {
-				if strings.Contains(apiErr.Detail, sentinel) || strings.Contains(apiErr.Title, sentinel) {
-					t.Errorf("APIError fields leaked configured token: %+v", apiErr)
+				if strings.Contains(apiErr.Detail, token) || strings.Contains(apiErr.Title, token) {
+					t.Error("APIError fields leaked configured token")
 				}
 			}
 		})

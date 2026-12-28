@@ -97,12 +97,14 @@ func dataSourceTFEOrganization() *schema.Resource {
 
 			// Stackweaver delta: native organization settings (see the native block below).
 			"registry_storage_limit": {
-				Type:     schema.TypeInt,
-				Computed: true,
+				Description: "Private registry storage limit in bytes. Zero uses the installation default. Null if the server does not report a value.",
+				Type:        schema.TypeInt,
+				Computed:    true,
 			},
 			"deletion_retention_days": {
-				Type:     schema.TypeInt,
-				Computed: true,
+				Description: "Number of days a deleted workspace, project or organization can be restored. Null if the server does not report a value.",
+				Type:        schema.TypeInt,
+				Computed:    true,
 			},
 		},
 	}

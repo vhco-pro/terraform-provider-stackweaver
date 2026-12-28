@@ -48,7 +48,8 @@ detail-less 404 to `ErrPlatformAdminTokenRequired` and keeps the API's detail on
 
 ## Acceptance criteria
 
-1. With a platform administrator token, apply sets `registry_storage_limit` above the installation default.
+1. With a dedicated platform administrator token, apply sets a disposable organization's
+   `registry_storage_limit` above the limit reported by the deployment settings.
 2. Leaving `registry_storage_limit` out after setting it plans no change and keeps the server value.
 3. Import by organization name round-trips.
 4. Setting `registry_storage_limit = 0` resets the organization to the installation default.

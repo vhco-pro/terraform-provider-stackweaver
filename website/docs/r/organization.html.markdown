@@ -26,8 +26,9 @@ with a reserved name fails with 422.
 
 ```terraform
 resource "stackweaver_organization" "example" {
-  name  = "my-org-name"
-  email = "admin@example.com"
+  name                   = "my-org-name"
+  email                  = "admin@example.com"
+  registry_storage_limit = 1048576
 }
 ```
 

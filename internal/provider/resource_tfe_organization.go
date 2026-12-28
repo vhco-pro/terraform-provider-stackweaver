@@ -435,12 +435,14 @@ func organizationNativeSchema() map[string]*schema.Schema {
 			ValidateFunc: validation.IntAtLeast(0),
 		},
 		"registry_storage_limit": {
+			Description:  "Private registry storage limit in bytes. Zero uses the installation default. If omitted, the organization keeps its current value.",
 			Type:         schema.TypeInt,
 			Optional:     true,
 			Computed:     true,
 			ValidateFunc: validation.IntAtLeast(0),
 		},
 		"deletion_retention_days": {
+			Description:  "Number of days a deleted workspace, project or organization can be restored, from 1 to 365. If omitted, the organization keeps its current value.",
 			Type:         schema.TypeInt,
 			Optional:     true,
 			Computed:     true,

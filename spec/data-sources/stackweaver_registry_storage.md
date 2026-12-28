@@ -41,8 +41,9 @@ and effective limit.
 
 ## Acceptance criteria
 
-1. Reading an organization's registry storage populates `used_bytes`, `removing_bytes`, `limit_bytes`
-   and `limit_level`.
+1. A new organization reports zero used and removing bytes, with the deployment's limit.
+   Publishing one signed provider archive increases used bytes by the size of the archive,
+   checksums and signature.
 2. Unit tests verify schema, registration, default organization fallback, missing organization error,
    and 403/404/409/422 refusals.
 

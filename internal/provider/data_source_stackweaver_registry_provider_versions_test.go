@@ -4,12 +4,20 @@
 package provider
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"mime/multipart"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -18,6 +26,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func TestRegistryProviderVersionsDataSourceRegistrationAndSchema(t *testing.T) {
@@ -245,35 +254,173 @@ func TestRegistryProviderVersionsDataSourceRefusals(t *testing.T) {
 
 // --- acceptance tests ---
 
-func TestAccStackweaverRegistryProviderVersionsDataSource_basic(t *testing.T) {
-	testAccRunnerPreCheck(t)
-	providerName := testAccName("prov")
-	const addr = "data.stackweaver_registry_provider_versions.test"
-	tfresource.Test(t, tfresource.TestCase{
-		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
-		ProtoV6ProviderFactories: testAccStackweaverProviders(),
-		Steps: []tfresource.TestStep{
-			{
-				Config: fmt.Sprintf(`
+func TestAccStackweaverRegistryProviderVersionsAndStorage(t *testing.T) {
+	testAccPlatformPreCheck(t)
+	deploymentLimit := testAccRegistryDeploymentLimit(t, os.Getenv("TFE_TOKEN"))
+	org := testAccName("registry")
+	const name = "example"
+	const version = "1.0.0"
+	const versionsAddr = "data.stackweaver_registry_provider_versions.test"
+	const storageAddr = "data.stackweaver_registry_storage.test"
+
+	signer, err := openpgp.NewEntity("Registry test", "", levelAccEmail, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publicKey bytes.Buffer
+	armored, err := armor.Encode(&publicKey, openpgp.PublicKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signer.Serialize(armored); err != nil {
+		t.Fatal(err)
+	}
+	if err := armored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`
+resource "stackweaver_organization" "test" {
+  name  = %[1]q
+  email = %[2]q
+}
+
+resource "stackweaver_registry_gpg_key" "test" {
+  organization = stackweaver_organization.test.name
+  ascii_armor  = %[3]q
+}
+
 resource "stackweaver_registry_provider" "test" {
-  organization  = %[1]q
-  name          = %[2]q
-  registry_name = "private"
+  organization = stackweaver_organization.test.name
+  name         = %[4]q
 }
 
 data "stackweaver_registry_provider_versions" "test" {
   organization = stackweaver_registry_provider.test.organization
   name         = stackweaver_registry_provider.test.name
+  depends_on   = [stackweaver_registry_provider.test]
 }
-`, testAccOrganization(), providerName),
+
+data "stackweaver_registry_storage" "test" {
+  organization = stackweaver_organization.test.name
+  depends_on   = [stackweaver_organization.test]
+}
+`, org, levelAccEmail, publicKey.String(), name)
+
+	checkStorage := func(usedBytes string) tfresource.TestCheckFunc {
+		return tfresource.ComposeAggregateTestCheckFunc(
+			tfresource.TestCheckResourceAttr(storageAddr, "organization", org),
+			tfresource.TestCheckResourceAttr(storageAddr, "used_bytes", usedBytes),
+			tfresource.TestCheckResourceAttr(storageAddr, "removing_bytes", "0"),
+			tfresource.TestCheckResourceAttr(storageAddr, "limit_bytes", fmt.Sprint(deploymentLimit)),
+			tfresource.TestCheckResourceAttr(storageAddr, "limit_level", "deployment"),
+		)
+	}
+	var publishedBytes int
+	tfresource.Test(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config,
 				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttr(addr, "organization", testAccOrganization()),
-					tfresource.TestCheckResourceAttr(addr, "registry_name", "private"),
-					tfresource.TestCheckResourceAttr(addr, "namespace", testAccOrganization()),
-					tfresource.TestCheckResourceAttr(addr, "name", providerName),
-					tfresource.TestCheckResourceAttr(addr, "versions.#", "0"),
+					tfresource.TestCheckResourceAttr(versionsAddr, "organization", org),
+					tfresource.TestCheckResourceAttr(versionsAddr, "registry_name", "private"),
+					tfresource.TestCheckResourceAttr(versionsAddr, "namespace", org),
+					tfresource.TestCheckResourceAttr(versionsAddr, "name", name),
+					tfresource.TestCheckResourceAttr(versionsAddr, "versions.#", "0"),
+					checkStorage("0"),
 				),
+			},
+			{
+				PreConfig: func() {
+					publishedBytes = testAccPublishRegistryProvider(t, org, name, version, signer)
+				},
+				Config: config,
+				Check: func(s *terraform.State) error {
+					size := fmt.Sprint(publishedBytes)
+					return tfresource.ComposeAggregateTestCheckFunc(
+						tfresource.TestCheckResourceAttr(versionsAddr, "versions.#", "1"),
+						tfresource.TestCheckResourceAttr(versionsAddr, "versions.0.version", version),
+						tfresource.TestCheckResourceAttr(versionsAddr, "versions.0.size_bytes", size),
+						checkStorage(size),
+					)(s)
+				},
 			},
 		},
 	})
+}
+
+// testAccPublishRegistryProvider uploads a signed fixture and returns the total size of its files.
+func testAccPublishRegistryProvider(t *testing.T, org, name, version string, signer *openpgp.Entity) int {
+	t.Helper()
+	const targetOS, arch = "linux", "amd64"
+	base := "terraform-provider-" + name + "_" + version
+	filename := base + "_" + targetOS + "_" + arch + ".zip"
+
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	header := &zip.FileHeader{Name: base}
+	header.SetMode(0o755)
+	entry, err := zw.CreateHeader(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("#!/bin/sh\nexit 0\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checksums := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive.Bytes()), filename)
+	var signature bytes.Buffer
+	if err := openpgp.DetachSign(&signature, signer, strings.NewReader(checksums), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range map[string]string{
+		"os": targetOS, "arch": arch, "protocols": "6.0", "key_id": signer.PrimaryKey.KeyIdString(),
+	} {
+		if err := form.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checksumFile := base + "_SHA256SUMS"
+	for _, file := range []struct {
+		field, name string
+		body        []byte
+	}{
+		{"file", filename, archive.Bytes()},
+		{"shasums", checksumFile, []byte(checksums)},
+		{"shasums_sig", checksumFile + ".sig", signature.Bytes()},
+	} {
+		part, err := form.CreateFormFile(file.field, file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(file.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	route := fmt.Sprintf("/api/v2/organizations/%s/registry-providers/private/%s/%s/versions/%s/platforms", org, org, name, version)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+strings.TrimSpace(os.Getenv("TFE_HOSTNAME"))+route, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("TFE_TOKEN"))
+	req.Header.Set("Accept", "application/vnd.api+json")
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	client := &http.Client{Timeout: time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("publishing acceptance provider: expected HTTP 201, got %d", resp.StatusCode)
+	}
+	return archive.Len() + len(checksums) + signature.Len()
 }

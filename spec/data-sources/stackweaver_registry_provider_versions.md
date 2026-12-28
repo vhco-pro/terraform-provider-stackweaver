@@ -44,7 +44,9 @@ reading every page via `meta.pagination.next-page`.
 
 1. Reading a private provider with no published versions returns an empty `versions` list with
    `registry_name = "private"` and `namespace = <organization>`.
-2. Unit tests verify schema, registration, `ValidateConfig` for public vs private namespace rules,
+2. After publishing one signed archive, the data source lists its version and the total size of
+   the archive, checksums and signature.
+3. Unit tests verify schema, registration, `ValidateConfig` for public vs private namespace rules,
    multi-page collection, `size_bytes` mapping, and 403/404/409/422 refusals.
 
 ## Docs + example
