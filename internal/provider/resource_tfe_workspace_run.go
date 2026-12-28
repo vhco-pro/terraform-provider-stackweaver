@@ -229,7 +229,7 @@ func workspaceRunBlockSchema(isApply bool) *schema.Resource {
 			Type:        schema.TypeList,
 			Optional:    true,
 			Elem:        &schema.Schema{Type: schema.TypeString},
-			Description: "Resource instance addresses to force-replace in the apply run. Needs the Stackweaver release after 5.192.0.",
+			Description: "Resource instance addresses to force-replace in the apply run. Automatic retries after an apply error are disabled when set (plan retries still apply). Needs the Stackweaver release after 5.192.0.",
 		}
 		r.Schema["refresh_only"] = &schema.Schema{
 			Type:        schema.TypeBool,

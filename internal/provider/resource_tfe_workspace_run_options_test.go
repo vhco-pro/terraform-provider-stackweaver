@@ -36,15 +36,18 @@ type workspaceRunRequest struct {
 
 // workspaceRunAPI serves one workspace (ws-1 in organization acme) and its runs to go-tfe.
 type workspaceRunAPI struct {
-	mu           sync.Mutex
-	requests     []workspaceRunRequest
-	nextRun      int
-	runs         map[string]*fakeRunState
-	createStatus int
-	createDetail string
-	createTitle  string
-	readHasDrift bool
-	redactedRead bool
+	mu            sync.Mutex
+	requests      []workspaceRunRequest
+	nextRun       int
+	applyCount    int
+	runs          map[string]*fakeRunState
+	createStatus  int
+	createDetail  string
+	createTitle   string
+	readHasDrift  bool
+	redactedRead  bool
+	planOutcomes  []string
+	applyOutcomes []string
 }
 
 type fakeRunState struct {
@@ -129,6 +132,10 @@ func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = string(tfe.RunPlannedAndFinished)
 			confirm = false
 		}
+		if idx := a.nextRun - 1; idx < len(a.planOutcomes) && a.planOutcomes[idx] != "" {
+			status = a.planOutcomes[idx]
+			confirm = status == string(tfe.RunPlanned)
+		}
 		if a.runs == nil {
 			a.runs = map[string]*fakeRunState{}
 		}
@@ -162,7 +169,11 @@ func (a *workspaceRunAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			write(http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"status": "404", "title": "Not Found"}}})
 			return
 		}
+		a.applyCount++
 		run.status = string(tfe.RunApplied)
+		if idx := a.applyCount - 1; idx < len(a.applyOutcomes) && a.applyOutcomes[idx] != "" {
+			run.status = a.applyOutcomes[idx]
+		}
 		run.confirm = false
 		w.WriteHeader(http.StatusAccepted)
 
@@ -1062,6 +1073,124 @@ func TestWorkspaceRunOptionsLifecycleAndNoopUpdate(t *testing.T) {
 	if diff != nil && !diff.Empty() {
 		t.Fatalf("plan after removing run options is not empty: %+v", diff.Attributes)
 	}
+}
+
+func TestWorkspaceRunOptionsReplaceAddrsRetryPolicy(t *testing.T) {
+	t.Run("apply error with replace_addrs does not retry and returns failed run ID", func(t *testing.T) {
+		api := &workspaceRunAPI{
+			applyOutcomes: []string{string(tfe.RunErrored), string(tfe.RunApplied)},
+		}
+		meta := startWorkspaceRunAPI(t, api)
+
+		_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm":    false,
+				"wait_for_run":      true,
+				"retry":             true,
+				"retry_attempts":    3,
+				"retry_backoff_min": 1,
+				"retry_backoff_max": 2,
+				"replace_addrs":     []string{"aws_db_instance.primary"},
+			}},
+		})
+		if !diags.HasError() {
+			t.Fatal("expected error after apply failure with replace_addrs")
+		}
+		if creates := api.runCreates(); len(creates) != 1 {
+			t.Fatalf("queued %d runs, want 1 (must not retry apply error with replace_addrs)", len(creates))
+		}
+		if msg := fmt.Sprint(diags); !strings.Contains(msg, "run-1") {
+			t.Errorf("error %q does not include failed run ID run-1", msg)
+		}
+	})
+
+	t.Run("plan error with replace_addrs still retries", func(t *testing.T) {
+		api := &workspaceRunAPI{
+			planOutcomes: []string{string(tfe.RunErrored), string(tfe.RunPlanned)},
+		}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm":    false,
+				"wait_for_run":      true,
+				"retry":             true,
+				"retry_attempts":    3,
+				"retry_backoff_min": 1,
+				"retry_backoff_max": 2,
+				"replace_addrs":     []string{"aws_db_instance.primary"},
+			}},
+		})
+		if diags.HasError() {
+			t.Fatalf("expected plan retry to succeed, got %v", diags)
+		}
+		if creates := api.runCreates(); len(creates) != 2 {
+			t.Fatalf("queued %d runs, want 2 after one plan error", len(creates))
+		}
+		if state.ID != "run-2" {
+			t.Errorf("state ID = %q, want run-2", state.ID)
+		}
+	})
+
+	t.Run("plan retry followed by apply error with replace_addrs stops and returns second run ID", func(t *testing.T) {
+		api := &workspaceRunAPI{
+			planOutcomes:  []string{string(tfe.RunErrored), string(tfe.RunPlanned)},
+			applyOutcomes: []string{string(tfe.RunErrored), string(tfe.RunApplied)},
+		}
+		meta := startWorkspaceRunAPI(t, api)
+
+		_, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm":    false,
+				"wait_for_run":      true,
+				"retry":             true,
+				"retry_attempts":    3,
+				"retry_backoff_min": 1,
+				"retry_backoff_max": 2,
+				"replace_addrs":     []string{"aws_db_instance.primary"},
+			}},
+		})
+		if !diags.HasError() {
+			t.Fatal("expected error after apply failure with replace_addrs")
+		}
+		if creates := api.runCreates(); len(creates) != 2 {
+			t.Fatalf("queued %d runs, want 2 (1 plan retry, 0 apply retries)", len(creates))
+		}
+		if msg := fmt.Sprint(diags); !strings.Contains(msg, "run-2") {
+			t.Errorf("error %q does not include failed run ID run-2", msg)
+		}
+	})
+
+	t.Run("apply error without replace_addrs still retries", func(t *testing.T) {
+		api := &workspaceRunAPI{
+			applyOutcomes: []string{string(tfe.RunErrored), string(tfe.RunApplied)},
+		}
+		meta := startWorkspaceRunAPI(t, api)
+
+		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"apply": []map[string]any{{
+				"manual_confirm":    false,
+				"wait_for_run":      true,
+				"retry":             true,
+				"retry_attempts":    3,
+				"retry_backoff_min": 1,
+				"retry_backoff_max": 2,
+			}},
+		})
+		if diags.HasError() {
+			t.Fatalf("expected apply retry without replace_addrs to succeed, got %v", diags)
+		}
+		if creates := api.runCreates(); len(creates) != 2 {
+			t.Fatalf("queued %d runs, want 2", len(creates))
+		}
+		if state.ID != "run-2" {
+			t.Errorf("state ID = %q, want run-2", state.ID)
+		}
+	})
 }
 
 func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {

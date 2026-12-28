@@ -255,7 +255,8 @@ Both `apply` and `destroy` blocks support:
 The `apply` block also supports:
 
 * `replace_addrs` - (Optional) List of resource instance addresses to force-replace in the apply
-  run.
+  run. Automatic retries after an apply error are disabled when `replace_addrs` is set, so a failed
+  apply never queues a second replacement run; plan retries remain active.
 * `refresh_only` - (Optional) Whether to run in refresh-only mode, updating state without changing
   infrastructure. Defaults to `false`. Cannot be `true` when `refresh` is `false`.
 

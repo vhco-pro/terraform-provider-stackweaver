@@ -129,7 +129,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return err
 	}
 
-	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun)
+	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, len(runOpts.ReplaceAddrs) > 0)
 }
 
 func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{} {
@@ -248,17 +248,22 @@ func applyRun(tfeClient *tfe.Client, run *tfe.Run) error {
 	return nil
 }
 
-func completeOrRetryRun(meta interface{}, run *tfe.Run, d *schema.ResourceData, retry bool, currentRetryAttempts int, retryMaxAttempts int, isDestroyRun bool) error {
+func completeOrRetryRun(meta interface{}, run *tfe.Run, d *schema.ResourceData, retry bool, currentRetryAttempts int, retryMaxAttempts int, isDestroyRun bool, hasReplaceAddrs bool) error {
 	switch run.Status {
 	case tfe.RunApplied:
 		log.Printf("[INFO] Apply complete for run %q", run.ID)
 		d.SetId(run.ID)
 		return nil
 	case tfe.RunErrored:
-		if retry && currentRetryAttempts < retryMaxAttempts {
+		// Stackweaver delta: never retry automatically after an apply error when replace_addrs is set,
+		// because queueing a fresh run with the same replacements could destroy an already-replaced resource again.
+		if retry && !hasReplaceAddrs && currentRetryAttempts < retryMaxAttempts {
 			currentRetryAttempts++
 			log.Printf("[INFO] Run errored during apply, retrying run, retry count: %d", currentRetryAttempts)
 			return createWorkspaceRun(d, meta, isDestroyRun, currentRetryAttempts)
+		}
+		if retry && hasReplaceAddrs {
+			return fmt.Errorf("run errored during apply, use the run ID %s to debug error (automatic apply retries are disabled when replace_addrs is set)", run.ID)
 		}
 		return fmt.Errorf("run errored during apply, use the run ID %s to debug error", run.ID)
 	default:
