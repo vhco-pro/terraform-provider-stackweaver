@@ -146,7 +146,7 @@ func (c *Client) platformAdminDoBody(ctx context.Context, method, path string, b
 	if status >= 200 && status < 300 {
 		return respBody, nil
 	}
-	apiErr := newAPIError(status, respBody).during(method, path)
+	apiErr := c.apiError(status, respBody, method, path)
 	if status == http.StatusNotFound && apiErr.Detail == "" && apiErr.Title != "" {
 		return nil, ErrPlatformAdminTokenRequired
 	}

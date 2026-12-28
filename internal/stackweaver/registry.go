@@ -48,7 +48,7 @@ func (s *RegistryService) ReadStorage(ctx context.Context, organization string) 
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, newAPIError(status, body).during(http.MethodGet, path)
+		return nil, s.client.apiError(status, body, http.MethodGet, path)
 	}
 	var resource struct {
 		ID         string `json:"id"`
@@ -133,7 +133,7 @@ func (s *RegistryService) ListProviderVersions(ctx context.Context, organization
 			return nil, err
 		}
 		if status < 200 || status >= 300 {
-			return nil, newAPIError(status, body).during(http.MethodGet, p)
+			return nil, s.client.apiError(status, body, http.MethodGet, p)
 		}
 		return body, nil
 	})

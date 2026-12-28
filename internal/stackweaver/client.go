@@ -219,7 +219,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 	}
 
 	if status < 200 || status >= 300 {
-		apiErr := newAPIError(status, respBody).during(method, path)
+		apiErr := c.apiError(status, respBody, method, path)
 		if status == http.StatusNotFound && apiErr.documented() {
 			if method == http.MethodGet || method == http.MethodHead {
 				return nil, ErrNotFound
@@ -312,6 +312,38 @@ func requestLabel(method, path string) string {
 func (e *APIError) during(method, path string) *APIError {
 	e.Request = requestLabel(method, path)
 	return e
+}
+
+const (
+	redactedToken       = "[REDACTED]"
+	minRedactedTokenLen = 8
+)
+
+// redactToken replaces occurrences of the configured bearer token in s with [REDACTED]. Very
+// short dummy tokens used in unit tests are skipped so ordinary words in error messages are not
+// mangled.
+func redactToken(s, token string) string {
+	if s == "" {
+		return s
+	}
+	if len(token) >= minRedactedTokenLen {
+		s = strings.ReplaceAll(s, token, redactedToken)
+	}
+	if trimmed := strings.TrimSpace(token); trimmed != token && len(trimmed) >= minRedactedTokenLen {
+		s = strings.ReplaceAll(s, trimmed, redactedToken)
+	}
+	return s
+}
+
+// apiError decodes a non-2xx response into an *APIError for method and path, redacting the
+// client's configured token from every field formatted into errors.
+func (c *Client) apiError(status int, body []byte, method, path string) *APIError {
+	apiErr := newAPIError(status, body).during(method, path)
+	apiErr.Detail = redactToken(apiErr.Detail, c.token)
+	apiErr.Title = redactToken(apiErr.Title, c.token)
+	apiErr.Code = redactToken(apiErr.Code, c.token)
+	apiErr.Request = redactToken(apiErr.Request, c.token)
+	return apiErr
 }
 
 // newAPIError decodes the JSON:API error envelope ({"errors":[{...}]}) from body

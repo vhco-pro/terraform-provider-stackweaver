@@ -536,3 +536,107 @@ func TestWriteNotFoundKeepsDetailAndMatchesErrNotFound(t *testing.T) {
 		t.Errorf("PATCH undocumented 404 = %v, must not match ErrNotFound", err)
 	}
 }
+
+func TestAPIErrorRedactsConfiguredToken(t *testing.T) {
+	const sentinel = "sw-sentinel-token-9f8e7d6c5b4a"
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		call      func(ctx context.Context, c *Client) error
+		wantParts []string
+	}{
+		{
+			name:   "do detail",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"rejected Bearer ` + sentinel + ` for organization acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				return c.PatchAttributes(ctx, "/organizations/acme", "organizations", map[string]any{"registry-storage-limit": 1})
+			},
+			wantParts: []string{"rejected Bearer ", "[REDACTED]", " for organization acme"},
+		},
+		{
+			name:   "do title without detail",
+			status: http.StatusUnauthorized,
+			body:   `{"errors":[{"status":"401","title":"bad credential ` + sentinel + ` on gateway"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.ReadAttributes(ctx, "/organizations/acme")
+				return err
+			},
+			wantParts: []string{"bad credential ", "[REDACTED]", " on gateway"},
+		},
+		{
+			name:   "platformAdminDoBody",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"admin denied token ` + sentinel + ` on route"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewPlatformService(c).ReadAdminOrganization(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"admin denied token ", "[REDACTED]", " on route"},
+		},
+		{
+			name:   "registry ReadStorage",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"storage denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRegistryService(c).ReadStorage(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"storage denied ", "[REDACTED]", " for acme"},
+		},
+		{
+			name:   "registry ListProviderVersions",
+			status: http.StatusNotFound,
+			body:   `{"errors":[{"status":"404","title":"Not Found","detail":"missing provider for ` + sentinel + ` in acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRegistryService(c).ListProviderVersions(ctx, "acme", "private", "acme", "demo")
+				return err
+			},
+			wantParts: []string{"missing provider for ", "[REDACTED]", " in acme"},
+		},
+		{
+			name:   "runner ReadHostedCapacity",
+			status: http.StatusForbidden,
+			body:   `{"errors":[{"status":"403","title":"Forbidden","detail":"capacity denied ` + sentinel + ` for acme"}]}`,
+			call: func(ctx context.Context, c *Client) error {
+				_, err := NewRunnerSettingsService(c).ReadHostedCapacity(ctx, "acme")
+				return err
+			},
+			wantParts: []string{"capacity denied ", "[REDACTED]", " for acme"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/vnd.api+json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: sentinel, HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tc.call(t.Context(), c)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Errorf("error leaked configured token: %q", err.Error())
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q missing %q", err.Error(), part)
+				}
+			}
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				if strings.Contains(apiErr.Detail, sentinel) || strings.Contains(apiErr.Title, sentinel) {
+					t.Errorf("APIError fields leaked configured token: %+v", apiErr)
+				}
+			}
+		})
+	}
+}
