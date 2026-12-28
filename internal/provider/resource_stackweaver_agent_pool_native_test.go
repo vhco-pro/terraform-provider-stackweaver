@@ -270,12 +270,14 @@ func ctyConfigOf(t *testing.T, ty cty.Type, config map[string]any) cty.Value {
 	return cty.ObjectVal(vals)
 }
 
-// agentPoolApply plans config against prior (nil to create) and applies the plan with the forked
-// agent pool resource in the two phases Terraform drives an SDKv2 resource through: the plan as
-// PlanResourceChange builds it (the proposed new state diffed with CustomizeDiff), then the apply
-// as ApplyResourceChange builds it (DiffFromValues of the prior and planned values, without
-// CustomizeDiff).
-func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
+// agentPoolPlan plans config against prior (nil to create) without clearing replacement flags.
+func agentPoolPlan(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceDiff, error) {
+	t.Helper()
+	_, _, _, _, _, planDiff, err := agentPoolBuildPlan(t, meta, prior, config)
+	return planDiff, err
+}
+
+func agentPoolBuildPlan(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*schema.Resource, cty.Type, cty.Value, cty.Value, *sdkterraform.InstanceState, *sdkterraform.InstanceDiff, error) {
 	t.Helper()
 	ctx := context.Background()
 	r := resourceTFEAgentPool()
@@ -283,7 +285,6 @@ func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string
 	ty := block.ImpliedType()
 	configVal := ctyConfigOf(t, ty, config)
 
-	// Plan.
 	planState := &sdkterraform.InstanceState{RawConfig: configVal}
 	priorVal := cty.NullVal(ty)
 	if prior != nil {
@@ -311,16 +312,44 @@ func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string
 	}
 	planDiff, err := r.SimpleDiff(ctx, planState, sdkterraform.NewResourceConfigShimmed(cty.ObjectVal(proposed), block), meta)
 	if err != nil {
-		t.Fatalf("plan: %v", err)
+		return nil, cty.NilType, cty.NilVal, cty.NilVal, nil, nil, fmt.Errorf("plan: %w", err)
+	}
+	return r, ty, configVal, priorVal, planState, planDiff, nil
+}
+
+// agentPoolApply plans config against prior (nil to create) and applies the plan with the forked
+// agent pool resource in the two phases Terraform drives an SDKv2 resource through: the plan as
+// PlanResourceChange builds it (the proposed new state diffed with CustomizeDiff), then the apply
+// as ApplyResourceChange builds it (DiffFromValues of the prior and planned values, without
+// CustomizeDiff). For updates (prior != nil), a planned replacement fails before any replacement
+// flags are cleared.
+func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics) {
+	t.Helper()
+	state, diags, err := agentPoolApplyE(t, meta, prior, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, diags
+}
+
+func agentPoolApplyE(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics, error) {
+	t.Helper()
+	ctx := context.Background()
+	r, ty, configVal, priorVal, planState, planDiff, err := agentPoolBuildPlan(t, meta, prior, config)
+	if err != nil {
+		return nil, nil, err
 	}
 	if planDiff == nil || len(planDiff.Attributes) == 0 {
 		// No change planned: Terraform does not apply.
-		return planState, nil
+		return planState, nil, nil
+	}
+	if prior != nil && planDiff.RequiresNew() {
+		return nil, nil, fmt.Errorf("plan requires replacement: %+v", planDiff)
 	}
 	plannedState := planState.MergeDiff(planDiff)
 	plannedVal, err := plannedState.AttrsAsObjectValue(ty)
 	if err != nil {
-		t.Fatalf("planned value: %v", err)
+		return nil, nil, fmt.Errorf("planned value: %w", err)
 	}
 	if prior == nil {
 		m := plannedVal.AsValueMap()
@@ -335,18 +364,24 @@ func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string
 	}
 	d, err := schema.DiffFromValues(ctx, priorVal, plannedVal, configVal, r)
 	if err != nil {
-		t.Fatalf("apply diff: %v", err)
+		return nil, nil, fmt.Errorf("apply diff: %w", err)
 	}
 	if d == nil {
 		d = &sdkterraform.InstanceDiff{Attributes: map[string]*sdkterraform.ResourceAttrDiff{}, RawConfig: configVal, RawPlan: plannedVal, RawState: priorVal}
 	}
+	if prior != nil && d.RequiresNew() {
+		return nil, nil, fmt.Errorf("apply diff requires replacement: %+v", d)
+	}
 	for k, a := range d.Attributes {
-		a.RequiresNew = false
+		if prior == nil {
+			a.RequiresNew = false
+		}
 		if _, ok := applyState.Attributes[k]; a.NewRemoved && !ok {
 			delete(d.Attributes, k)
 		}
 	}
-	return r.Apply(ctx, applyState, d, meta)
+	state, diags := r.Apply(ctx, applyState, d, meta)
+	return state, diags, nil
 }
 
 // agentPoolPrior is a state of apool-1 with the given native settings.
@@ -685,6 +720,29 @@ func TestAgentPoolNativeRemovalKeepsTheServerValue(t *testing.T) {
 	}
 }
 
+// TestAgentPoolApplyRejectsReplacementPlan verifies that the update helper rejects a ForceNew
+// replacement plan instead of clearing RequiresNew and applying in place.
+func TestAgentPoolApplyRejectsReplacementPlan(t *testing.T) {
+	api := &agentPoolAPI{name: "pool-a", orgScoped: true, native: newPoolNative()}
+	meta := startAgentPoolAPI(t, api)
+	prior := agentPoolPrior(map[string]string{
+		"keep_failed_jobs_for": "0",
+		"cpu_limit":            "",
+		"memory_limit":         "",
+		"limits_required":      "false",
+		"local_readthrough":    "true",
+	})
+
+	_, _, err := agentPoolApplyE(t, meta, prior, map[string]any{
+		"name":                "pool-a",
+		"organization":        "other-org",
+		"organization_scoped": true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "replacement") {
+		t.Fatalf("err = %v, want replacement error", err)
+	}
+}
+
 // TestAgentPoolRenameWithOmittedNativeSettingsKeepsServerValues verifies that renaming a pool whose
 // native settings have non-default values on the server and are left out of the configuration sends
 // no native PATCH and keeps the server's values.
@@ -744,11 +802,23 @@ func TestAgentPoolRenameWithOmittedNativeSettingsKeepsServerValues(t *testing.T)
 			}
 			meta := startAgentPoolAPI(t, api)
 
-			state, diags := agentPoolApply(t, meta, tc.prior, map[string]any{
+			config := map[string]any{
 				"name":                "pool-b",
 				"organization":        "acme",
 				"organization_scoped": true,
-			})
+			}
+			plan, err := agentPoolPlan(t, meta, tc.prior, config)
+			if err != nil {
+				t.Fatalf("plan: %v", err)
+			}
+			if plan == nil || plan.RequiresNew() {
+				t.Fatalf("plan = %+v, want an in-place update", plan)
+			}
+			if len(plan.Attributes) != 1 || plan.Attributes["name"] == nil || plan.Attributes["name"].RequiresNew {
+				t.Fatalf("plan attributes = %+v, want only an in-place name update", plan.Attributes)
+			}
+
+			state, diags := agentPoolApply(t, meta, tc.prior, config)
 			if diags.HasError() {
 				t.Fatal(diags)
 			}
