@@ -901,6 +901,134 @@ func TestWorkspaceProjectMoveEnablesAutoApplyAfterStockMove(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectMoveConfirmsUnchangedPolicyBeforeEnablingAutoApply(t *testing.T) {
+	api := newWorkspaceProjectMoveAPI("prj-source")
+	meta := startWorkspaceProjectMoveAPI(t, api)
+	r := resourceTFEWorkspace()
+	cfg := workspaceNativeTestConfig(map[string]any{
+		"project_id": "prj-source", "auto_apply": false, "auto_apply_run_trigger": false,
+		"auto_apply_policy": "creates-only", "ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+	})
+	state, diags := levelSDKApply(t, r, meta, nil, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	cfg["project_id"] = "prj-dest"
+	cfg["auto_apply"], cfg["auto_apply_run_trigger"] = true, true
+	planDiff, planState, raw := levelSDKPlan(t, r, meta, state, cfg)
+	if planDiff == nil || planDiff.Attributes["auto_apply_policy"] != nil {
+		t.Fatalf("plan = %+v, want a move and both flags enabled with no policy change", planDiff)
+	}
+	applyCtx := context.Background()
+	ty := r.CoreConfigSchema().ImpliedType()
+	planned, err := planState.MergeDiff(planDiff).AttrsAsObjectValue(ty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := state.AttrsAsObjectValue(ty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := schema.DiffFromValues(applyCtx, prior, planned, raw, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	api.native["auto-apply-policy"] = "all-changes"
+	api.mu.Unlock()
+
+	_, diags = r.Apply(applyCtx, state, diff, meta)
+	api.mu.Lock()
+	autoApply, runTrigger := api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"]
+	policy := api.native["auto-apply-policy"]
+	api.mu.Unlock()
+	if autoApply != false || runTrigger != false || policy != "all-changes" {
+		t.Errorf("live auto-apply flags = %v, %v and policy = %q, want false, false and all-changes", autoApply, runTrigger, policy)
+	}
+	if !diags.HasError() || !strings.Contains(workspaceDiagText(diags), `did not confirm auto_apply_policy "creates-only"`) {
+		t.Errorf("diagnostics = %v, want confirmation failure for creates-only", diags)
+	}
+}
+
+func TestWorkspaceProjectMoveUsesPlannedNativeSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, wire string
+		before, plan    any
+		raw             any
+	}{
+		{"ignored binding", "identity_binding_id", "identity-binding-id", "ib-source", "ib-source", "ib-other"},
+		{"cleared binding", "identity_binding_id", "identity-binding-id", "ib-source", "", ""},
+		{"ignored expiry", "plan_expiry_hours", "plan-expiry-hours", 336, 336, 1},
+		{"disabled expiry", "plan_expiry_hours", "plan-expiry-hours", 336, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newWorkspaceProjectMoveAPI("prj-source")
+			meta := startWorkspaceProjectMoveAPI(t, api)
+			r := resourceTFEWorkspace()
+			cfg := workspaceNativeTestConfig(map[string]any{
+				"project_id": "prj-source", "ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+				tc.key: tc.before,
+			})
+			state, diags := levelSDKApply(t, r, meta, nil, cfg)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+
+			cfg["project_id"], cfg[tc.key] = "prj-dest", tc.plan
+			planDiff, planState, _ := levelSDKPlan(t, r, meta, state, cfg)
+			if planDiff == nil {
+				t.Fatal("expected a project move in the plan")
+			}
+			ty := r.CoreConfigSchema().ImpliedType()
+			planned, err := planState.MergeDiff(planDiff).AttrsAsObjectValue(ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if attr := planDiff.Attributes[tc.key]; attr != nil && attr.NewComputed {
+				attrs := planned.AsValueMap()
+				attrs[tc.key] = cty.UnknownVal(ty.AttributeType(tc.key))
+				planned = cty.ObjectVal(attrs)
+			}
+			prior, err := state.AttrsAsObjectValue(ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg[tc.key] = tc.raw
+			applyCtx := context.Background()
+			diff, err := schema.DiffFromValues(applyCtx, prior, planned, levelConfigValue(t, r, cfg), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, diags := r.Apply(applyCtx, state, diff, meta)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.mu.Lock()
+			project, value := api.projectID, api.native[tc.wire]
+			api.mu.Unlock()
+			if project != "prj-dest" || fmt.Sprint(value) != fmt.Sprint(tc.plan) {
+				t.Errorf("live project and %s = %s, %q, want prj-dest, %q", tc.key, project, fmt.Sprint(value), fmt.Sprint(tc.plan))
+			}
+			if got == nil {
+				t.Fatal("no state after apply")
+			}
+			if got.Attributes["project_id"] != "prj-dest" || got.Attributes[tc.key] != fmt.Sprint(tc.plan) {
+				t.Errorf("state project and %s = %s, %q, want prj-dest, %q", tc.key, got.Attributes["project_id"], got.Attributes[tc.key], fmt.Sprint(tc.plan))
+			}
+			if tc.plan == tc.before {
+				for _, req := range api.take() {
+					if req.method == http.MethodPatch && strings.Contains(req.body, fmt.Sprintf("%q", tc.wire)) {
+						t.Errorf("unexpected PATCH for unchanged %s: %s", tc.key, req.body)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestWorkspaceTagOnlyAddition(t *testing.T) {
 	api := newWorkspaceProjectMoveAPI("prj-source")
 	meta := startWorkspaceProjectMoveAPI(t, api)
@@ -991,13 +1119,14 @@ func TestAccStackweaverWorkspace_projectMove(t *testing.T) {
 	prjAName := testAccName("prj-move-a")
 	prjBName := testAccName("prj-move-b")
 
-	config := func(target, mode, policy string, autoApply, ignorePolicy bool) string {
-		lifecycle := ""
-		if ignorePolicy {
+	config := func(target, mode, policy string, autoApply, ignorePolicyAndExpiry bool) string {
+		expiry, lifecycle := 336, ""
+		if ignorePolicyAndExpiry {
+			expiry = 1
 			lifecycle = `
 
   lifecycle {
-    ignore_changes = [auto_apply_policy]
+    ignore_changes = [auto_apply_policy, plan_expiry_hours]
   }`
 		}
 		return fmt.Sprintf(`
@@ -1012,12 +1141,14 @@ resource "stackweaver_project" "b" {
 }
 
 resource "stackweaver_workspace" "test" {
-  organization      = %[1]q
-  name              = %[4]q
-  project_id        = stackweaver_project.%[5]s.id
-  execution_mode    = %[6]q
-  auto_apply        = %[7]t
-  auto_apply_policy = %[8]q%[9]s
+  organization           = %[1]q
+  name                   = %[4]q
+  project_id             = stackweaver_project.%[5]s.id
+  execution_mode         = %[6]q
+  auto_apply             = %[7]t
+  auto_apply_run_trigger = %[7]t
+  auto_apply_policy      = %[8]q
+  plan_expiry_hours      = %[9]d%[10]s
 }
 
 data "stackweaver_workspace" "test" {
@@ -1025,7 +1156,7 @@ data "stackweaver_workspace" "test" {
   name         = stackweaver_workspace.test.name
   depends_on   = [stackweaver_workspace.test]
 }
-`, org, prjAName, prjBName, wsName, target, mode, autoApply, policy, lifecycle)
+`, org, prjAName, prjBName, wsName, target, mode, autoApply, policy, expiry, lifecycle)
 	}
 
 	var originalID, sourceProjectID string
@@ -1104,15 +1235,35 @@ data "stackweaver_workspace" "test" {
 				ConfigPlanChecks: expectEmptyPlan(),
 			},
 			{
-				Config: config("a", "local", "all-changes", true, true),
+				Config: config("a", "local", "creates-only", true, false),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate),
+						afterPlan(func() { setPolicy("all-changes") }),
+					},
+				},
+				ExpectError: regexpWS("did not confirm auto_apply_policy"),
+			},
+			{
+				PreConfig: func() {
+					doc := testAccAPI(t, http.MethodGet, "/workspaces/"+originalID, nil)
+					autoApply, runTrigger := testAccAttribute(doc, "auto-apply"), testAccAttribute(doc, "auto-apply-run-trigger")
+					if autoApply != false || runTrigger != false {
+						t.Fatalf("server auto-apply flags after stale apply = %v, %v, want false, false", autoApply, runTrigger)
+					}
+					setPolicy("creates-only")
+				},
+				Config: config("b", "local", "all-changes", true, true),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate)},
 				},
 				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.a", "id"),
+					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.b", "id"),
 					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply", "true"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply_run_trigger", "true"),
 					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply_policy", "creates-only"),
 					tfresource.TestCheckResourceAttr(dsAddr, "auto_apply_policy", "creates-only"),
+					tfresource.TestCheckResourceAttr(dsAddr, "plan_expiry_hours", "336"),
 				),
 			},
 		},
@@ -1129,7 +1280,7 @@ func TestAccStackweaverWorkspace_projectMoveWithInheritedPools(t *testing.T) {
 	const ws = "stackweaver_workspace.test"
 	const effective = "data.stackweaver_effective_settings.test"
 
-	config := func(target, policy, tags string, autoApply bool) string {
+	config := func(target, policy, settings string, autoApply bool) string {
 		return fmt.Sprintf(`
 provider "stackweaver" {
   organization = %[1]q
@@ -1179,7 +1330,7 @@ data "stackweaver_effective_settings" "test" {
   object = "workspace"
   id     = stackweaver_workspace.test.id
 }
-`, org, sourcePool, destPool, name, target, policy, tags, autoApply)
+`, org, sourcePool, destPool, name, target, policy, settings, autoApply)
 	}
 	checkPlacement := func(target, pool string) tfresource.TestCheckFunc {
 		return tfresource.ComposeAggregateTestCheckFunc(
@@ -1235,6 +1386,22 @@ data "stackweaver_effective_settings" "test" {
 				),
 			},
 			{Config: config("destination", "creates-only", tag, false), ConfigPlanChecks: expectEmptyPlan()},
+			{
+				Config: config("source", "creates-only", tag+`
+  execution_mode = "agent"
+  agent_pool_id  = local.pools.destination
+
+  lifecycle {
+    ignore_changes = [identity_binding_id]
+  }`, false),
+				ConfigPlanChecks: inPlace,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttrPair(ws, "project_id", `stackweaver_project.test["source"]`, "id"),
+					tfresource.TestCheckResourceAttrPair(ws, "identity_binding_id", `stackweaver_identity_binding.test["destination"]`, "id"),
+					tfresource.TestCheckResourceAttrPair(effective, "settings.identity_binding_id.value", `stackweaver_identity_binding.test["destination"]`, "id"),
+					tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.value", destPool),
+				),
+			},
 		},
 	})
 }

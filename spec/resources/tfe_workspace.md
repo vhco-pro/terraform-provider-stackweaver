@@ -127,6 +127,7 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   loosening the policy, disconnecting VCS and `DeleteAllTagBindings` wait until the API accepts the move.
   Before a move with a planned policy change, a native GET checks the current policy against the
   plan's prior value. A mismatch stops the apply before any workspace write and requires a new plan.
+  The standalone policy PATCH before a move has no API precondition, so it can overwrite a concurrent policy edit made after that GET.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,
@@ -134,14 +135,15 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   still manages resources.
 - **Native settings:** after the go-tfe create or update, one native `PATCH /workspaces/:id` (JSON:API
   type `workspaces`) carries the remaining configured native settings whose value differs from state.
-  Updates to `auto_apply_policy` use the planned change, including the effect of `lifecycle.ignore_changes`.
+  Updates to `auto_apply_policy`, `identity_binding_id` and `plan_expiry_hours` use the planned
+  changes, including the effect of `lifecycle.ignore_changes`.
   Every read follows the go-tfe read with a native `GET /workspaces/:id`.
   The create is a `CreateContext`: after it, a refused native PATCH is a warning naming the settings
   and the state holds the values read back, so the workspace is never tainted; on update it is an
-  error. When a restrictive `auto_apply_policy` (`creates-and-updates` or `creates-only`) is being
-  applied while `auto_apply` or `auto_apply_run_trigger` is being enabled, both flags stay disabled
-  until read-back confirms the policy on the server, and only then are enabled. An identity binding
-  must be one the workspace's agent pool offers, or the API refuses it.
+  error. Before enabling `auto_apply` or `auto_apply_run_trigger`, the provider confirms any
+  restrictive `auto_apply_policy` (`creates-and-updates` or `creates-only`) on the server, even when
+  the plan keeps the same policy. An identity binding must be one the workspace's agent pool offers,
+  or the API refuses it.
 - **JSON:API type:** `workspaces`. No sensitive/write-only fields on this resource. `resource_count`
   reads back `0`; `operations` reads back `true`.
 - **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`. The

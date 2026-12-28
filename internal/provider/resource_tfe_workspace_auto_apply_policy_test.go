@@ -886,8 +886,10 @@ func TestWorkspaceAutoApplyEnableRefusalAfterPolicyConfirmation(t *testing.T) {
 		finished.Attributes["auto_apply"] != "true" || finished.Attributes["auto_apply_run_trigger"] != "true" {
 		t.Fatalf("retry = %+v, diagnostics %v, want restrictive policy with both flags enabled", finished, diags)
 	}
-	if native := levelWrites(api.take(), false); len(native) != 0 {
-		t.Errorf("retry sent native writes %+v, want only the go-tfe flag update", native)
+	// Retrying still confirms the unchanged policy before enabling the flags.
+	if native := levelWrites(api.take(), false); len(native) != 1 ||
+		native[0].body != `{"data":{"attributes":{"auto-apply":true,"auto-apply-run-trigger":true},"type":"workspaces"}}` {
+		t.Errorf("retry sent native writes %+v, want only the flag enablement PATCH", native)
 	}
 	if diff, _, _ := levelSDKPlan(t, r, meta, finished, cfg); diff != nil {
 		t.Errorf("plan after retry = %+v, want empty", diff.Attributes)

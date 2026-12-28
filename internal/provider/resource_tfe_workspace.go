@@ -791,8 +791,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 	config := meta.(ConfiguredClient)
 	id := d.Id()
 
-	// Stackweaver delta: defer enabling auto-apply flags when a restrictive auto_apply_policy is
-	// being applied, so neither flag turns on before the policy is confirmed.
+	// Stackweaver delta: confirm a restrictive planned auto_apply_policy before enabling either flag.
 	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, false)
 	autoApplyNeedsTFE := d.HasChange("auto_apply") && !deferAutoApply
 	autoApplyRunTriggerNeedsTFE := d.HasChange("auto_apply_run_trigger") && !deferRunTrigger
@@ -1602,17 +1601,16 @@ func workspaceAutoApplyPolicyChange(d *schema.ResourceData) (previous, planned s
 // workspaceDeferredAutoApply reports whether auto_apply or auto_apply_run_trigger must stay
 // disabled until a restrictive auto_apply_policy is confirmed on the server.
 func workspaceDeferredAutoApply(d *schema.ResourceData, create bool) (policy string, deferAutoApply, deferRunTrigger bool) {
+	raw := d.GetRawPlan()
 	if create {
-		value, _ := levelConfigured(d.GetRawConfig(), "auto_apply_policy")
-		policy, _ = value.(string)
-	} else {
-		_, policy = workspaceAutoApplyPolicyChange(d)
+		raw = d.GetRawConfig()
 	}
+	value, _ := levelConfigured(raw, "auto_apply_policy")
+	policy, _ = value.(string)
 	if policy == "" || policy == "all-changes" {
 		return "", false, false
 	}
 	if create {
-		raw := d.GetRawConfig()
 		if v, ok := levelConfigured(raw, "auto_apply"); ok && v == true {
 			deferAutoApply = true
 		}
@@ -1640,7 +1638,7 @@ func workspaceDeferredAutoApply(d *schema.ResourceData, create bool) (policy str
 	return policy, deferAutoApply, deferRunTrigger
 }
 
-// workspaceConfirmAndEnableAutoApply verifies that Stackweaver holds the configured restrictive
+// workspaceConfirmAndEnableAutoApply verifies that Stackweaver holds the expected restrictive
 // auto_apply_policy before enabling deferred auto_apply or auto_apply_run_trigger flags.
 func workspaceConfirmAndEnableAutoApply(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, policy string, deferAutoApply, deferRunTrigger bool) ([]string, error) {
 	if !deferAutoApply && !deferRunTrigger {
@@ -1673,8 +1671,7 @@ func workspaceConfirmAndEnableAutoApply(ctx context.Context, d *schema.ResourceD
 }
 
 // workspaceNativeChanges returns the native attributes to PATCH, by wire key, and the setting
-// names they come from. On update, use the planned change for auto_apply_policy. Other values
-// come from raw configuration, so a configured reset to "" is sent as "".
+// names they come from. On update, policy, identity binding and plan expiry follow the plan.
 func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any, []string) {
 	raw := d.GetRawConfig()
 	changed := map[string]any{}
@@ -1687,7 +1684,16 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 			}
 			continue
 		}
-		v, ok := levelConfigured(raw, s.key)
+		values := raw
+		if !create && (s.key == "identity_binding_id" || s.key == "plan_expiry_hours") {
+			values = d.GetRawPlan()
+		}
+		v, ok := levelConfigured(values, s.key)
+		// The legacy SDK plans an explicit binding clear as unknown.
+		if !ok && !create && s.key == "identity_binding_id" && !values.IsNull() && values.IsKnown() && !values.GetAttr(s.key).IsKnown() {
+			v, _ = levelConfigured(raw, s.key)
+			ok = v == ""
+		}
 		if !ok {
 			continue
 		}
