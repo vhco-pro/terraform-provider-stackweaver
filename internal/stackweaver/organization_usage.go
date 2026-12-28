@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -94,10 +93,6 @@ func decodeUsageSeconds(raw json.RawMessage) (*json.Number, error) {
 	num, ok := tok.(json.Number)
 	if !ok {
 		return nil, errors.New("stackweaver: organization usage seconds must be a JSON number")
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errors.New("stackweaver: organization usage seconds has trailing data")
 	}
 	f, _, err := big.ParseFloat(num.String(), 10, 512, big.ToNearestEven)
 	if err != nil || f.IsInf() {

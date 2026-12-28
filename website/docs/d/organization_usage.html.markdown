@@ -11,6 +11,7 @@ description: |-
 Use this data source to read one UTC calendar month of usage for an organization: runs, Ansible
 jobs, syncs, execution seconds and minutes on hosted and own launchers, and the present member
 count. This is a native Stackweaver data source with no `terraform-provider-tfe` equivalent.
+This data source is read-only and has no import.
 
 This data source needs the Stackweaver release after 5.192.0. Against an older API, reading it
 fails with a 404 error.
@@ -34,7 +35,8 @@ data "stackweaver_organization_usage" "january" {
 }
 
 output "hosted_minutes_this_month" {
-  value = data.stackweaver_organization_usage.current.hosted.minutes
+  description = "Hosted minutes this month, or null if Stackweaver does not report them."
+  value       = try(data.stackweaver_organization_usage.current.hosted.minutes, null)
 }
 ```
 
@@ -44,8 +46,8 @@ The following arguments are supported:
 
 * `organization` - (Required) Name of the organization.
 * `month` - (Optional) UTC calendar month in `YYYY-MM` format. When left out, the API returns the
-  current UTC month. A month without recorded usage returns zeros, never an error. An invalid value
-  is refused by the API with a 422 error.
+  current UTC month. For a month without recorded usage, the read succeeds with zeros or nulls as
+  reported by the API. The API refuses an invalid month with a 422 error.
 
 ## Attributes Reference
 
@@ -57,6 +59,9 @@ In addition to the arguments above, the following attributes are exported:
 * `member_count` - Present number of members in the organization.
 * `hosted` - Monthly usage on hosted launchers, documented below.
 * `own` - Monthly usage on the organization's own launchers, documented below.
+
+Either capacity object, any of its counters, and `member_count` can be null when the API does not
+report a value.
 
 Both `hosted` and `own` contain the following attributes:
 

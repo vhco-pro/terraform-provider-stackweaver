@@ -58,8 +58,8 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
   counters stay null instead of zero, and decodes `seconds` as an exact JSON number mapped to
   Terraform `number` so both fractional `hosted.seconds` and large integer `own.seconds` values are
   preserved without 64-bit floating-point rounding.
-- **Empty month:** returns zeros (or null if the API returns null for a capacity object), never an
-  error.
+- **Empty month:** keeps zeros reported by the API. Unreported capacity objects, counters and
+  member count stay null. Missing usage alone does not cause an error.
 - **Access:** organization members (using a session or user token) and organization tokens with
   organization-wide read permission. Team, project, recovery and launcher credentials are refused.
 - **Errors:** refusals (403, 404, 409, 422 for an invalid month) reach the diagnostic with the
@@ -84,7 +84,7 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
 
 ## Runtime criterion
 
-Read-only lookup with no runtime effect.
+Read-only lookup with no runtime effect or import.
 
 ## Docs + example
 
