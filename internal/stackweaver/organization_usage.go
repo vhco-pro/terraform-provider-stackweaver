@@ -164,6 +164,9 @@ func (s *OrganizationUsageService) Read(ctx context.Context, org, month string) 
 	if !validUsageMonth(a.Month) {
 		return nil, fmt.Errorf("stackweaver: organization usage response has invalid month %q", a.Month)
 	}
+	if month != "" && a.Month != month {
+		return nil, fmt.Errorf("stackweaver: organization usage response month %q does not match requested month %q", a.Month, month)
+	}
 	hosted, err := a.Hosted.toModel()
 	if err != nil {
 		return nil, fmt.Errorf("hosted capacity: %w", err)

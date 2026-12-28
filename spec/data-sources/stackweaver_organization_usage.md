@@ -53,10 +53,11 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
 - **JSON:API type:** `usage-summaries`, with `id` (UUID) and attributes `month`,
   `organization-name`, `member-count`, `hosted` (`runs`, `jobs`, `syncs`, `seconds`, `minutes`) and
   `own` (`runs`, `jobs`, `syncs`, `seconds`, `minutes`). The client validates `id`, `type`,
-  `attributes`, `organization-name` and `month` (`YYYY-MM`), decodes metrics with presence so
-  missing or null counters stay null instead of zero, and decodes `seconds` as an exact JSON number
-  mapped to Terraform `number` so both fractional `hosted.seconds` and large integer `own.seconds`
-  values are preserved without 64-bit floating-point rounding.
+  `attributes`, `organization-name` and `month` (`YYYY-MM`), rejects a response whose `month`
+  differs from an explicitly requested `month`, decodes metrics with presence so missing or null
+  counters stay null instead of zero, and decodes `seconds` as an exact JSON number mapped to
+  Terraform `number` so both fractional `hosted.seconds` and large integer `own.seconds` values are
+  preserved without 64-bit floating-point rounding.
 - **Empty month:** returns zeros (or null if the API returns null for a capacity object), never an
   error.
 - **Access:** organization members (using a session or user token) and organization tokens with
@@ -67,11 +68,14 @@ the data source is `internal/provider/data_source_stackweaver_organization_usage
 ## Acceptance criteria (these ARE the test)
 
 1. Unit tests verify the schema, omitted `month` (no query parameter), explicit `month`
-   (`?month=YYYY-MM`), fractional and whole `seconds`, an empty month returning zeros, null capacity
-   objects, empty `month` rejection before sending a request, and 403/404/409/422 refusals
-   (`TestOrganizationUsageRead`, `TestOrganizationUsageReadRefusals`,
-   `TestOrganizationUsageDataSourceRegistered`, `TestOrganizationUsageDataSourceSchema`,
-   `TestOrganizationUsageDataSourceRead`, `TestOrganizationUsageDataSourceRefusals`).
+   (`?month=YYYY-MM`), fractional and large-integer `seconds`, an empty month returning zeros,
+   missing or null counters staying null, null capacity objects, summary identity and month
+   validation, requested-month mismatch rejection, empty `month` rejection before sending a request,
+   and 403/404/409/422 refusals (`TestOrganizationUsageRead`, `TestOrganizationUsageReadValidation`,
+   `TestOrganizationUsageReadLargeOwnSeconds`, `TestOrganizationUsageReadMonthMismatch`,
+   `TestOrganizationUsageReadRefusals`, `TestOrganizationUsageDataSourceRegistered`,
+   `TestOrganizationUsageDataSourceSchema`, `TestOrganizationUsageDataSourceRead`,
+   `TestOrganizationUsageDataSourceRefusals`).
 2. Acceptance test reads the current month, an empty past month returning zeros, and confirms an
    invalid month fails with 422 (`TestAccStackweaverOrganizationUsageDataSource_basic`).
 

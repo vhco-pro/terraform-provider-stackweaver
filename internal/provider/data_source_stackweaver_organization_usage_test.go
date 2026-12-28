@@ -269,6 +269,25 @@ func TestOrganizationUsageDataSourceRead(t *testing.T) {
 		}
 	})
 
+	t.Run("response month mismatch returns error", func(t *testing.T) {
+		c, _ := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
+			return 200, organizationUsageDocument(orgUUID,
+				`"month":"2026-02","organization-name":"acme","member-count":4,`+
+					`"hosted":{"runs":7,"jobs":0,"syncs":0,"seconds":420,"minutes":7},`+
+					`"own":{"runs":0,"jobs":0,"syncs":0,"seconds":0,"minutes":0}`)
+		})
+		_, diags := platformDataSourceRead(t, NewOrganizationUsageDataSource(), c, map[string]tftypes.Value{
+			"organization": tftypes.NewValue(tftypes.String, "acme"),
+			"month":        tftypes.NewValue(tftypes.String, "2026-01"),
+		})
+		if !diags.HasError() {
+			t.Fatal("mismatched response month succeeded, want error")
+		}
+		if got := errorDetails(diags); !strings.Contains(got, "2026-02") || !strings.Contains(got, "2026-01") {
+			t.Errorf("error %q should name both returned and requested months", got)
+		}
+	})
+
 	t.Run("empty month string refused without request", func(t *testing.T) {
 		c, api := newPlatformDataTestClient(t, func(*http.Request) (int, string) {
 			return 200, organizationUsageDocument(orgUUID, `"month":"2026-12"`)

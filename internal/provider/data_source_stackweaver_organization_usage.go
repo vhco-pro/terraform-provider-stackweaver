@@ -202,6 +202,11 @@ func (d *dataSourceStackweaverOrganizationUsage) Read(ctx context.Context, req d
 		return
 	}
 
+	if month != "" && usage.Month != month {
+		resp.Diagnostics.AddError("Unexpected organization usage month", fmt.Sprintf("requested month %q, but the API returned %q", month, usage.Month))
+		return
+	}
+
 	hosted, diags := organizationUsageCapacityObject(usage.Hosted)
 	resp.Diagnostics.Append(diags...)
 	own, diags := organizationUsageCapacityObject(usage.Own)
@@ -210,16 +215,11 @@ func (d *dataSourceStackweaverOrganizationUsage) Read(ctx context.Context, req d
 		return
 	}
 
-	resolvedMonth := m.Month
-	if resolvedMonth.IsNull() || resolvedMonth.IsUnknown() {
-		resolvedMonth = types.StringValue(usage.Month)
-	}
-
 	state := modelStackweaverOrganizationUsage{
 		ID:               types.StringValue(usage.ID),
 		Organization:     m.Organization,
 		OrganizationName: types.StringValue(usage.OrganizationName),
-		Month:            resolvedMonth,
+		Month:            types.StringValue(usage.Month),
 		MemberCount:      types.Int64PointerValue(usage.MemberCount),
 		Hosted:           hosted,
 		Own:              own,

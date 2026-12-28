@@ -90,11 +90,21 @@ func TestOrganizationUsageRead(t *testing.T) {
 	}
 
 	// Explicit month and escaped organization name.
-	if _, err := svc.Read(ctx, "my org", "2026-11"); err != nil {
+	cs.mu.Lock()
+	cs.response = `{"data":{"id":"11111111-2222-3333-4444-555555555555","type":"usage-summaries","attributes":{
+		"month":"2026-11","organization-name":"my org","member-count":5,
+		"hosted":{"runs":2,"jobs":3,"syncs":4,"seconds":170.5,"minutes":3},
+		"own":{"runs":1,"jobs":0,"syncs":2,"seconds":150,"minutes":3}}}}`
+	cs.mu.Unlock()
+	u, err = svc.Read(ctx, "my org", "2026-11")
+	if err != nil {
 		t.Fatalf("read explicit month: %v", err)
 	}
 	if got := cs.last(t); got != "GET /api/v2/organizations/my%20org/usage?month=2026-11" {
 		t.Errorf("request = %q", got)
+	}
+	if u.Month != "2026-11" || u.OrganizationName != "my org" {
+		t.Errorf("explicit month summary = %+v", u)
 	}
 
 	// Empty month returning explicit zeros keeps non-nil zero pointers.
@@ -247,6 +257,28 @@ func TestOrganizationUsageReadLargeOwnSeconds(t *testing.T) {
 	}
 	if got != largeOwnSeconds {
 		t.Fatalf("own.seconds = %d, want exact %d", got, largeOwnSeconds)
+	}
+}
+
+func TestOrganizationUsageReadMonthMismatch(t *testing.T) {
+	cs := &usageCaptureServer{
+		response: `{"data":{"id":"11111111-2222-3333-4444-555555555555","type":"usage-summaries","attributes":{` +
+			`"month":"2026-02","organization-name":"acme","member-count":5,` +
+			`"hosted":{"runs":2,"jobs":3,"syncs":4,"seconds":170.5,"minutes":3},` +
+			`"own":{"runs":1,"jobs":0,"syncs":2,"seconds":150,"minutes":3}}}}`,
+	}
+	srv := httptest.NewServer(cs)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := NewOrganizationUsageService(c).Read(context.Background(), "acme", "2026-01")
+	if err == nil {
+		t.Fatalf("mismatched month read succeeded with %+v, want error", u)
+	}
+	if !strings.Contains(err.Error(), "2026-02") || !strings.Contains(err.Error(), "2026-01") {
+		t.Errorf("error %q should name both returned and requested months", err.Error())
 	}
 }
 
