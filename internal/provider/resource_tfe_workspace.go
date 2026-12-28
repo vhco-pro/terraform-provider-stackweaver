@@ -411,11 +411,19 @@ func workspaceCreate(d *schema.ResourceData, meta interface{}, inheritExecution 
 		return err
 	}
 
+	// Stackweaver delta: keep auto-apply flags off until a configured restrictive policy is
+	// confirmed on the server.
+	_, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, true)
+	autoApplyRunTrigger := d.Get("auto_apply_run_trigger").(bool)
+	if deferRunTrigger {
+		autoApplyRunTrigger = false
+	}
+
 	// Create a new options struct.
 	options := tfe.WorkspaceCreateOptions{
 		Name:                       tfe.String(name),
 		AllowDestroyPlan:           tfe.Bool(d.Get("allow_destroy_plan").(bool)),
-		AutoApplyRunTrigger:        tfe.Bool(d.Get("auto_apply_run_trigger").(bool)),
+		AutoApplyRunTrigger:        tfe.Bool(autoApplyRunTrigger),
 		FileTriggersEnabled:        tfe.Bool(d.Get("file_triggers_enabled").(bool)),
 		QueueAllRuns:               tfe.Bool(d.Get("queue_all_runs").(bool)),
 		SpeculativeEnabled:         tfe.Bool(d.Get("speculative_enabled").(bool)),
@@ -430,7 +438,11 @@ func workspaceCreate(d *schema.ResourceData, meta interface{}, inheritExecution 
 	}
 
 	if v, ok := d.GetOkExists("auto_apply"); ok {
-		options.AutoApply = tfe.Bool(v.(bool))
+		autoApply := v.(bool)
+		if deferAutoApply {
+			autoApply = false
+		}
+		options.AutoApply = tfe.Bool(autoApply)
 	}
 
 	if v, ok := d.GetOkExists("assessments_enabled"); ok {
@@ -778,7 +790,13 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	config := meta.(ConfiguredClient)
 	id := d.Id()
 
-	if d.HasChange("name") || d.HasChange("auto_apply") || d.HasChange("auto_apply_run_trigger") || d.HasChange("queue_all_runs") ||
+	// Stackweaver delta: defer enabling auto-apply flags when a restrictive auto_apply_policy is
+	// being applied, so neither flag turns on before the policy is confirmed.
+	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, false)
+	autoApplyNeedsTFE := d.HasChange("auto_apply") && !deferAutoApply
+	autoApplyRunTriggerNeedsTFE := d.HasChange("auto_apply_run_trigger") && !deferRunTrigger
+
+	if d.HasChange("name") || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
 		d.HasChange("vcs_repo") || d.HasChange("file_triggers_enabled") ||
 		d.HasChange("trigger_prefixes") || d.HasChange("trigger_patterns") ||
@@ -788,11 +806,15 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 		d.HasChange("global_remote_state") || d.HasChange("structured_run_output_enabled") ||
 		d.HasChange("assessments_enabled") || d.HasChange("project_id") ||
 		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") {
+		autoApplyRunTrigger := d.Get("auto_apply_run_trigger").(bool)
+		if deferRunTrigger {
+			autoApplyRunTrigger = false
+		}
 		// Create a new options struct.
 		options := tfe.WorkspaceUpdateOptions{
 			Name:                       tfe.String(d.Get("name").(string)),
 			AllowDestroyPlan:           tfe.Bool(d.Get("allow_destroy_plan").(bool)),
-			AutoApplyRunTrigger:        tfe.Bool(d.Get("auto_apply_run_trigger").(bool)),
+			AutoApplyRunTrigger:        tfe.Bool(autoApplyRunTrigger),
 			FileTriggersEnabled:        tfe.Bool(d.Get("file_triggers_enabled").(bool)),
 			GlobalRemoteState:          tfe.Bool(d.Get("global_remote_state").(bool)),
 			QueueAllRuns:               tfe.Bool(d.Get("queue_all_runs").(bool)),
@@ -813,7 +835,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			}
 		}
 
-		if d.HasChange("auto_apply") {
+		if autoApplyNeedsTFE {
 			if v, ok := d.GetOkExists("auto_apply"); ok {
 				options.AutoApply = tfe.Bool(v.(bool))
 			}
@@ -1079,6 +1101,27 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
 	// returned after the workspace is read back so state holds what the server has.
 	if err := workspaceNativeUpdate(ctx, d, config, moved); err != nil {
+		if !moved {
+			if resetErr := workspaceResetToPrior(d); resetErr != nil {
+				d.Partial(true)
+				return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
+			}
+		}
+		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
+			if !moved {
+				d.Partial(true)
+			}
+			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
+		}
+		return err
+	}
+	if _, err := workspaceConfirmAndEnableAutoApply(ctx, d, config, policy, deferAutoApply, deferRunTrigger); err != nil {
+		if !moved {
+			if resetErr := workspaceResetToPrior(d); resetErr != nil {
+				d.Partial(true)
+				return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
+			}
+		}
 		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
 			if !moved {
 				d.Partial(true)
@@ -1439,20 +1482,124 @@ func resourceTFEWorkspaceCreateContext(ctx context.Context, d *schema.ResourceDa
 	}
 	config := meta.(ConfiguredClient)
 	changed, keys := workspaceNativeChanges(d, true)
+	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, true)
 	if len(changed) == 0 {
 		return nil
 	}
 	var diags diag.Diagnostics
 	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", changed); err != nil {
+		notApplied := append([]string{}, keys...)
+		if deferAutoApply {
+			notApplied = append(notApplied, "auto_apply")
+		}
+		if deferRunTrigger {
+			notApplied = append(notApplied, "auto_apply_run_trigger")
+		}
 		diags = append(diags, diag.Diagnostic{
 			Severity: diag.Warning,
 			Summary:  "Workspace created without its native settings",
 			Detail: fmt.Sprintf("Stackweaver created workspace %s but did not apply %s: %s. "+
 				"The workspace is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
-				d.Id(), strings.Join(keys, ", "), err),
+				d.Id(), strings.Join(notApplied, ", "), err),
+		})
+	} else if enableKeys, err := workspaceConfirmAndEnableAutoApply(ctx, d, config, policy, deferAutoApply, deferRunTrigger); err != nil {
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Workspace created with auto-apply disabled",
+			Detail: fmt.Sprintf("Stackweaver created workspace %s but did not enable %s: %s. "+
+				"The workspace is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
+				d.Id(), strings.Join(enableKeys, ", "), err),
 		})
 	}
+	if deferAutoApply || deferRunTrigger {
+		return append(diags, diag.FromErr(resourceTFEWorkspaceRead(d, meta))...)
+	}
 	return append(diags, diag.FromErr(workspaceNativeRead(ctx, d, config))...)
+}
+
+// workspaceRestrictiveAutoApplyPolicy returns the configured auto_apply_policy when it narrows
+// automatic applies beyond all-changes (creates-and-updates or creates-only).
+func workspaceRestrictiveAutoApplyPolicy(d *schema.ResourceData) (string, bool) {
+	v, ok := levelConfigured(d.GetRawConfig(), "auto_apply_policy")
+	if !ok {
+		return "", false
+	}
+	policy, _ := v.(string)
+	if policy == "" || policy == "all-changes" {
+		return "", false
+	}
+	return policy, true
+}
+
+// workspaceDeferredAutoApply reports whether auto_apply or auto_apply_run_trigger must stay
+// disabled until a restrictive auto_apply_policy is confirmed on the server.
+func workspaceDeferredAutoApply(d *schema.ResourceData, create bool) (policy string, deferAutoApply, deferRunTrigger bool) {
+	policy, ok := workspaceRestrictiveAutoApplyPolicy(d)
+	if !ok {
+		return "", false, false
+	}
+	if create {
+		raw := d.GetRawConfig()
+		if v, ok := levelConfigured(raw, "auto_apply"); ok && v == true {
+			deferAutoApply = true
+		}
+		if v, ok := levelConfigured(raw, "auto_apply_run_trigger"); ok && v == true {
+			deferRunTrigger = true
+		}
+		return policy, deferAutoApply, deferRunTrigger
+	}
+	if oldPolicy, _ := d.GetChange("auto_apply_policy"); fmt.Sprint(oldPolicy) == policy {
+		return "", false, false
+	}
+	if d.HasChange("auto_apply") {
+		oldAuto, newAuto := d.GetChange("auto_apply")
+		if oldB, _ := oldAuto.(bool); !oldB {
+			if newB, _ := newAuto.(bool); newB {
+				deferAutoApply = true
+			}
+		}
+	}
+	if d.HasChange("auto_apply_run_trigger") {
+		oldTrig, newTrig := d.GetChange("auto_apply_run_trigger")
+		if oldB, _ := oldTrig.(bool); !oldB {
+			if newB, _ := newTrig.(bool); newB {
+				deferRunTrigger = true
+			}
+		}
+	}
+	return policy, deferAutoApply, deferRunTrigger
+}
+
+// workspaceConfirmAndEnableAutoApply verifies that Stackweaver holds the configured restrictive
+// auto_apply_policy before enabling deferred auto_apply or auto_apply_run_trigger flags.
+func workspaceConfirmAndEnableAutoApply(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, policy string, deferAutoApply, deferRunTrigger bool) ([]string, error) {
+	if !deferAutoApply && !deferRunTrigger {
+		return nil, nil
+	}
+	enableAttrs := map[string]any{}
+	var enableKeys []string
+	if deferAutoApply {
+		enableAttrs["auto-apply"] = true
+		enableKeys = append(enableKeys, "auto_apply")
+	}
+	if deferRunTrigger {
+		enableAttrs["auto-apply-run-trigger"] = true
+		enableKeys = append(enableKeys, "auto_apply_run_trigger")
+	}
+	attrs, err := config.nativeRead(ctx, "/workspaces/"+d.Id())
+	if err != nil {
+		return enableKeys, fmt.Errorf("confirming auto_apply_policy %q before enabling %s: %w",
+			policy, strings.Join(enableKeys, ", "), err)
+	}
+	if got, ok := nativeString(attrs, "auto-apply-policy"); !ok || got != policy {
+		return enableKeys, fmt.Errorf("Stackweaver did not confirm auto_apply_policy %q (read %q), so %s remained disabled",
+			policy, got, strings.Join(enableKeys, ", "))
+	}
+	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", enableAttrs); err != nil {
+		return enableKeys, fmt.Errorf("enabling %s after confirming auto_apply_policy %q: %w",
+			strings.Join(enableKeys, ", "), policy, err)
+	}
+	return nil, nil
 }
 
 // workspaceNativeChanges returns the native attributes to PATCH, by wire key, and the setting
@@ -1574,6 +1721,7 @@ func workspaceCreateInheritingThenMove(ctx context.Context, d *schema.ResourceDa
 	config := meta.(ConfiguredClient)
 	raw := d.GetRawConfig()
 	attrs, keys := workspaceNativeChanges(d, true)
+	policy, deferAutoApply, deferRunTrigger := workspaceDeferredAutoApply(d, true)
 	mode, modeSet := levelConfigured(raw, "execution_mode")
 	pool, poolSet := levelConfigured(raw, "agent_pool_id")
 	if poolSet && pool != "" {
@@ -1585,6 +1733,12 @@ func workspaceCreateInheritingThenMove(ctx context.Context, d *schema.ResourceDa
 	}
 	var diags diag.Diagnostics
 	if err := config.nativePatch(ctx, "/workspaces/"+d.Id(), "workspaces", attrs); err != nil {
+		if deferAutoApply {
+			keys = append(keys, "auto_apply")
+		}
+		if deferRunTrigger {
+			keys = append(keys, "auto_apply_run_trigger")
+		}
 		diags = append(diags, diag.Diagnostic{
 			Severity: diag.Warning,
 			Summary:  "Workspace created without its execution and native settings",
@@ -1592,6 +1746,14 @@ func workspaceCreateInheritingThenMove(ctx context.Context, d *schema.ResourceDa
 				"for the configured pool, so workspace %s was created inheriting its execution and then moved, and the move "+
 				"of %s was refused: %s. The workspace is saved with the values Stackweaver holds, and the next plan shows "+
 				"the settings as an in-place update.", d.Id(), strings.Join(keys, ", "), err),
+		})
+	} else if enableKeys, err := workspaceConfirmAndEnableAutoApply(ctx, d, config, policy, deferAutoApply, deferRunTrigger); err != nil {
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Workspace created with auto-apply disabled",
+			Detail: fmt.Sprintf("Stackweaver created workspace %s but did not enable %s: %s. "+
+				"The workspace is saved with the values Stackweaver holds, and the next plan shows the settings as an in-place update.",
+				d.Id(), strings.Join(enableKeys, ", "), err),
 		})
 	}
 	if err := resourceTFEWorkspaceRead(d, meta); err != nil {

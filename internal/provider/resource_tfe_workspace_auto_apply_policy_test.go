@@ -24,11 +24,18 @@ import (
 	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
+type workspaceAutoApplySnapshot struct {
+	autoApply           bool
+	autoApplyRunTrigger bool
+	policy              string
+}
+
 // workspaceAutoApplyAPI serves one workspace to go-tfe and the native client, modeling
 // auto-apply-policy and plan-expiry-hours on both current and older Stackweaver APIs.
 type workspaceAutoApplyAPI struct {
-	mu       sync.Mutex
-	requests []levelRequest
+	mu        sync.Mutex
+	requests  []levelRequest
+	snapshots []workspaceAutoApplySnapshot
 
 	orgName   string
 	wsID      string
@@ -102,6 +109,28 @@ func (a *workspaceAutoApplyAPI) doc() map[string]any {
 	}
 }
 
+func (a *workspaceAutoApplyAPI) recordSnapshot() {
+	autoApply, _ := a.tfeAttrs["auto-apply"].(bool)
+	autoApplyRunTrigger, _ := a.tfeAttrs["auto-apply-run-trigger"].(bool)
+	policy := ""
+	if !a.olderAPI {
+		policy, _ = a.native["auto-apply-policy"].(string)
+	}
+	a.snapshots = append(a.snapshots, workspaceAutoApplySnapshot{
+		autoApply:           autoApply,
+		autoApplyRunTrigger: autoApplyRunTrigger,
+		policy:              policy,
+	})
+}
+
+func (a *workspaceAutoApplyAPI) takeSnapshots() []workspaceAutoApplySnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.snapshots
+	a.snapshots = nil
+	return out
+}
+
 func (a *workspaceAutoApplyAPI) take() []levelRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -151,6 +180,7 @@ func (a *workspaceAutoApplyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 		if name, ok := in.Data.Attributes["name"].(string); ok && name != "" {
 			a.wsName = name
 		}
+		a.recordSnapshot()
 		write(http.StatusCreated, map[string]any{"data": a.doc()})
 
 	case r.Method == http.MethodGet && (r.URL.Path == wsByID || r.URL.Path == wsByName):
@@ -176,6 +206,7 @@ func (a *workspaceAutoApplyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	case r.Method == http.MethodPatch && r.URL.Path == wsByID && goTFE:
 		levelMerge(a.tfeAttrs, in.Data.Attributes)
+		a.recordSnapshot()
 		write(http.StatusOK, map[string]any{"data": a.doc()})
 
 	case r.Method == http.MethodPatch && r.URL.Path == wsByID:
@@ -186,17 +217,23 @@ func (a *workspaceAutoApplyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 			writeErr(a.refuseStatus, "", a.refuseDetail)
 			return
 		}
-		if !a.olderAPI {
-			levelApplyNative(a.native, in.Data.Attributes)
-		} else {
-			filtered := map[string]any{}
-			for k, v := range in.Data.Attributes {
-				if k != "auto-apply-policy" && k != "plan-expiry-hours" {
-					filtered[k] = v
+		tfeUpdates := map[string]any{}
+		nativeUpdates := map[string]any{}
+		for k, v := range in.Data.Attributes {
+			switch k {
+			case "auto-apply", "auto-apply-run-trigger":
+				tfeUpdates[k] = v
+			case "auto-apply-policy", "plan-expiry-hours":
+				if !a.olderAPI {
+					nativeUpdates[k] = v
 				}
+			default:
+				nativeUpdates[k] = v
 			}
-			levelApplyNative(a.native, filtered)
 		}
+		levelMerge(a.tfeAttrs, tfeUpdates)
+		levelApplyNative(a.native, nativeUpdates)
+		a.recordSnapshot()
 		write(http.StatusOK, map[string]any{"data": a.doc()})
 
 	default:
@@ -527,6 +564,259 @@ func TestWorkspaceAutoApplyPolicyRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkspaceAutoApplyPolicyRefusalKeepsAutoApplyDisabled(t *testing.T) {
+	r := resourceTFEWorkspace()
+
+	assertNoBroadEnable := func(t *testing.T, snaps []workspaceAutoApplySnapshot, wantPolicy string) {
+		t.Helper()
+		for i, s := range snaps {
+			if (s.autoApply || s.autoApplyRunTrigger) && s.policy != wantPolicy {
+				t.Errorf("snapshot %d had auto_apply=%v auto_apply_run_trigger=%v under policy %q (want %q)",
+					i, s.autoApply, s.autoApplyRunTrigger, s.policy, wantPolicy)
+			}
+		}
+	}
+
+	t.Run("create refused keeps both flags disabled", func(t *testing.T) {
+		api := newWorkspaceAutoApplyAPI()
+		api.tfeAttrs["auto-apply"] = false
+		api.refuseStatus = http.StatusUnprocessableEntity
+		api.refuseDetail = "auto-apply-policy is locked by policy"
+		meta := startWorkspaceAutoApplyAPI(t, api)
+
+		cfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-only",
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, cfg)
+		if diags.HasError() {
+			t.Fatalf("refused create returned error: %v", diags)
+		}
+		if len(diags) != 1 || diags[0].Severity != sdkdiag.Warning {
+			t.Fatalf("diags = %v, want one warning", diags)
+		}
+		msg := workspaceDiagText(diags)
+		for _, want := range []string{"auto_apply_policy", "auto_apply", "auto_apply_run_trigger", "auto-apply-policy is locked by policy"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not contain %q", msg, want)
+			}
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-only")
+		if api.tfeAttrs["auto-apply"] != false || api.tfeAttrs["auto-apply-run-trigger"] != false {
+			t.Fatalf("server enabled auto-apply flags after refused policy PATCH: auto-apply=%v auto-apply-run-trigger=%v",
+				api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"])
+		}
+		if state.Attributes["auto_apply"] != "false" || state.Attributes["auto_apply_run_trigger"] != "false" || state.Attributes["auto_apply_policy"] != "all-changes" {
+			t.Fatalf("state = auto_apply:%q auto_apply_run_trigger:%q policy:%q, want false / false / all-changes",
+				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"], state.Attributes["auto_apply_policy"])
+		}
+		planDiff, _, _ := levelSDKPlan(t, r, meta, state, cfg)
+		if planDiff == nil || planDiff.RequiresNew() {
+			t.Fatalf("next plan = %+v, want in-place update", planDiff)
+		}
+		for _, k := range []string{"auto_apply", "auto_apply_run_trigger", "auto_apply_policy"} {
+			if planDiff.Attributes[k] == nil {
+				t.Errorf("next plan missing %s: %+v", k, planDiff.Attributes)
+			}
+		}
+	})
+
+	t.Run("create with restrictive policy never enables under all-changes", func(t *testing.T) {
+		api := newWorkspaceAutoApplyAPI()
+		api.tfeAttrs["auto-apply"] = false
+		meta := startWorkspaceAutoApplyAPI(t, api)
+
+		cfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-only",
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, cfg)
+		if diags.HasError() {
+			t.Fatalf("create failed: %v", diags)
+		}
+		if len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %v", diags)
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-only")
+		if api.tfeAttrs["auto-apply"] != true || api.tfeAttrs["auto-apply-run-trigger"] != true || api.native["auto-apply-policy"] != "creates-only" {
+			t.Fatalf("server = auto-apply:%v trigger:%v policy:%v, want true / true / creates-only",
+				api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"], api.native["auto-apply-policy"])
+		}
+		if state.Attributes["auto_apply"] != "true" || state.Attributes["auto_apply_run_trigger"] != "true" || state.Attributes["auto_apply_policy"] != "creates-only" {
+			t.Fatalf("state = auto_apply:%q trigger:%q policy:%q, want true / true / creates-only",
+				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"], state.Attributes["auto_apply_policy"])
+		}
+		if d, _, _ := levelSDKPlan(t, r, meta, state, cfg); d != nil {
+			t.Fatalf("next plan = %v, want empty", d.Attributes)
+		}
+	})
+
+	t.Run("update refused keeps both flags disabled", func(t *testing.T) {
+		api := newWorkspaceAutoApplyAPI()
+		api.tfeAttrs["auto-apply"] = false
+		meta := startWorkspaceAutoApplyAPI(t, api)
+
+		baseCfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             false,
+			"auto_apply_run_trigger": false,
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, baseCfg)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		api.take()
+		api.takeSnapshots()
+
+		api.mu.Lock()
+		api.refuseStatus = http.StatusForbidden
+		api.refuseDetail = "caller may not change auto-apply-policy"
+		api.mu.Unlock()
+
+		updateCfg := workspaceNativeTestConfig(map[string]any{
+			"description":            "updated description",
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-only",
+		})
+		failed, diags := levelSDKApply(t, r, meta, state, updateCfg)
+		if !diags.HasError() {
+			t.Fatal("refused update returned no error")
+		}
+		if msg := workspaceDiagText(diags); !strings.Contains(msg, "caller may not change auto-apply-policy") {
+			t.Errorf("error %q does not contain API refusal", msg)
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-only")
+		if api.tfeAttrs["auto-apply"] != false || api.tfeAttrs["auto-apply-run-trigger"] != false || api.native["auto-apply-policy"] != "all-changes" {
+			t.Fatalf("server = auto-apply:%v trigger:%v policy:%v, want false / false / all-changes",
+				api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"], api.native["auto-apply-policy"])
+		}
+		if failed == nil || failed.Attributes["auto_apply"] != "false" || failed.Attributes["auto_apply_run_trigger"] != "false" || failed.Attributes["auto_apply_policy"] != "all-changes" {
+			t.Fatalf("state after refused update = %+v, want false / false / all-changes", failed)
+		}
+	})
+
+	t.Run("update enabling flags with creates-and-updates never enables under all-changes", func(t *testing.T) {
+		api := newWorkspaceAutoApplyAPI()
+		api.tfeAttrs["auto-apply"] = false
+		meta := startWorkspaceAutoApplyAPI(t, api)
+
+		baseCfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             false,
+			"auto_apply_run_trigger": false,
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, baseCfg)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		api.take()
+		api.takeSnapshots()
+
+		updateCfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-and-updates",
+		})
+		state, diags = levelSDKApply(t, r, meta, state, updateCfg)
+		if diags.HasError() {
+			t.Fatalf("update failed: %v", diags)
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-and-updates")
+		if state.Attributes["auto_apply"] != "true" || state.Attributes["auto_apply_run_trigger"] != "true" || state.Attributes["auto_apply_policy"] != "creates-and-updates" {
+			t.Fatalf("state = auto_apply:%q trigger:%q policy:%q, want true / true / creates-and-updates",
+				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"], state.Attributes["auto_apply_policy"])
+		}
+		if d, _, _ := levelSDKPlan(t, r, meta, state, updateCfg); d != nil {
+			t.Fatalf("next plan = %v, want empty", d.Attributes)
+		}
+	})
+
+	t.Run("older API ignoring restrictive policy leaves both flags disabled", func(t *testing.T) {
+		api := newWorkspaceAutoApplyAPI()
+		api.tfeAttrs["auto-apply"] = false
+		api.olderAPI = true
+		meta := startWorkspaceAutoApplyAPI(t, api)
+
+		cfg := workspaceNativeTestConfig(map[string]any{
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-only",
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, cfg)
+		if diags.HasError() {
+			t.Fatalf("create on older API returned error: %v", diags)
+		}
+		if len(diags) != 1 || diags[0].Severity != sdkdiag.Warning {
+			t.Fatalf("create diags = %v, want one warning", diags)
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-only")
+		if api.tfeAttrs["auto-apply"] != false || api.tfeAttrs["auto-apply-run-trigger"] != false {
+			t.Fatalf("older API enabled flags without confirming policy: auto-apply=%v trigger=%v",
+				api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"])
+		}
+		if state.Attributes["auto_apply"] != "false" || state.Attributes["auto_apply_run_trigger"] != "false" {
+			t.Fatalf("state = auto_apply:%q trigger:%q, want false / false",
+				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"])
+		}
+
+		// Retrying as an update on the older API errors and keeps both flags disabled.
+		failed, diags := levelSDKApply(t, r, meta, state, cfg)
+		if !diags.HasError() {
+			t.Fatal("update on older API returned no error")
+		}
+		assertNoBroadEnable(t, api.takeSnapshots(), "creates-only")
+		if api.tfeAttrs["auto-apply"] != false || api.tfeAttrs["auto-apply-run-trigger"] != false {
+			t.Fatalf("older API enabled flags on update: auto-apply=%v trigger=%v",
+				api.tfeAttrs["auto-apply"], api.tfeAttrs["auto-apply-run-trigger"])
+		}
+		if failed == nil || failed.Attributes["auto_apply"] != "false" || failed.Attributes["auto_apply_run_trigger"] != "false" {
+			t.Fatalf("state after update on older API = %+v, want false / false", failed)
+		}
+	})
+
+	t.Run("create inheriting then move refused keeps both flags disabled", func(t *testing.T) {
+		api := &levelAPI{
+			bindingPools: map[string]string{"ib-a": "apool-a", "ib-b": "apool-b"},
+			projectPool:  "apool-a",
+			refuseStatus: http.StatusUnprocessableEntity,
+			refuseDetail: "auto-apply-policy refused during move",
+		}
+		meta := startLevelAPI(t, api)
+		api.projectNative = levelMerge(levelNewProjectNative(), map[string]any{"identity-binding-id": "ib-a"})
+
+		cfg := workspaceNativeTestConfig(map[string]any{
+			"execution_mode":         "agent",
+			"agent_pool_id":          "apool-b",
+			"identity_binding_id":    "ib-b",
+			"auto_apply":             true,
+			"auto_apply_run_trigger": true,
+			"auto_apply_policy":      "creates-only",
+		})
+		state, diags := levelSDKApply(t, r, meta, nil, cfg)
+		if diags.HasError() {
+			t.Fatalf("refused inheriting create returned error: %v", diags)
+		}
+		if len(diags) != 1 || diags[0].Severity != sdkdiag.Warning {
+			t.Fatalf("diags = %v, want one warning", diags)
+		}
+		msg := workspaceDiagText(diags)
+		for _, want := range []string{"auto_apply_policy", "auto_apply", "auto_apply_run_trigger", "auto-apply-policy refused during move"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not contain %q", msg, want)
+			}
+		}
+		if api.workspaceTFE["auto-apply"] != false || api.workspaceTFE["auto-apply-run-trigger"] != false {
+			t.Fatalf("server enabled flags on refused inheriting create: auto-apply=%v trigger=%v",
+				api.workspaceTFE["auto-apply"], api.workspaceTFE["auto-apply-run-trigger"])
+		}
+		if state.Attributes["auto_apply"] != "false" || state.Attributes["auto_apply_run_trigger"] != "false" {
+			t.Fatalf("state = auto_apply:%q trigger:%q, want false / false",
+				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"])
+		}
+	})
 }
 
 func TestWorkspaceAutoApplyPolicyOlderAPI(t *testing.T) {

@@ -125,7 +125,10 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   nothing when none changed; every read follows the go-tfe read with a native `GET /workspaces/:id`.
   The create is a `CreateContext`: after it, a refused native PATCH is a warning naming the settings
   and the state holds the values read back, so the workspace is never tainted; on update it is an
-  error. An identity binding must be one the workspace's agent pool offers, or the API refuses it.
+  error. When a restrictive `auto_apply_policy` (`creates-and-updates` or `creates-only`) is being
+  applied while `auto_apply` or `auto_apply_run_trigger` is being enabled, both flags stay disabled
+  until read-back confirms the policy on the server, and only then are enabled. An identity binding
+  must be one the workspace's agent pool offers, or the API refuses it.
 - **JSON:API type:** `workspaces`. No sensitive/write-only fields on this resource. `resource_count`
   reads back `0`; `operations` reads back `true`.
 - **Agent pool policy rules:** `execution-mode: remote` clears the workspace's `agent-pool-id`. The
