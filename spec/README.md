@@ -76,7 +76,7 @@ backing API and are **not** in v0.1.
 | `tfe_workspace_variable_set` | Variables | none | spec'd |
 | `tfe_project_variable_set` | Variables | **YES** - returns **bare UUID** project ids (not `prj-`), round-tripped verbatim; rejects attaching a project-owned set | spec'd |
 | `tfe_run_trigger` | Runs | none | spec'd |
-| `tfe_workspace_run` | Runs | none | spec'd |
+| `tfe_workspace_run` | Runs | The native client sends non-default `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and sensitive `variables` using the `go-tfe` `RunCreateOptions` document type ([spec](./resources/tfe_workspace_run.md)) | spec'd |
 | `tfe_agent_pool` | Agent Pools | none for go-tfe; five native settings travel in a second, native request ([spec](./resources/tfe_agent_pool.md)) | spec'd |
 | `tfe_agent_pool_allowed_workspaces` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_workspaces.md)) | spec'd |
 | `tfe_agent_pool_allowed_projects` | Agent Pools | none; go-tfe's typed `data` array meets the agent pool policy rules ([spec](./resources/tfe_agent_pool_allowed_projects.md)) | spec'd |

@@ -68,6 +68,11 @@ These work with the Stackweaver release after 5.192.0:
   source. On an older API, the data source leaves both null, and an omitted configuration on the resource
   plans no change; a configured value is ignored by an older API and shown again on the next plan.
 - changing `project_id` on `stackweaver_workspace` (`tfe_workspace`) moves the workspace in place.
+- `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` and `variables` on
+  `stackweaver_workspace_run` (and `tfe_workspace_run`). Leaving them out or at their defaults keeps
+  working on older APIs; setting any of them against an older API fails with a 422. `variables`
+  values are sensitive HCL expressions that are never read back from the API and stay in Terraform
+  state, and setting them needs permission to write the workspace's variables.
 
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 

@@ -8,16 +8,35 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"sort"
 	"time"
 
 	"github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun bool, currentRetryAttempts int) error {
+	// Stackweaver delta: reject malformed members before the SDK flattens the options.
+	block := "apply"
+	if isDestroyRun {
+		block = "destroy"
+		if err := validateRunOptionCollections(d.GetRawState(), block, false); err != nil {
+			return err
+		}
+	} else if err := validateWorkspaceRunOptionData(d); err != nil {
+		return err
+	}
+
 	runArgs := getRunArgs(d, isDestroyRun)
 	if runArgs == nil {
 		return nil
+	}
+
+	// Stackweaver delta: extract and validate run options before any backoff or API call.
+	runOpts, err := extractWorkspaceRunOptions(runArgs, block)
+	if err != nil {
+		return err
 	}
 
 	retryBOMin := runArgs["retry_backoff_min"].(int)
@@ -50,7 +69,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	manualConfirm := runArgs["manual_confirm"].(bool)
 	msg, _ := runArgs["message"].(string)
 
-	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, ws, msg)
+	run, err := createRun(config, waitForRun, manualConfirm, isDestroyRun, ws, msg, runOpts)
 
 	if err != nil {
 		return err
@@ -74,8 +93,16 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return err
 	}
 
+	hasReplacements := len(runOpts.ReplaceAddrs) > 0
+	if hasReplacements && run.Status == tfe.RunErrored &&
+		run.StatusTimestamps != nil && !run.StatusTimestamps.ApplyingAt.IsZero() {
+		return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, hasReplacements)
+	}
 	if (run.Status == tfe.RunErrored) || (run.Status == tfe.RunStatus(tfe.PolicySoftFailed)) {
 		if retry && currentRetryAttempts < retryMaxAttempts {
+			if err := verifyPlanRetry(config.Client, run, hasReplacements); err != nil {
+				return err
+			}
 			currentRetryAttempts++
 			log.Printf("[INFO] Run errored during plan, retrying run, retry count: %d", currentRetryAttempts)
 			return createWorkspaceRun(d, meta, isDestroyRun, currentRetryAttempts)
@@ -122,7 +149,26 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 		return err
 	}
 
-	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun)
+	return completeOrRetryRun(meta, run, d, retry, currentRetryAttempts, retryMaxAttempts, isDestroyRun, hasReplacements)
+}
+
+// A user can confirm an apply before the provider observes the plan. For a
+// replacement run, retry an ambiguous errored status only after verifying the plan failed.
+func verifyPlanRetry(client *tfe.Client, run *tfe.Run, hasReplacements bool) error {
+	if !hasReplacements || run.Status != tfe.RunErrored {
+		return nil
+	}
+	if run.Plan == nil || run.Plan.ID == "" {
+		return fmt.Errorf("run %s errored without a plan to verify. Review the run before retrying replace_addrs", run.ID)
+	}
+	plan, err := client.Plans.Read(ctx, run.Plan.ID)
+	if err != nil {
+		return fmt.Errorf("verifying plan failure before retrying run %s with replace_addrs: %w", run.ID, err)
+	}
+	if plan.Status != tfe.PlanErrored {
+		return fmt.Errorf("run %s errored without a confirmed plan failure. Review the run before retrying replace_addrs", run.ID)
+	}
+	return nil
 }
 
 func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{} {
@@ -148,7 +194,7 @@ func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{
 	return runArgs
 }
 
-func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string) (*tfe.Run, error) {
+func createRun(client ConfiguredClient, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string, opts workspaceRunOptions) (*tfe.Run, error) {
 	// In fire-and-forget mode (waitForRun=false), autoapply is set to !manualConfirm
 	// This should be intuitive, as "manual confirm" is the opposite of "auto apply"
 	//
@@ -169,7 +215,26 @@ func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDes
 	}
 
 	log.Printf("[DEBUG] Create run for workspace: %s", ws.ID)
-	run, err := tfeClient.Runs.Create(ctx, runConfig)
+	var run *tfe.Run
+	var err error
+	// Stackweaver delta: use the native client when sending non-default options.
+	if len(opts.TargetAddrs) > 0 || len(opts.ReplaceAddrs) > 0 || !opts.Refresh || opts.RefreshOnly || len(opts.Variables) > 0 {
+		if client.Stackweaver == nil {
+			return nil, fmt.Errorf("creating run for workspace %s requires a configured Stackweaver client", ws.ID)
+		}
+		runConfig.TargetAddrs = opts.TargetAddrs
+		runConfig.ReplaceAddrs = opts.ReplaceAddrs
+		runConfig.Variables = opts.Variables
+		if !opts.Refresh {
+			runConfig.Refresh = tfe.Bool(false)
+		}
+		if opts.RefreshOnly {
+			runConfig.RefreshOnly = tfe.Bool(true)
+		}
+		run, err = client.Stackweaver.CreateRun(ctx, runConfig)
+	} else {
+		run, err = client.Client.Runs.Create(ctx, runConfig)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error creating run for workspace %s: %w", ws.ID, err)
 	}
@@ -224,17 +289,22 @@ func applyRun(tfeClient *tfe.Client, run *tfe.Run) error {
 	return nil
 }
 
-func completeOrRetryRun(meta interface{}, run *tfe.Run, d *schema.ResourceData, retry bool, currentRetryAttempts int, retryMaxAttempts int, isDestroyRun bool) error {
+func completeOrRetryRun(meta interface{}, run *tfe.Run, d *schema.ResourceData, retry bool, currentRetryAttempts int, retryMaxAttempts int, isDestroyRun bool, hasReplaceAddrs bool) error {
 	switch run.Status {
 	case tfe.RunApplied:
 		log.Printf("[INFO] Apply complete for run %q", run.ID)
 		d.SetId(run.ID)
 		return nil
 	case tfe.RunErrored:
-		if retry && currentRetryAttempts < retryMaxAttempts {
+		// Stackweaver delta: never retry automatically after an apply error when replace_addrs is set,
+		// because queueing a fresh run with the same replacements could destroy an already-replaced resource again.
+		if retry && !hasReplaceAddrs && currentRetryAttempts < retryMaxAttempts {
 			currentRetryAttempts++
 			log.Printf("[INFO] Run errored during apply, retrying run, retry count: %d", currentRetryAttempts)
 			return createWorkspaceRun(d, meta, isDestroyRun, currentRetryAttempts)
+		}
+		if retry && hasReplaceAddrs {
+			return fmt.Errorf("run errored during apply, use the run ID %s to debug error (automatic apply retries are disabled when replace_addrs is set)", run.ID)
 		}
 		return fmt.Errorf("run errored during apply, use the run ID %s to debug error", run.ID)
 	default:
@@ -543,3 +613,93 @@ func isCompleted(run *tfe.Run) bool {
 	_, found := applyDoneStatuses[run.Status]
 	return found
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: run options
+// ---------------------------------------------------------------------------
+
+type workspaceRunOptions struct {
+	TargetAddrs  []string
+	ReplaceAddrs []string
+	Refresh      bool
+	RefreshOnly  bool
+	Variables    []*tfe.RunVariable
+}
+
+func extractWorkspaceRunOptions(runArgs map[string]interface{}, block string) (workspaceRunOptions, error) {
+	opts := workspaceRunOptions{
+		Refresh: true,
+	}
+	if v, ok := runArgs["refresh"].(bool); ok {
+		opts.Refresh = v
+	}
+	var err error
+	if block == "apply" {
+		if v, ok := runArgs["refresh_only"].(bool); ok {
+			opts.RefreshOnly = v
+		}
+		if opts.RefreshOnly && !opts.Refresh {
+			return workspaceRunOptions{}, fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
+		}
+		opts.ReplaceAddrs, err = runOptionAddresses(runArgs["replace_addrs"], "apply.0.replace_addrs")
+		if err != nil {
+			return workspaceRunOptions{}, err
+		}
+	}
+	opts.TargetAddrs, err = runOptionAddresses(runArgs["target_addrs"], block+".0.target_addrs")
+	if err != nil {
+		return workspaceRunOptions{}, err
+	}
+	opts.Variables, err = runOptionVariables(runArgs["variables"], block+".0.variables")
+	return opts, err
+}
+
+func runOptionAddresses(raw interface{}, path string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s must be a list of strings", path)
+	}
+	var out []string
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok || s == "" {
+			return nil, fmt.Errorf("%s must contain non-empty strings", path)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func runOptionVariables(raw interface{}, path string) ([]*tfe.RunVariable, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	m, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s must be a map of strings", path)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []*tfe.RunVariable
+	for _, k := range keys {
+		if !hclsyntax.ValidIdentifier(k) {
+			return nil, fmt.Errorf("%s must have valid Terraform variable keys", path)
+		}
+		v, ok := m[k].(string)
+		if !ok {
+			return nil, fmt.Errorf("%s must contain non-null strings", path)
+		}
+		out = append(out, &tfe.RunVariable{Key: k, Value: v})
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------
