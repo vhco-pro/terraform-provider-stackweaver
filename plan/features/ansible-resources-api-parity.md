@@ -672,8 +672,11 @@ known at plan, treating `create_before_destroy` as D5 does (R-18 F-03, R-19 F-02
 
 ### Compatibility and rollback
 
-A provider with this feature against an older Stackweaver: D1 to D5, `last_work_item_id` of D6 and
-D9 work against `d3c04fd82`; D7 and `last_run_error` of D6 need the #1112 API; D8 never triggers against an API that does not send
+A provider with this feature against an older Stackweaver: D1 to D5 and `last_work_item_id` of D6
+work against `d3c04fd82`; D9 keeps another writer's unsent fields only against Stackweaver 5.143.0
+and later (against an older API the server still reads and rewrites the whole row, so a concurrent
+change to an unsent field can be lost); D7 and `last_run_error` of D6 need the #1112 API; D8 never
+triggers against an API that does not send
 the `inventory-busy` code. Rolling the provider back to 0.6.x fails on state written at schema version 1 for
 schedules; the release notes say to keep the newer provider once applied.
 
