@@ -307,23 +307,9 @@ func (r *resourceStackweaverVCSConnectionScope) Update(ctx context.Context, req 
 	if id == "" {
 		id = state.ID.ValueString()
 	}
-	if vcsScopeOptionsEmpty(opts) {
+	nothingToWrite := vcsScopeOptionsEmpty(opts)
+	if nothingToWrite && !plan.OrganizationScoped.IsUnknown() && !plan.ProjectIDs.IsUnknown() {
 		plan.ID = state.ID
-		if plan.OrganizationScoped.IsUnknown() || plan.ProjectIDs.IsUnknown() {
-			svc := r.service(&resp.Diagnostics)
-			if svc == nil {
-				return
-			}
-			scope, err := svc.Read(ctx, id)
-			if err != nil {
-				resp.Diagnostics.AddError("Error reading VCS connection scope", err.Error())
-				return
-			}
-			if !checkVCSScopeSupported(scope, id, &resp.Diagnostics) {
-				return
-			}
-			plan.applyServer(scope)
-		}
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 		return
 	}
@@ -331,9 +317,17 @@ func (r *resourceStackweaverVCSConnectionScope) Update(ctx context.Context, req 
 	if svc == nil {
 		return
 	}
-	scope, err := svc.Update(ctx, id, opts)
+	var scope *stackweaver.VCSConnectionScope
+	var err error
+	action := "updating"
+	if nothingToWrite {
+		action = "reading"
+		scope, err = svc.Read(ctx, id)
+	} else {
+		scope, err = svc.Update(ctx, id, opts)
+	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error updating VCS connection scope", err.Error())
+		resp.Diagnostics.AddError("Error "+action+" VCS connection scope", err.Error())
 		return
 	}
 	if !checkVCSScopeSupported(scope, id, &resp.Diagnostics) {

@@ -60,7 +60,7 @@ func TestOrganizationUsageRead(t *testing.T) {
 	cs := &usageCaptureServer{response: populatedDoc}
 	srv := httptest.NewServer(cs)
 	t.Cleanup(srv.Close)
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestOrganizationUsageReadValidation(t *testing.T) {
 			cs := &usageCaptureServer{response: tc.body}
 			srv := httptest.NewServer(cs)
 			t.Cleanup(srv.Close)
-			c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,7 +240,7 @@ func TestOrganizationUsageReadLargeOwnSeconds(t *testing.T) {
 	}
 	srv := httptest.NewServer(cs)
 	t.Cleanup(srv.Close)
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestOrganizationUsageReadMonthMismatch(t *testing.T) {
 	}
 	srv := httptest.NewServer(cs)
 	t.Cleanup(srv.Close)
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestOrganizationUsageReadRefusals(t *testing.T) {
 			cs := &usageCaptureServer{status: tc.status, response: tc.body}
 			srv := httptest.NewServer(cs)
 			t.Cleanup(srv.Close)
-			c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+			c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

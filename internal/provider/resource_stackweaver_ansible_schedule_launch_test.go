@@ -600,7 +600,7 @@ func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
 		_, _ = w.Write([]byte(doc))
 	}))
 	defer srv.Close()
-	client, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	client, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

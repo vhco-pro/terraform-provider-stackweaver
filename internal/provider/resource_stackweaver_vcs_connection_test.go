@@ -363,7 +363,7 @@ func TestVCSConnectionUpdateOptions(t *testing.T) {
 		}
 		api := &vcsGitTestAPI{attrs: map[string]any{"provider": "git"}}
 		srv := httptest.NewServer(api)
-		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+		c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 		if err != nil {
 			t.Fatal(err)
 		}

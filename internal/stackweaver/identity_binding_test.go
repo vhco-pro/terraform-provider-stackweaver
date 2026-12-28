@@ -63,7 +63,7 @@ func TestIdentityBindingListOrganizationReadsEveryPage(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(doc)
 	}))
 	defer srv.Close()
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

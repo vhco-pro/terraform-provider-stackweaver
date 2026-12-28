@@ -87,7 +87,7 @@ func startOrgDataSourceAPI(t *testing.T, api *orgDataSourceAPI) ConfiguredClient
 	}))
 	t.Cleanup(srv.Close)
 
-	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,7 +40,7 @@ func configuredRefusalResource(t *testing.T, r resource.Resource) *refusalAPI {
 	api := &refusalAPI{}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

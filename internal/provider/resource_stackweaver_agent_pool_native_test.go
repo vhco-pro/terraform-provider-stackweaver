@@ -214,7 +214,7 @@ func startAgentPoolAPI(t *testing.T, api *agentPoolAPI) ConfiguredClient {
 	}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,11 +273,20 @@ func ctyConfigOf(t *testing.T, ty cty.Type, config map[string]any) cty.Value {
 // agentPoolPlan plans config against prior (nil to create) without clearing replacement flags.
 func agentPoolPlan(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceDiff, error) {
 	t.Helper()
-	_, _, _, _, _, planDiff, err := agentPoolBuildPlan(t, meta, prior, config)
-	return planDiff, err
+	built, err := agentPoolBuildPlan(t, meta, prior, config)
+	return built.diff, err
 }
 
-func agentPoolBuildPlan(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*schema.Resource, cty.Type, cty.Value, cty.Value, *sdkterraform.InstanceState, *sdkterraform.InstanceDiff, error) {
+// agentPoolBuiltPlan is a plan with the values its apply needs.
+type agentPoolBuiltPlan struct {
+	resource         *schema.Resource
+	ty               cty.Type
+	config, priorVal cty.Value
+	state            *sdkterraform.InstanceState
+	diff             *sdkterraform.InstanceDiff
+}
+
+func agentPoolBuildPlan(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (agentPoolBuiltPlan, error) {
 	t.Helper()
 	ctx := context.Background()
 	r := resourceTFEAgentPool()
@@ -312,9 +321,9 @@ func agentPoolBuildPlan(t *testing.T, meta ConfiguredClient, prior map[string]st
 	}
 	planDiff, err := r.SimpleDiff(ctx, planState, sdkterraform.NewResourceConfigShimmed(cty.ObjectVal(proposed), block), meta)
 	if err != nil {
-		return nil, cty.NilType, cty.NilVal, cty.NilVal, nil, nil, fmt.Errorf("plan: %w", err)
+		return agentPoolBuiltPlan{}, fmt.Errorf("plan: %w", err)
 	}
-	return r, ty, configVal, priorVal, planState, planDiff, nil
+	return agentPoolBuiltPlan{resource: r, ty: ty, config: configVal, priorVal: priorVal, state: planState, diff: planDiff}, nil
 }
 
 // agentPoolApply plans config against prior (nil to create) and applies the plan with the forked
@@ -335,10 +344,11 @@ func agentPoolApply(t *testing.T, meta ConfiguredClient, prior map[string]string
 func agentPoolApplyE(t *testing.T, meta ConfiguredClient, prior map[string]string, config map[string]any) (*sdkterraform.InstanceState, diag.Diagnostics, error) {
 	t.Helper()
 	ctx := context.Background()
-	r, ty, configVal, priorVal, planState, planDiff, err := agentPoolBuildPlan(t, meta, prior, config)
+	built, err := agentPoolBuildPlan(t, meta, prior, config)
 	if err != nil {
 		return nil, nil, err
 	}
+	r, ty, configVal, priorVal, planState, planDiff := built.resource, built.ty, built.config, built.priorVal, built.state, built.diff
 	if planDiff == nil || len(planDiff.Attributes) == 0 {
 		// No change planned: Terraform does not apply.
 		return planState, nil, nil

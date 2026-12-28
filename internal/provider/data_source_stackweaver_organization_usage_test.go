@@ -476,26 +476,13 @@ func organizationUsageAccCheck(addr, org string, doc map[string]any, requireNonz
 			rawSec, present := capMap["seconds"]
 			if !present || rawSec == nil {
 				checks = append(checks, tfresource.TestCheckNoResourceAttr(addr, secPath))
-			} else {
-				wantSec, err := organizationUsageAccBigFloat(rawSec)
-				if err != nil {
-					return fmt.Errorf("API %s: %w", secPath, err)
-				}
-				if wantSec.Cmp(big.NewFloat(0)) > 0 {
-					hasPositiveSeconds = true
-				}
-				gotRaw, exists := rs.Primary.Attributes[secPath]
-				if !exists {
-					return fmt.Errorf("%s: attribute %s not set, want %s", addr, secPath, wantSec.Text('g', -1))
-				}
-				gotSec, err := organizationUsageAccBigFloat(gotRaw)
-				if err != nil {
-					return fmt.Errorf("%s: %s: %w", addr, secPath, err)
-				}
-				if gotSec.Cmp(wantSec) != 0 {
-					return fmt.Errorf("%s: %s = %s, want %s", addr, secPath, gotRaw, wantSec.Text('g', -1))
-				}
+				continue
 			}
+			positive, err := organizationUsageAccCheckSeconds(rs.Primary.Attributes, addr, secPath, rawSec)
+			if err != nil {
+				return err
+			}
+			hasPositiveSeconds = hasPositiveSeconds || positive
 		}
 
 		if requireNonzero && (totalRuns < 1 || totalMinutes < 1 || !hasPositiveSeconds) {
@@ -753,4 +740,24 @@ data "stackweaver_organization_usage" "invalid" {
 			},
 		},
 	})
+}
+
+// organizationUsageAccCheckSeconds compares the seconds in state with the API's and reports whether they are above zero.
+func organizationUsageAccCheckSeconds(attrs map[string]string, addr, secPath string, rawSec any) (bool, error) {
+	wantSec, err := organizationUsageAccBigFloat(rawSec)
+	if err != nil {
+		return false, fmt.Errorf("API %s: %w", secPath, err)
+	}
+	gotRaw, exists := attrs[secPath]
+	if !exists {
+		return false, fmt.Errorf("%s: attribute %s not set, want %s", addr, secPath, wantSec.Text('g', -1))
+	}
+	gotSec, err := organizationUsageAccBigFloat(gotRaw)
+	if err != nil {
+		return false, fmt.Errorf("%s: %s: %w", addr, secPath, err)
+	}
+	if gotSec.Cmp(wantSec) != 0 {
+		return false, fmt.Errorf("%s: %s = %s, want %s", addr, secPath, gotRaw, wantSec.Text('g', -1))
+	}
+	return wantSec.Sign() > 0, nil
 }

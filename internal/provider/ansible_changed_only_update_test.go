@@ -48,7 +48,7 @@ func updateDocument(t *testing.T, r resource.ResourceWithConfigure, typ string, 
 		_, _ = fmt.Fprintf(w, `{"data":{"id":"x-1","type":%q,"attributes":{"name":"renamed by another writer","key":"renamed","category":"terraform"}}}`, typ)
 	}))
 	defer srv.Close()
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

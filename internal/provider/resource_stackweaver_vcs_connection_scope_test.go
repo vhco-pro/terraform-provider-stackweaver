@@ -131,7 +131,7 @@ func (a *vcsScopeTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				for _, pid := range ids {
 					if !a.validProjs[pid] {
 						w.WriteHeader(http.StatusUnprocessableEntity)
-						_, _ = io.WriteString(w, fmt.Sprintf(`{"errors":[{"status":"422","title":"Unprocessable Entity","detail":"project %s does not exist in this organization"}]}`, pid))
+						_, _ = fmt.Fprintf(w, `{"errors":[{"status":"422","title":"Unprocessable Entity","detail":"project %s does not exist in this organization"}]}`, pid)
 						return
 					}
 				}
@@ -140,7 +140,7 @@ func (a *vcsScopeTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if a.inUseProject != "" && !nextOrgScoped && !slices.Contains(nextProjects, a.inUseProject) {
 			w.WriteHeader(http.StatusConflict)
-			_, _ = io.WriteString(w, fmt.Sprintf(`{"errors":[{"status":"409","title":"Conflict","detail":"cannot narrow VCS connection: 1 workspace outside the proposed projects still uses it"}],"meta":{"counts":{"workspaces":1},"users":[{"id":"ws-1","kind":"workspace","name":%q,"project":{"id":%q,"name":"other"}}]}}`, a.inUseName, a.inUseProject))
+			_, _ = fmt.Fprintf(w, `{"errors":[{"status":"409","title":"Conflict","detail":"cannot narrow VCS connection: 1 workspace outside the proposed projects still uses it"}],"meta":{"counts":{"workspaces":1},"users":[{"id":"ws-1","kind":"workspace","name":%q,"project":{"id":%q,"name":"other"}}]}}`, a.inUseName, a.inUseProject)
 			return
 		}
 		conn.organizationScoped = nextOrgScoped
@@ -192,7 +192,7 @@ func newVCSScopeTestHarness(t *testing.T) *vcsScopeTestHarness {
 	api := newVCSScopeTestAPI()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1446,7 +1446,7 @@ data "stackweaver_vcs_connection" "test" {
 			},
 			{
 				Config:      config(false, fmt.Sprintf("%q", vcsScopeTestGone)),
-				ExpectError: regexp.MustCompile(vcsScopeTestGone),
+				ExpectError: regexp.MustCompile(regexp.QuoteMeta(vcsScopeTestGone)),
 			},
 			{
 				Config: config(false, "stackweaver_project.p1.id"),

@@ -248,13 +248,13 @@ func startWorkspaceAutoApplyAPI(t *testing.T, api *workspaceAutoApplyAPI) Config
 	t.Helper()
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	tfeClient, err := tfe.NewClient(&tfe.Config{Address: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sw, err := stackweaver.NewClient(stackweaver.Config{
 		BaseURL:    srv.URL,
-		Token:      "t",
+		Token:      "sw-test-bearer",
 		HTTPClient: srv.Client(),
 		Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 	})
@@ -526,7 +526,7 @@ func TestWorkspaceAutoApplyPolicyRefusals(t *testing.T) {
 		wantText string
 	}{
 		{http.StatusForbidden, "caller may not edit workspace settings", "caller may not edit workspace settings"},
-		{http.StatusNotFound, "workspace ws-1 was not found", stackweaver.ErrNotFound.Error()},
+		{http.StatusNotFound, "workspace ws-1 was not found", "workspace ws-1 was not found"},
 		{http.StatusConflict, "workspace is being modified by another request", "workspace is being modified by another request"},
 		{http.StatusUnprocessableEntity, "auto-apply-policy must be all-changes, creates-and-updates or creates-only", "auto-apply-policy must be all-changes, creates-and-updates or creates-only"},
 	} {

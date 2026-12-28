@@ -166,7 +166,7 @@ func TestInventorySourceAddressAndFilterWire(t *testing.T) {
 		_, _ = w.Write([]byte(`{"errors":[{"status":"400","title":"Bad Request","detail":"instance-filters is not supported on aws sources; set filters in config"}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	errClient, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	errClient, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

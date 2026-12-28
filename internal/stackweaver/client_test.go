@@ -196,7 +196,7 @@ func TestClientCancelDuringBusyBackoff(t *testing.T) {
 	rs := &recordingServer{answers: []answer{{409, busyDetail, busyCode}}}
 	srv := httptest.NewServer(rs)
 	defer srv.Close()
-	c, err := NewClient(Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestErrorsNameTheRequestOnly(t *testing.T) {
 		}
 	}
 
-	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	c, err := NewClient(Config{BaseURL: "http://127.0.0.1:1", Token: "sw-test-bearer"})
 	if err != nil {
 		t.Fatal(err)
 	}

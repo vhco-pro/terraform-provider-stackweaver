@@ -529,7 +529,7 @@ func TestInventorySourceAddressLifecycle(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "sw-test-bearer", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
