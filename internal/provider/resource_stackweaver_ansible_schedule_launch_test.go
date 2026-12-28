@@ -4,6 +4,8 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"regexp"
@@ -17,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 func TestScheduleLaunchConfig(t *testing.T) {
@@ -581,31 +584,93 @@ func TestScheduleStateUpgradeFailureGuidance(t *testing.T) {
 		})
 	}
 
-	// Recovery: after removing the failed v0 resource from state, importing the same schedule by ID
-	// succeeds, warns about the unsupported key without echoing its name, and keeps the supported
-	// launch value.
+	// Recovery: after removing the failed v0 resource from state, ImportState -> Read -> ModifyPlan
+	// recovers the schedule under the same ID, warns about the unsupported key without echoing its
+	// name, keeps the supported launch value, and produces an empty next plan with no writes.
 	const doc = `{"data":{"id":"sch-1","type":"schedules","attributes":{
 	  "name":"nightly","schedule-type":"job_template","cron-expression":"0 4 * * *",
-	  "timezone":"UTC","status":"enabled","config":{"limit":"web","secret-api-token":5}},
+	  "timezone":"UTC","status":"enabled","misfire-grace":3600,
+	  "config":{"limit":"web","secret-api-token":5}},
 	  "relationships":{"organization":{"data":{"id":"org-1","type":"organizations"}},
 	  "job-template":{"data":{"id":"jt-1","type":"ansible-job-templates"}}}}}`
-	got, diags := refreshScheduleDiags(t, doc, func(p *modelStackweaverAnsibleSchedule) {
-		id := p.ID
-		*p = modelStackweaverAnsibleSchedule{ID: id}
-		nullStrings(p)
-	})
-	if diags.HasError() {
-		t.Fatalf("import recovery failed: %v", diags)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_, _ = w.Write([]byte(doc))
+	}))
+	defer srv.Close()
+	client, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got.Limit.ValueString() != "web" || got.JobTemplateID.ValueString() != "jt-1" {
-		t.Errorf("imported limit=%v job_template_id=%v, want web and jt-1", got.Limit, got.JobTemplateID)
+	ctx := context.Background()
+	r := &resourceStackweaverAnsibleSchedule{}
+	r.Configure(ctx, resource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: client, Organization: "acme"}}, &resource.ConfigureResponse{})
+	sch := scheduleSchema(2)
+	emptyRaw := tftypes.NewValue(sch.Type().TerraformType(ctx), nil)
+
+	importResp := &resource.ImportStateResponse{State: tfsdk.State{Schema: sch, Raw: emptyRaw}}
+	r.ImportState(ctx, resource.ImportStateRequest{ID: "sch-1"}, importResp)
+	if importResp.Diagnostics.HasError() {
+		t.Fatalf("ImportState failed: %v", importResp.Diagnostics)
 	}
-	if diags.WarningsCount() != 1 {
-		t.Fatalf("warnings = %v, want 1 warning", diags.Warnings())
+
+	readResp := &resource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: emptyRaw}}
+	r.Read(ctx, resource.ReadRequest{State: importResp.State}, readResp)
+	if readResp.Diagnostics.HasError() {
+		t.Fatalf("Read after ImportState failed: %v", readResp.Diagnostics)
 	}
-	warn := diags.Warnings()[0].Detail()
+	var imported modelStackweaverAnsibleSchedule
+	if d := readResp.State.Get(ctx, &imported); d.HasError() {
+		t.Fatal(d)
+	}
+	if imported.ID.ValueString() != "sch-1" || imported.Limit.ValueString() != "web" || imported.JobTemplateID.ValueString() != "jt-1" {
+		t.Errorf("imported id=%v limit=%v job_template_id=%v, want sch-1, web, jt-1", imported.ID, imported.Limit, imported.JobTemplateID)
+	}
+	if readResp.Diagnostics.WarningsCount() != 1 {
+		t.Fatalf("warnings = %v, want 1 warning", readResp.Diagnostics.Warnings())
+	}
+	warn := readResp.Diagnostics.Warnings()[0].Detail()
 	if !strings.Contains(warn, "1 unsupported key") || strings.Contains(warn, "secret-api-token") {
 		t.Errorf("warning %q should report unsupported key count without echoing key name", warn)
+	}
+
+	// Next plan against the matching configuration produces no errors, no replacement, and keeps
+	// the same schedule ID and attributes unchanged.
+	cfgModel := imported
+	cfgModel.ID = types.StringNull()
+	cfgModel.Description = types.StringNull()
+	cfgModel.Status = types.StringNull()
+	cfgModel.MisfireGrace = types.Int64Null()
+	cfgPlan := tfsdk.Plan{Schema: sch}
+	if d := cfgPlan.Set(ctx, cfgModel); d.HasError() {
+		t.Fatal(d)
+	}
+	cfg := tfsdk.Config{Schema: sch, Raw: cfgPlan.Raw}
+	planned := tfsdk.Plan{Schema: sch}
+	if d := planned.Set(ctx, imported); d.HasError() {
+		t.Fatal(d)
+	}
+	planResp := &resource.ModifyPlanResponse{Plan: planned}
+	r.ModifyPlan(ctx, resource.ModifyPlanRequest{Config: cfg, State: readResp.State, Plan: planned}, planResp)
+	if planResp.Diagnostics.HasError() {
+		t.Fatalf("ModifyPlan after import failed: %v", planResp.Diagnostics)
+	}
+	if len(planResp.RequiresReplace) != 0 {
+		t.Fatalf("RequiresReplace = %v, want none", planResp.RequiresReplace)
+	}
+	var afterPlan modelStackweaverAnsibleSchedule
+	if d := planResp.Plan.Get(ctx, &afterPlan); d.HasError() {
+		t.Fatal(d)
+	}
+	if scheduleReplacementPlanned(imported, afterPlan) || !afterPlan.ID.Equal(imported.ID) || !afterPlan.Limit.Equal(imported.Limit) || !afterPlan.MisfireGrace.Equal(imported.MisfireGrace) {
+		t.Fatalf("next plan changed imported schedule: before=%+v after=%+v", imported, afterPlan)
+	}
+	for _, req := range requests {
+		if !strings.HasPrefix(req, "GET ") {
+			t.Errorf("recovery sent %s, want only reads", req)
+		}
 	}
 }
 

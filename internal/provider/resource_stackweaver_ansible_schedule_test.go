@@ -6,9 +6,12 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -2525,64 +2528,179 @@ resource "terraform_data" "late" {
 
 // TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery proves that a v0 state holding
 // an unsupported config key fails the state upgrade with recovery instructions naming terraform state
-// rm and terraform import, and that importing the schedule by ID recovers it cleanly.
+// rm and terraform import without echoing the unsupported key, and that running the documented
+// terraform state rm and terraform import commands in an isolated workspace yields an empty next plan
+// under the same remote schedule ID.
 func TestAccStackweaverAnsibleSchedule_upgradeUnsupportedConfigRecovery(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test: set TF_ACC")
 	}
 	testAccStackweaverPreCheck(t)
 	testAccRequireEnv(t, "STACKWEAVER_ACC_SLOT_DB")
-	vcs := testAccRequireEnv(t, "STACKWEAVER_ACC_VCS_CONNECTION_ID", "STACKWEAVER_ACC_VCS_REPOSITORY")
-	t.Setenv("TF_ACC_PROVIDER_NAMESPACE", "vhco-pro")
-	org := testAccOrganization()
-	name := testAccName("sched-up-err")
-	addr := "stackweaver_ansible_schedule.s"
-	var scheduleID string
+	cli := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	if cli == "" {
+		var err error
+		cli, err = exec.LookPath("terraform")
+		if err != nil {
+			t.Skip("set TF_ACC_TERRAFORM_PATH or install terraform on PATH")
+		}
+	}
 
-	resource.Test(t, resource.TestCase{
-		Steps: []resource.TestStep{
-			{
-				ExternalProviders: map[string]resource.ExternalProvider{
-					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
-				},
-				Config: testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", ""),
-				Check: resource.ComposeTestCheckFunc(
-					testAccTurnOnTemplatePrompts,
-					func(s *terraform.State) error {
-						scheduleID = s.RootModule().Resources[addr].Primary.ID
-						return nil
-					},
-				),
-			},
-			{
-				PreConfig: func() {
-					testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{"limit":"web","forks":5}'::jsonb where id = '%s'`, scheduleID))
-				},
-				ExternalProviders: map[string]resource.ExternalProvider{
-					"stackweaver": {Source: "vhco-pro/stackweaver", VersionConstraint: "0.4.1"},
-				},
-				RefreshState: true,
-			},
-			{
-				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config:                   testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", "  limit = \"web\"\n"),
-				ExpectError:              regexp.MustCompile(`(?s)unsupported\s+key.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`),
-			},
-			{
-				ProtoV6ProviderFactories: testAccStackweaverProviders(),
-				Config:                   testAccScheduleJobTemplateConfig(org, name, vcs[0], vcs[1], "", "  limit = \"web\"\n"),
-				ResourceName:             addr,
-				ImportState:              true,
-				ImportStateIdFunc: func(*terraform.State) (string, error) {
-					return scheduleID, nil
-				},
-				ImportStateCheck: func(states []*terraform.InstanceState) error {
-					if len(states) != 1 || states[0].ID != scheduleID || states[0].Attributes["limit"] != "web" {
-						return fmt.Errorf("imported %v, want schedule %s with limit web", states, scheduleID)
-					}
-					return nil
-				},
-			},
-		},
+	org := testAccOrganization()
+	token := os.Getenv("TFE_TOKEN")
+	name := testAccName("sched-up-err")
+	related := func(jsonapiType, id string) map[string]any {
+		return map[string]any{"data": map[string]any{"type": jsonapiType, "id": id}}
+	}
+	project := testAccCreate(t, "/organizations/"+org+"/projects", "projects", map[string]any{"name": name}, nil, "/projects/%s")
+	inProject := related("projects", project)
+	playbook := testAccCreate(t, "/organizations/"+org+"/ansible/playbooks", "ansible-playbooks",
+		map[string]any{"name": name, "playbook-path": "site.yml"}, map[string]any{"project": inProject}, "/ansible/playbooks/%s")
+	inventory := testAccCreate(t, "/organizations/"+org+"/ansible/inventories", "ansible-inventories",
+		map[string]any{"name": name, "inventory-type": "static"}, map[string]any{"project": inProject}, "/ansible/inventories/%s")
+	template := testAccCreate(t, "/organizations/"+org+"/ansible/job-templates", "ansible-job-templates",
+		map[string]any{"name": name, "ask-limit-on-launch": true}, map[string]any{
+			"project": inProject, "playbook": related("ansible-playbooks", playbook), "inventory": related("ansible-inventories", inventory),
+		}, "/ansible/job-templates/%s")
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tfEnv := func(rcPath string) []string {
+		var env []string
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "TF_CLI_CONFIG_FILE=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		return append(env, "TF_CLI_CONFIG_FILE="+rcPath, "TF_IN_AUTOMATION=1")
+	}
+	runRaw := func(dir, rcPath, bin string, args ...string) (string, int) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = dir
+		if rcPath != "" {
+			cmd.Env = tfEnv(rcPath)
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return string(out), 0
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return string(out), exitErr.ExitCode()
+		}
+		t.Fatalf("%s %s: %v\n%s", bin, strings.Join(args, " "), err, out)
+		return "", -1
+	}
+	mustRun := func(dir, rcPath, bin string, args ...string) string {
+		t.Helper()
+		out, code := runRaw(dir, rcPath, bin, args...)
+		if code != 0 {
+			t.Fatalf("%s %s exited %d:\n%s", bin, strings.Join(args, " "), code, out)
+		}
+		return out
+	}
+
+	binDir := t.TempDir()
+	binary := filepath.Join(binDir, "terraform-provider-stackweaver")
+	mustRun("../..", "", "go", "build", "-o", binary, ".")
+	directRC := filepath.Join(binDir, "direct.terraformrc")
+	writeFile(directRC, "provider_installation {\n  direct {}\n}\n")
+	overrideRC := filepath.Join(binDir, "override.terraformrc")
+	writeFile(overrideRC, fmt.Sprintf("provider_installation {\n  dev_overrides { \"vhco-pro/stackweaver\" = %q }\n  direct {}\n}\n", binDir))
+
+	dir := t.TempDir()
+	mainTF := filepath.Join(dir, "main.tf")
+	writeConfig := func(versionLine, extraAttr string) {
+		writeFile(mainTF, fmt.Sprintf(`
+terraform {
+  required_providers {
+    stackweaver = {
+      source = "vhco-pro/stackweaver"
+      %s
+    }
+  }
+}
+
+provider "stackweaver" {
+  organization = %q
+}
+
+resource "stackweaver_ansible_schedule" "s" {
+  name            = %q
+  type            = "job_template"
+  job_template_id = %q
+  cron_expression = "0 3 * * *"
+  %s
+}
+
+output "schedule_id" {
+  value = stackweaver_ansible_schedule.s.id
+}
+`, versionLine, org, name, template, extraAttr))
+	}
+
+	// Step 1: create v0 state with provider 0.4.1.
+	writeConfig(`version = "0.4.1"`, "")
+	mustRun(dir, directRC, cli, "init", "-input=false", "-no-color")
+	mustRun(dir, directRC, cli, "apply", "-auto-approve", "-input=false", "-no-color")
+	scheduleID := strings.TrimSpace(mustRun(dir, directRC, cli, "output", "-raw", "schedule_id"))
+	if !regexpUUID.MatchString(scheduleID) {
+		t.Fatalf("schedule_id = %q, want a UUID", scheduleID)
+	}
+	t.Cleanup(func() {
+		_, _, _ = testAccAPIRaw(http.MethodDelete, "/ansible/schedules/"+scheduleID, nil, token)
 	})
+
+	// Step 2: store an unsupported legacy key in Stackweaver and refresh into v0 state.
+	const secretKey = "secret_legacy_key"
+	testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{"limit":"web","%s":5}'::jsonb where id = '%s'`, secretKey, scheduleID))
+	mustRun(dir, directRC, cli, "refresh", "-input=false", "-no-color")
+
+	// Step 3: switch to the current provider and updated configuration; plan must fail the v0
+	// state upgrade with recovery instructions and without echoing the unsupported key.
+	writeConfig("", `limit = "web"`)
+	planOut, planCode := runRaw(dir, overrideRC, cli, "plan", "-input=false", "-no-color")
+	if planCode == 0 {
+		t.Fatalf("expected v0 state upgrade failure, got exit 0:\n%s", planOut)
+	}
+	wantErr := regexp.MustCompile(`(?s)1\s+unsupported\s+key.*Changing\s+the\s+configuration\s+does\s+not\s+get\s+past.*terraform\s+state\s+rm.*terraform\s+import`)
+	if !wantErr.MatchString(planOut) || !strings.Contains(planOut, scheduleID) {
+		t.Fatalf("upgrade error output did not match recovery guidance for %s:\n%s", scheduleID, planOut)
+	}
+	if strings.Contains(planOut, secretKey) {
+		t.Fatalf("upgrade error output echoed unsupported key %q:\n%s", secretKey, planOut)
+	}
+
+	// Step 4: run the documented recovery commands (state rm + import).
+	mustRun(dir, overrideRC, cli, "state", "rm", "-no-color", "stackweaver_ansible_schedule.s")
+	importOut := mustRun(dir, overrideRC, cli, "import", "-input=false", "-no-color", "stackweaver_ansible_schedule.s", scheduleID)
+	if !strings.Contains(importOut, "1 unsupported key") {
+		t.Fatalf("import output missing unsupported-key warning:\n%s", importOut)
+	}
+	if strings.Contains(importOut, secretKey) {
+		t.Fatalf("import output echoed unsupported key %q:\n%s", secretKey, importOut)
+	}
+
+	// Step 5: assert the user's next plan is empty (exit code 0 with -detailed-exitcode) and
+	// state and Stackweaver still hold the exact same remote schedule ID.
+	nextPlanOut, nextPlanCode := runRaw(dir, overrideRC, cli, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	if nextPlanCode != 0 {
+		t.Fatalf("expected empty plan (exit 0) after state rm + import, got exit %d:\n%s", nextPlanCode, nextPlanOut)
+	}
+	shown := mustRun(dir, overrideRC, cli, "state", "show", "-no-color", "stackweaver_ansible_schedule.s")
+	if !strings.Contains(shown, scheduleID) || !strings.Contains(shown, `"web"`) {
+		t.Fatalf("state after import missing schedule id %s or limit web:\n%s", scheduleID, shown)
+	}
+	doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+scheduleID, nil, token)
+	if err != nil || status != http.StatusOK || testAccDataString(doc, "id") != scheduleID {
+		t.Fatalf("remote schedule %s after recovery: status=%d err=%v doc=%v", scheduleID, status, err, doc)
+	}
+
+	mustRun(dir, overrideRC, cli, "destroy", "-auto-approve", "-input=false", "-no-color")
 }
