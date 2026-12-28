@@ -62,7 +62,7 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
-These work with the Stackweaver release after 5.192.0:
+These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
 
 - `auto_apply_policy` and `plan_expiry_hours` on `stackweaver_workspace` (`tfe_workspace`) and its data
   source. On an older API, the data source leaves both null, and an omitted configuration on the resource
@@ -343,8 +343,8 @@ on a playbook and an inventory from 0.17.0, `hostname_var` on an inventory sourc
 `description` on a schedule. Set them explicitly to change them.
 
 From 0.11.2 through 0.26.1, omitted `group_by_*` arguments and `instance_filters` on an inventory
-source return to their defaults. Starting with the release that includes this change, existing
-sources keep their stored values when those arguments are omitted.
+source return to their defaults. From 0.27.0, existing sources keep their stored values when those
+arguments are omitted.
 
 ### Upgrading from 0.10.x and earlier: a failed Ansible job fails the apply
 

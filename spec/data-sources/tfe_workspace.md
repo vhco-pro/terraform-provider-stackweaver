@@ -67,7 +67,7 @@ returns a warning and leaves those two attributes unset instead of failing the l
   `auto-destroy-activity-duration` and `auto-destroy-at` are nullable on the wire. No divergence from
   stock go-tfe.
 - **Native settings:** `GET /workspaces/:id` (native) after the lookup reads `auto-apply-policy` and
-  `plan-expiry-hours`, available in the Stackweaver release after 5.192.0. Absent attributes on an older
+  `plan-expiry-hours`, available in Stackweaver 5.193.0 and later. Absent attributes on an older
   API stay unset (null). If the native read fails, the lookup keeps the workspace, leaves those two
   attributes unset and returns a warning with the reason.
 

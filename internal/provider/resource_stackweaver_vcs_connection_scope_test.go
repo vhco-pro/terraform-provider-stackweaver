@@ -1266,18 +1266,18 @@ func TestVCSConnectionScopeRefusalsAndOlderAPI(t *testing.T) {
 			OrganizationScoped: types.BoolValue(false),
 			ProjectIDs:         vcsScopeSet(vcsScopeTestProj1),
 		}
-		if _, d := h.create(cfg); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.192.0") {
-			t.Errorf("older API create = %v, want message mentioning release after 5.192.0", d)
+		if _, d := h.create(cfg); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.193.0") {
+			t.Errorf("older API create = %v, want message mentioning 5.193.0", d)
 		}
 		state := cfg
 		state.ID = types.StringValue(vcsScopeTestConn1)
-		if _, _, d := h.read(state); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.192.0") {
-			t.Errorf("older API read = %v, want message mentioning release after 5.192.0", d)
+		if _, _, d := h.read(state); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.193.0") {
+			t.Errorf("older API read = %v, want message mentioning 5.193.0", d)
 		}
 		next := cfg
 		next.ProjectIDs = vcsScopeSet(vcsScopeTestProj2)
-		if _, d := h.update(next, state); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.192.0") {
-			t.Errorf("older API update = %v, want message mentioning release after 5.192.0", d)
+		if _, d := h.update(next, state); !d.HasError() || !strings.Contains(fmt.Sprint(d), "5.193.0") {
+			t.Errorf("older API update = %v, want message mentioning 5.193.0", d)
 		}
 	})
 }

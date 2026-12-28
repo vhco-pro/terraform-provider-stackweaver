@@ -183,7 +183,7 @@ resource "stackweaver_workspace_run" "ws_run_parent" {
 
 ```
 
-With run options, available in the Stackweaver release after 5.192.0. The workspace configuration
+With run options, available in Stackweaver 5.193.0 and later. The workspace configuration
 declares `region` and `instance_count` and has a `terraform_data.bootstrap[0]` instance in
 `module.network`. `instance_count` has a default of `2`, which the destroy run uses.
 
@@ -234,7 +234,7 @@ Both `apply` and `destroy` block supports:
 * `wait_for_run` - (Optional) Whether or not to wait for a run to reach completion before considering this a success. When set to `false`, the provider considers the `stackweaver_workspace_run` resource to have been created immediately after the run has been queued. When set to `true`, the provider waits for a successful apply on the target workspace to have applied successfully (or if it resulted in a no-change plan). Defaults to `true`.
 * `message` - (Optional) A custom message to associate with the run. If omitted, the default run message is used. Defaults to `Triggered by stackweaver_workspace_run resource via terraform-provider-tfe on <date>`.
 
-The following run options need the Stackweaver release after 5.192.0. Leaving them out or at their
+The following run options need Stackweaver 5.193.0 or later. Leaving them out or at their
 defaults sends the same request as before; setting any of them against an older API fails with a
 422 error. Changing any argument in `apply` or `destroy` alone updates state without starting a new
 run, matching the other block arguments. Changes to `destroy` options apply when the resource is

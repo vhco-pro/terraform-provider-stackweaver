@@ -53,8 +53,8 @@ Declare at most one `stackweaver_vcs_connection_scope` per connection.
 - **Errors:** 403, 404 (on create and update), 409 (narrowing while a user outside the proposed
   projects still uses the connection, including counts and named affected users from `meta`) and
   422 (unknown or foreign project) surface their API text. 409 is not retried.
-- **Older API:** a response that omits `organization-scoped` fails with a clear message naming the
-  Stackweaver release after 5.192.0.
+- **Older API:** a response that omits `organization-scoped` fails with a clear message naming
+  Stackweaver 5.193.0.
 - **Import:** `<vcs_connection_id>`.
 
 ## Acceptance criteria (these ARE the test)

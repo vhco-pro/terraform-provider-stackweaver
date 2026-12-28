@@ -18,7 +18,7 @@ Declare at most one `stackweaver_vcs_connection_scope` per connection.
 Destroying this resource sets the connection back to organization-scoped and leaves the connection
 itself in place.
 
-Managing a connection's scope needs the Stackweaver release after 5.192.0. It also needs the
+Managing a connection's scope needs Stackweaver 5.193.0 or later. It also needs the
 organization owner role or a team with permission to manage VCS settings. An organization or
 team-scoped API key needs
 [Admin permission](https://registry.terraform.io/providers/vhco-pro/stackweaver/latest/docs#organization-api-key-with-admin).

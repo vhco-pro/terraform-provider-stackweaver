@@ -8,7 +8,7 @@ description: |-
 
 # Data Source: stackweaver_registry_provider_versions
 
-Lists the published versions of a provider in an organization's private registry, with each version's stored size in bytes. Needs the Stackweaver release after 5.192.0.
+Lists the published versions of a provider in an organization's private registry, with each version's stored size in bytes. Needs Stackweaver 5.193.0 or later.
 
 Only members of the organization can read it. This is a native Stackweaver data source with no `terraform-provider-tfe` equivalent.
 

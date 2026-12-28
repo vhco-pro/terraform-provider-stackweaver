@@ -213,33 +213,33 @@ func workspaceRunBlockSchema(isApply bool) *schema.Resource {
 		Type:        schema.TypeList,
 		Optional:    true,
 		Elem:        &schema.Schema{Type: schema.TypeString},
-		Description: "Resource or module addresses to target in the run. Only those objects and their dependencies are planned and applied. An empty list means the run is untargeted. Needs the Stackweaver release after 5.192.0.",
+		Description: "Resource or module addresses to target in the run. Only those objects and their dependencies are planned and applied. An empty list means the run is untargeted. Needs Stackweaver 5.193.0 or later.",
 	}
 	r.Schema["refresh"] = &schema.Schema{
 		Type:        schema.TypeBool,
 		Optional:    true,
 		Default:     true,
-		Description: "Whether to refresh state before planning. Set to false to skip refresh. Needs the Stackweaver release after 5.192.0.",
+		Description: "Whether to refresh state before planning. Set to false to skip refresh. Needs Stackweaver 5.193.0 or later.",
 	}
 	r.Schema["variables"] = &schema.Schema{
 		Type:        schema.TypeMap,
 		Optional:    true,
 		Sensitive:   true,
 		Elem:        &schema.Schema{Type: schema.TypeString},
-		Description: "Run-specific Terraform input variables as HCL expressions, taking precedence over workspace variables and non-priority variable sets. Values are never read back from the API and are stored in the Terraform state. Setting variables requires permission to write the workspace's variables. Needs the Stackweaver release after 5.192.0.",
+		Description: "Run-specific Terraform input variables as HCL expressions, taking precedence over workspace variables and non-priority variable sets. Values are never read back from the API and are stored in the Terraform state. Setting variables requires permission to write the workspace's variables. Needs Stackweaver 5.193.0 or later.",
 	}
 	if isApply {
 		r.Schema["replace_addrs"] = &schema.Schema{
 			Type:        schema.TypeList,
 			Optional:    true,
 			Elem:        &schema.Schema{Type: schema.TypeString},
-			Description: "Resource instance addresses to force-replace in the apply run. Automatic retries after an apply error are disabled when set (plan retries still apply). Needs the Stackweaver release after 5.192.0.",
+			Description: "Resource instance addresses to force-replace in the apply run. Automatic retries after an apply error are disabled when set (plan retries still apply). Needs Stackweaver 5.193.0 or later.",
 		}
 		r.Schema["refresh_only"] = &schema.Schema{
 			Type:        schema.TypeBool,
 			Optional:    true,
 			Default:     false,
-			Description: "Whether to run in refresh-only mode, updating state without modifying infrastructure. Cannot be used with refresh = false. Needs the Stackweaver release after 5.192.0.",
+			Description: "Whether to run in refresh-only mode, updating state without modifying infrastructure. Cannot be used with refresh = false. Needs Stackweaver 5.193.0 or later.",
 		}
 	}
 	return r

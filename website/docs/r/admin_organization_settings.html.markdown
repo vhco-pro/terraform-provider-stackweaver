@@ -8,7 +8,7 @@ description: |-
 
 # stackweaver_admin_organization_settings
 
-Manages settings of an organization as a platform administrator, without requiring membership in the organization. Needs the Stackweaver release after 5.192.0.
+Manages settings of an organization as a platform administrator, without requiring membership in the organization. Needs Stackweaver 5.193.0 or later.
 
 This is a native Stackweaver resource with no `terraform-provider-tfe` equivalent.
 

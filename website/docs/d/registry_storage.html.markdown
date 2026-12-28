@@ -8,7 +8,7 @@ description: |-
 
 # Data Source: stackweaver_registry_storage
 
-Reads an organization's private registry storage usage and effective storage limit. Needs the Stackweaver release after 5.192.0.
+Reads an organization's private registry storage usage and effective storage limit. Needs Stackweaver 5.193.0 or later.
 
 Only members of the organization can read it. This is a native Stackweaver data source with no `terraform-provider-tfe` equivalent.
 

@@ -69,7 +69,7 @@ func checkVCSScopeSupported(s *stackweaver.VCSConnectionScope, id string, diags 
 	}
 	diags.AddError(
 		"VCS connection project scope not supported",
-		fmt.Sprintf("The Stackweaver server did not report organization-scoped for VCS connection %s. Managing VCS connection project scope requires the Stackweaver release after 5.192.0.", id),
+		fmt.Sprintf("The Stackweaver server did not report organization-scoped for VCS connection %s. Managing VCS connection project scope requires Stackweaver 5.193.0 or later.", id),
 	)
 	return false
 }

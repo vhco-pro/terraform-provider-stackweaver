@@ -42,11 +42,11 @@ Stackweaver run options. The native client sends those options when the provider
 | `apply/destroy.retry_backoff_min` | int | Optional | no | `1` | no | provider-side (seconds) |
 | `apply/destroy.retry_backoff_max` | int | Optional | no | `30` | no | provider-side (seconds) |
 | `apply/destroy.wait_for_run` | bool | Optional | no | `true` | no | provider-side: poll to completion; `false` = fire-and-forget (relies on server-side `auto-apply`) |
-| `apply/destroy.target_addrs` | list(string) | Optional | no | - | no | resource or module addresses sent as `target-addrs`; an empty list queues an untargeted run (needs the Stackweaver release after 5.192.0) |
-| `apply.replace_addrs` | list(string) | Optional | no | - | no | apply only; resource instance addresses sent as `replace-addrs` (needs the Stackweaver release after 5.192.0) |
-| `apply/destroy.refresh` | bool | Optional | no | `true` | no | sent as `refresh: false` when `false`; omitted when `true` (needs the Stackweaver release after 5.192.0) |
-| `apply.refresh_only` | bool | Optional | no | `false` | no | apply only; sent as `refresh-only: true` when `true`, omitted when `false`; refused at plan time with `refresh = false` (needs the Stackweaver release after 5.192.0) |
-| `apply/destroy.variables` | map(string) | Optional | no | - | yes | run-specific Terraform input variables as HCL expressions sent as `variables` (`[{"key","value"}]`); values are never read back from the API and remain stored in Terraform state; requires workspace variables write permission (needs the Stackweaver release after 5.192.0) |
+| `apply/destroy.target_addrs` | list(string) | Optional | no | - | no | resource or module addresses sent as `target-addrs`; an empty list queues an untargeted run (needs Stackweaver 5.193.0 or later) |
+| `apply.replace_addrs` | list(string) | Optional | no | - | no | apply only; resource instance addresses sent as `replace-addrs` (needs Stackweaver 5.193.0 or later) |
+| `apply/destroy.refresh` | bool | Optional | no | `true` | no | sent as `refresh: false` when `false`; omitted when `true` (needs Stackweaver 5.193.0 or later) |
+| `apply.refresh_only` | bool | Optional | no | `false` | no | apply only; sent as `refresh-only: true` when `true`, omitted when `false`; refused at plan time with `refresh = false` (needs Stackweaver 5.193.0 or later) |
+| `apply/destroy.variables` | map(string) | Optional | no | - | yes | run-specific Terraform input variables as HCL expressions sent as `variables` (`[{"key","value"}]`); values are never read back from the API and remain stored in Terraform state; requires workspace variables write permission (needs Stackweaver 5.193.0 or later) |
 
 ## Wire contract
 
@@ -118,7 +118,7 @@ reaches `applied`. The apply-and-wait confirmation and the destroy path both exe
 
 - Provider docs page: `website/docs/r/workspace_run.html.markdown` - `workspace_id`, the `apply {}` /
   `destroy {}` blocks, the run options (`target_addrs`, `replace_addrs`, `refresh`, `refresh_only`,
-  `variables`) needing the Stackweaver release after 5.192.0, the sensitive state note for `variables`,
+  `variables`) needing Stackweaver 5.193.0 or later, the sensitive state note for `variables`,
   the no-op update rule, and the lifecycle-only / no-import nature.
 - Example: `examples/resources/stackweaver_workspace_run/resource.tf` - a workspace + a
   `stackweaver_workspace_run` with `apply { manual_confirm = false }` and
@@ -128,6 +128,6 @@ reaches `applied`. The apply-and-wait confirmation and the destroy path both exe
 
 When run options are omitted or left at their defaults, the resource sends the same `go-tfe` bytes
 as upstream. Setting `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` or `variables`
-to a non-default value needs the Stackweaver release after 5.192.0. The API never returns variable
+to a non-default value needs Stackweaver 5.193.0 or later. The API never returns variable
 values. Terraform keeps them in state. Setting run variables requires workspace variables write
 permission (Stackweaver answers 403 without it).

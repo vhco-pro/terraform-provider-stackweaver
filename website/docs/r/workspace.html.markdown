@@ -100,7 +100,7 @@ The following arguments are supported:
   provided.
 * `organization` - (Optional) Name of the organization. If omitted, organization must be defined in the provider config.
 * `project_id` - (Optional) ID of the workspace's project. Changing it moves the workspace in place in
-  the Stackweaver release after 5.192.0. The move requires admin permission on both projects.
+  Stackweaver 5.193.0 or later. The move requires admin permission on both projects.
   Stackweaver checks for unfinished work and whether the workspace can run in the destination project.
   You can change `agent_pool_id`, `execution_mode`, or `identity_binding_id` in the same apply.
   Stackweaver accepts or refuses the move and those settings together. The move also turns off
@@ -180,7 +180,7 @@ reset value.
 * `provider_lock_mode` - (Optional) `readonly` makes the workspace's OpenTofu runs use only the committed `.terraform.lock.hcl`. Reset value: `inherit`, which takes the mode of the project.
 * `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. To move the workspace to another pool, change `agent_pool_id` and `identity_binding_id` in the same apply, and set `execution_mode = "agent"` in that apply when the workspace's own `execution_mode` is `remote`, as it is for a workspace that runs on an agent pool through its project's or organization's default execution settings. Moving the workspace out of agent mode, to `remote` for example, while clearing its binding also works in one apply. A new workspace can select its own binding on another pool than the binding its project or organization supplies, as long as that project's or organization's default execution runs on the pool of the binding it supplies. Reset value: `""`.
 
-The following Stackweaver settings need the Stackweaver release after 5.192.0. Leaving one out of the
+The following Stackweaver settings need Stackweaver 5.193.0 or later. Leaving one out of the
 configuration keeps the server's value and plans no change. On create, Stackweaver defaults them to
 `all-changes` and `336` hours. Neither setting is inherited from the project.
 

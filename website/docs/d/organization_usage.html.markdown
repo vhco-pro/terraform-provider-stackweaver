@@ -13,7 +13,7 @@ jobs, syncs, execution seconds and minutes on hosted and own launchers, and the 
 count. This is a native Stackweaver data source with no `terraform-provider-tfe` equivalent.
 This data source is read-only and has no import.
 
-This data source needs the Stackweaver release after 5.192.0. Against an older API, reading it
+This data source needs Stackweaver 5.193.0 or later. Against an older API, reading it
 fails with a 404 error.
 
 ## Who may read it

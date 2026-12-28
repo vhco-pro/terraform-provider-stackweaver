@@ -51,7 +51,7 @@ Top-level attributes (kebab-case wire names in Notes where they differ):
 | `speculative_enabled` | bool | Optional | no | `true` | no | |
 | `structured_run_output_enabled` | bool | Optional | no | `true` | no | |
 | `assessments_enabled` | bool | Optional+Computed | no | - | no | drift/health assessments |
-| `project_id` | string | Optional+Computed | no | - | no | `project` relationship; changing it moves the workspace in place in the Stackweaver release after 5.192.0 |
+| `project_id` | string | Optional+Computed | no | - | no | `project` relationship; changing it moves the workspace in place in Stackweaver 5.193.0 and later |
 | `source_name` | string | Optional | no | - | no | requires `source_url`; "Created via <name>" |
 | `source_url` | string | Optional | no | - | no | requires `source_name`; must be http(s) |
 | `tag_names` | set(string) | Optional+Computed | no | - | no | via `AddTags`/`RemoveTags`; lowercase alnum + `:_-`, begin/end alnum |
@@ -82,7 +82,7 @@ a TFE configuration plans no change. They need Stackweaver 5.130.0 or later.
 | `auto_apply_policy` | string, `all-changes`, `creates-and-updates`, `creates-only` (plan-time check) | `auto-apply-policy` | none (server create default `all-changes`) | as read; absent on an older API is `""` |
 | `plan_expiry_hours` | int, 0 to 8760 (plan-time check) | `plan-expiry-hours` | none (server create default `336`; `0` disables expiry) | as read; absent on an older API is `0` |
 
-`auto_apply_policy` and `plan_expiry_hours` need the Stackweaver release after 5.192.0. They do not inherit from the project. On an older API that ignores them, an omitted configuration plans no change, and a configured value shows again on the next plan.
+`auto_apply_policy` and `plan_expiry_hours` need Stackweaver 5.193.0 or later. They do not inherit from the project. On an older API that ignores them, an omitted configuration plans no change, and a configured value shows again on the next plan.
 
 A `CustomizeDiff` step plans a configured `""` over a set string as an in-place update known after
 apply (the SDKv2 plugin drops it otherwise), and the update takes the `""` from the raw configuration.
