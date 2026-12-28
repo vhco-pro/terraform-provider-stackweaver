@@ -5,7 +5,7 @@ package stackweaver
 
 // Native attributes of objects the provider otherwise manages through go-tfe (agent pools,
 // organizations, projects, workspaces): the provider's native seam reads them with one GET and
-// writes them with one PATCH that carries only those attributes.
+// writes them with one PATCH that can also carry relationships.
 
 import (
 	"bytes"
@@ -41,11 +41,15 @@ func (c *Client) ReadAttributes(ctx context.Context, path string) (map[string]an
 	return doc.Data.Attributes, nil
 }
 
-// PatchAttributes sends one PATCH of path whose document of resourceType carries attributes.
-func (c *Client) PatchAttributes(ctx context.Context, path, resourceType string, attributes map[string]any) error {
-	body, err := c.jsonapi.Marshal(resourceType, attributes)
+// PatchAttributes sends one JSON:API PATCH with attributes and any supplied relationships.
+func (c *Client) PatchAttributes(ctx context.Context, path, resourceType string, attributes, relationships map[string]any) error {
+	data := map[string]any{"type": resourceType, "attributes": attributes}
+	if len(relationships) != 0 {
+		data["relationships"] = relationships
+	}
+	body, err := json.Marshal(map[string]any{"data": data})
 	if err != nil {
-		return err
+		return fmt.Errorf("stackweaver: encode json:api request: %w", err)
 	}
 	_, err = c.do(ctx, http.MethodPatch, path, body)
 	return err

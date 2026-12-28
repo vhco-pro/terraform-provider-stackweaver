@@ -99,7 +99,13 @@ The following arguments are supported:
   state storage only. This value _must not_ be provided if `execution_mode` is
   provided.
 * `organization` - (Optional) Name of the organization. If omitted, organization must be defined in the provider config.
-* `project_id` - (Optional) ID of the project where the workspace should be created. Changing `project_id` moves the workspace in place in the Stackweaver release after 5.192.0, requiring admin permission on both projects and failing without changing state while the workspace has unfinished work or cannot run in the destination project.
+* `project_id` - (Optional) ID of the workspace's project. Changing it moves the workspace in place in
+  the Stackweaver release after 5.192.0. The move requires admin permission on both projects.
+  Stackweaver checks for unfinished work and whether the workspace can run in the destination project.
+  You can change `agent_pool_id`, `execution_mode`, or `identity_binding_id` in the same apply.
+  Stackweaver accepts or refuses the move and those settings together. Separate writes, such as
+  removing all tags or disconnecting VCS, happen after the move. If one fails, the workspace can
+  already be in the destination project.
 * `queue_all_runs` - (Optional) Whether the workspace should start
   automatically performing runs immediately after its creation. Defaults to
   `true`. When set to `false`, runs triggered by a webhook (such as a commit

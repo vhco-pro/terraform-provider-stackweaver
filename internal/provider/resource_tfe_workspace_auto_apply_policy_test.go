@@ -51,8 +51,9 @@ type workspaceAutoApplyAPI struct {
 	failTitle string
 	failMsg   string
 
-	refuseStatus int
-	refuseDetail string
+	refuseStatus    int
+	refuseDetail    string
+	refuseAttribute string
 }
 
 func newWorkspaceAutoApplyAPI() *workspaceAutoApplyAPI {
@@ -212,7 +213,7 @@ func (a *workspaceAutoApplyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 		write(http.StatusOK, map[string]any{"data": a.doc()})
 
 	case r.Method == http.MethodPatch && r.URL.Path == wsByID:
-		if a.refuseStatus != 0 {
+		if _, selected := in.Data.Attributes[a.refuseAttribute]; a.refuseStatus != 0 && (a.refuseAttribute == "" || selected) {
 			if a.refuseStatus == http.StatusNotFound {
 				a.deleted = true
 			}
@@ -840,6 +841,57 @@ func TestWorkspaceAutoApplyPolicyRefusalKeepsAutoApplyDisabled(t *testing.T) {
 				state.Attributes["auto_apply"], state.Attributes["auto_apply_run_trigger"])
 		}
 	})
+}
+
+func TestWorkspaceAutoApplyEnableRefusalAfterPolicyConfirmation(t *testing.T) {
+	api := newWorkspaceAutoApplyAPI()
+	api.tfeAttrs["auto-apply"] = false
+	api.refuseStatus = http.StatusForbidden
+	api.refuseAttribute = "auto-apply"
+	api.refuseDetail = "enabling auto-apply was refused"
+	meta := startWorkspaceAutoApplyAPI(t, api)
+	r := resourceTFEWorkspace()
+	state, diags := levelSDKApply(t, r, meta, nil, workspaceNativeTestConfig(map[string]any{
+		"auto_apply": false, "auto_apply_run_trigger": false,
+	}))
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	cfg := workspaceNativeTestConfig(map[string]any{
+		"auto_apply": true, "auto_apply_run_trigger": true, "auto_apply_policy": "creates-only",
+	})
+	failed, diags := levelSDKApply(t, r, meta, state, cfg)
+	msg := workspaceDiagText(diags)
+	if !diags.HasError() || !strings.Contains(msg, api.refuseDetail) ||
+		!strings.Contains(msg, `after confirming auto_apply_policy "creates-only"`) {
+		t.Errorf("diagnostics = %v, want the enable refusal after policy confirmation", diags)
+	}
+	if failed == nil || failed.ID != state.ID || failed.Attributes["auto_apply_policy"] != "creates-only" ||
+		failed.Attributes["auto_apply"] != "false" || failed.Attributes["auto_apply_run_trigger"] != "false" {
+		t.Fatalf("state after refused enable = %+v, want restrictive policy with both flags disabled", failed)
+	}
+	native := levelWrites(api.take(), false)
+	if len(native) != 2 || !strings.Contains(native[0].body, `"auto-apply-policy":"creates-only"`) ||
+		!strings.Contains(native[1].body, `"auto-apply":true,"auto-apply-run-trigger":true`) {
+		t.Fatalf("native writes = %+v, want policy followed by flag enablement", native)
+	}
+
+	api.mu.Lock()
+	api.refuseStatus = 0
+	api.mu.Unlock()
+	finished, diags := levelSDKApply(t, r, meta, failed, cfg)
+	if diags.HasError() || finished.ID != state.ID || finished.Attributes["auto_apply_policy"] != "creates-only" ||
+		finished.Attributes["auto_apply"] != "true" || finished.Attributes["auto_apply_run_trigger"] != "true" {
+		t.Fatalf("retry = %+v, diagnostics %v, want restrictive policy with both flags enabled", finished, diags)
+	}
+	if native := levelWrites(api.take(), false); len(native) != 0 {
+		t.Errorf("retry sent native writes %+v, want only the go-tfe flag update", native)
+	}
+	if diff, _, _ := levelSDKPlan(t, r, meta, finished, cfg); diff != nil {
+		t.Errorf("plan after retry = %+v, want empty", diff.Attributes)
+	}
 }
 
 func TestWorkspaceAutoApplyPolicyOlderAPI(t *testing.T) {

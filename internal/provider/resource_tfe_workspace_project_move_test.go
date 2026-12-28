@@ -37,8 +37,11 @@ type workspaceProjectMoveAPI struct {
 	native    map[string]any
 	tagBound  bool
 
-	refuseMoveStatus int
-	refuseMoveErrors []map[string]any
+	refuseMoveStatus   int
+	refuseMoveErrors   []map[string]any
+	destinationBinding string
+	destinationPool    string
+	refuseTagClear     bool
 }
 
 func newWorkspaceProjectMoveAPI(initialProject string) *workspaceProjectMoveAPI {
@@ -85,6 +88,9 @@ func (a *workspaceProjectMoveAPI) doc() map[string]any {
 	relationships := map[string]any{
 		"organization": map[string]any{"data": map[string]any{"id": a.orgName, "type": "organizations"}},
 		"project":      map[string]any{"data": map[string]any{"id": a.projectID, "type": "projects"}},
+	}
+	if pool, ok := a.tfeAttrs["agent-pool-id"].(string); ok && pool != "" {
+		relationships["agent-pool"] = map[string]any{"data": map[string]any{"id": pool, "type": "agent-pools"}}
 	}
 	if a.tagBound {
 		relationships["effective-tag-bindings"] = map[string]any{
@@ -169,7 +175,7 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "total-pages": 1, "total-count": 0}},
 		})
 
-	case r.Method == http.MethodPatch && r.URL.Path == wsByID && goTFE:
+	case r.Method == http.MethodPatch && r.URL.Path == wsByID:
 		targetProject := ""
 		if in.Data.Relationships.Project != nil && in.Data.Relationships.Project.Data != nil {
 			targetProject = in.Data.Relationships.Project.Data.ID
@@ -178,13 +184,38 @@ func (a *workspaceProjectMoveAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			write(a.refuseMoveStatus, map[string]any{"errors": a.refuseMoveErrors})
 			return
 		}
+		if a.destinationPool != "" && in.Data.Attributes["agent-pool-id"] == a.destinationPool &&
+			targetProject != "prj-dest" && a.projectID != "prj-dest" {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "detail": "the new pool only allows the destination project",
+			}}})
+			return
+		}
+		if targetProject == "prj-dest" && a.destinationBinding != "" && in.Data.Attributes["identity-binding-id"] != a.destinationBinding {
+			write(http.StatusUnprocessableEntity, map[string]any{"errors": []any{map[string]any{
+				"status": "422", "detail": "the destination pool requires a different identity binding",
+			}}})
+			return
+		}
+		if tags := in.Data.Relationships.TagBindings; tags != nil && tags.Data != nil {
+			if len(tags.Data) == 0 && a.refuseTagClear {
+				write(http.StatusForbidden, map[string]any{"errors": []any{map[string]any{
+					"status": "403", "detail": "tag removal was refused",
+				}}})
+				return
+			}
+			a.tagBound = len(tags.Data) != 0
+		}
 		if targetProject != "" {
 			a.projectID = targetProject
 		}
-		if tags := in.Data.Relationships.TagBindings; tags != nil && tags.Data != nil && len(tags.Data) == 0 {
-			a.tagBound = false
+		for k, v := range in.Data.Attributes {
+			if _, native := a.native[k]; native {
+				a.native[k] = v
+			} else {
+				a.tfeAttrs[k] = v
+			}
 		}
-		levelMerge(a.tfeAttrs, in.Data.Attributes)
 		write(http.StatusOK, map[string]any{"data": a.doc()})
 
 	default:
@@ -460,6 +491,187 @@ func TestWorkspaceProjectMoveRefusalKeepsState(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
+	r := resourceTFEWorkspace()
+	for _, tc := range []struct {
+		name    string
+		pool    string
+		mode    string
+		newPool string
+		newMode string
+		refuse  bool
+	}{
+		{name: "refused pool and mode change", mode: "remote", newPool: "apool-dest", newMode: "agent", refuse: true},
+		{name: "refused change out of agent mode", pool: "apool-source", mode: "agent", newMode: "remote", refuse: true},
+		{name: "pool scoped to destination", mode: "remote", newPool: "apool-dest", newMode: "agent"},
+		{name: "new binding with inherited pool", mode: "remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newWorkspaceProjectMoveAPI("prj-source")
+			api.tfeAttrs["execution-mode"] = tc.mode
+			if tc.pool != "" {
+				api.tfeAttrs["agent-pool-id"] = tc.pool
+			}
+			api.native["identity-binding-id"] = "ib-source"
+			api.destinationBinding = "ib-dest"
+			if tc.refuse {
+				api.refuseMoveStatus = http.StatusForbidden
+				api.refuseMoveErrors = []map[string]any{{
+					"status": "403", "title": "Forbidden", "detail": "project move was refused",
+				}}
+			} else {
+				api.destinationPool = tc.newPool
+			}
+			meta := startWorkspaceProjectMoveAPI(t, api)
+			cfg := workspaceNativeTestConfig(map[string]any{
+				"description": "original", "project_id": "prj-source", "ignore_additional_tags": true,
+				"auto_destroy_at": "2099-01-01T00:00:00Z",
+			})
+			state, diags := levelSDKApply(t, r, meta, nil, cfg)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+			cfg["project_id"] = "prj-dest"
+			cfg["identity_binding_id"] = "ib-dest"
+			if tc.newPool != "" {
+				cfg["agent_pool_id"] = tc.newPool
+			}
+			if tc.newMode != "" {
+				cfg["execution_mode"] = tc.newMode
+			}
+			got, diags := levelSDKApply(t, r, meta, state, cfg)
+			wantProject, wantBinding, wantPool, wantMode := "prj-dest", "ib-dest", tc.pool, tc.mode
+			if tc.refuse {
+				if !diags.HasError() || !strings.Contains(workspaceDiagText(diags), "project move was refused") {
+					t.Fatalf("diagnostics = %v, want the project refusal", diags)
+				}
+				wantProject, wantBinding = "prj-source", "ib-source"
+			} else {
+				if diags.HasError() {
+					t.Fatalf("combined move was refused: %v", diags)
+				}
+				if tc.newPool != "" {
+					wantPool, wantMode = tc.newPool, tc.newMode
+				}
+			}
+			requests := api.take()
+			api.mu.Lock()
+			serverProject, serverBinding, serverMode := api.projectID, api.native["identity-binding-id"], api.tfeAttrs["execution-mode"]
+			serverPool, _ := api.tfeAttrs["agent-pool-id"].(string)
+			api.mu.Unlock()
+			if serverProject != wantProject || serverBinding != wantBinding || serverPool != wantPool || serverMode != wantMode {
+				t.Errorf("server project, binding, pool and mode = %s, %v, %s, %v; want %s, %s, %s, %s",
+					serverProject, serverBinding, serverPool, serverMode, wantProject, wantBinding, wantPool, wantMode)
+			}
+			if got == nil || got.ID != state.ID || got.Attributes["project_id"] != wantProject ||
+				got.Attributes["identity_binding_id"] != wantBinding || got.Attributes["agent_pool_id"] != wantPool ||
+				got.Attributes["execution_mode"] != wantMode {
+				t.Errorf("state after move attempt = %+v, want server values", got)
+			}
+			native := levelWrites(requests, false)
+			if len(native) != 1 || len(levelWrites(requests, true)) != 0 {
+				t.Fatalf("writes = %+v, want one native PATCH", requests)
+			}
+			want := []string{`"project":{"data":{"id":"prj-dest","type":"projects"}}`, `"identity-binding-id":"ib-dest"`}
+			if tc.newMode != "" {
+				want = append(want, fmt.Sprintf(`"execution-mode":%q`, tc.newMode))
+			}
+			if tc.newPool != "" {
+				want = append(want, fmt.Sprintf(`"agent-pool-id":%q`, tc.newPool))
+			}
+			for _, part := range want {
+				if native[0].method != http.MethodPatch || native[0].path != "/api/v2/workspaces/ws-1" ||
+					!strings.Contains(native[0].body, part) {
+					t.Errorf("move PATCH = %+v, want %s", native[0], part)
+				}
+			}
+			if !tc.refuse {
+				if diff, _, _ := levelSDKPlan(t, r, meta, got, cfg); diff != nil {
+					t.Errorf("plan after move = %+v, want empty", diff.Attributes)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceTagOnlyAddition(t *testing.T) {
+	api := newWorkspaceProjectMoveAPI("prj-source")
+	meta := startWorkspaceProjectMoveAPI(t, api)
+	r := resourceTFEWorkspace()
+	cfg := workspaceNativeTestConfig(map[string]any{"description": "original", "auto_destroy_at": "2099-01-01T00:00:00Z"})
+	state, diags := levelSDKApply(t, r, meta, nil, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	cfg["tags"] = cty.MapVal(map[string]cty.Value{"environment": cty.StringVal("test")})
+	tagged, diags := levelSDKApply(t, r, meta, state, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	writes := levelWrites(api.take(), true)
+	if len(writes) != 1 || writes[0].method != http.MethodPatch || writes[0].path != "/api/v2/workspaces/ws-1" ||
+		!strings.Contains(writes[0].body, `"tag-bindings":{"data":[{"type":"tag-bindings","attributes":{"key":"environment","value":"test"}}]}`) {
+		t.Fatalf("tag-only writes = %+v, want a PATCH with the environment tag binding", writes)
+	}
+	if tagged.Attributes["tags.environment"] != "test" {
+		t.Errorf("tagged state = %+v, want environment=test", tagged.Attributes)
+	}
+}
+
+func TestWorkspaceProjectMoveTagClearRefusal(t *testing.T) {
+	api := newWorkspaceProjectMoveAPI("prj-source")
+	api.tagBound = true
+	meta := startWorkspaceProjectMoveAPI(t, api)
+	r := resourceTFEWorkspace()
+	cfg := workspaceNativeTestConfig(map[string]any{"description": "original", "project_id": "prj-source"})
+	state, diags := levelSDKApply(t, r, meta, nil, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	api.mu.Lock()
+	api.refuseTagClear = true
+	api.mu.Unlock()
+	cfg["project_id"] = "prj-dest"
+	cfg["tags"] = cty.MapValEmpty(cty.String)
+	failed, diags := levelSDKApply(t, r, meta, state, cfg)
+	msg := workspaceDiagText(diags)
+	if !diags.HasError() || !strings.Contains(msg, "tag removal was refused") ||
+		!strings.Contains(msg, "had already moved workspace ws-1 to project prj-dest") {
+		t.Errorf("diagnostics = %v, want the tag refusal after the project move", diags)
+	}
+	if failed == nil || failed.ID != state.ID || failed.Attributes["project_id"] != "prj-dest" ||
+		failed.Attributes["tags.environment"] != "test" {
+		t.Fatalf("state after refused tag clear = %+v, want destination project with original tag", failed)
+	}
+	writes := levelWrites(api.take(), true)
+	if len(writes) != 2 || !strings.Contains(writes[0].body, `"id":"prj-dest"`) ||
+		!strings.Contains(writes[1].body, `"tag-bindings":{"data":[]}`) {
+		t.Fatalf("writes = %+v, want move followed by tag clear", writes)
+	}
+
+	api.mu.Lock()
+	api.refuseTagClear = false
+	api.mu.Unlock()
+	finished, diags := levelSDKApply(t, r, meta, failed, cfg)
+	if diags.HasError() || finished.ID != state.ID || finished.Attributes["project_id"] != "prj-dest" ||
+		finished.Attributes["tags.environment"] != "" {
+		t.Fatalf("retry = %+v, diagnostics %v, want destination project without the tag", finished, diags)
+	}
+	for _, req := range levelWrites(api.take(), true) {
+		if strings.Contains(req.body, `"id":"prj-dest"`) {
+			t.Errorf("retry repeated the project move: %+v", req)
+		}
+	}
+	if diff, _, _ := levelSDKPlan(t, r, meta, finished, cfg); diff != nil {
+		t.Errorf("plan after retry = %+v, want empty", diff.Attributes)
+	}
+}
+
 // --- acceptance tests ---
 
 func TestAccStackweaverWorkspace_projectMove(t *testing.T) {
@@ -543,6 +755,89 @@ data "stackweaver_workspace" "test" {
 				Config:           config("b"),
 				ConfigPlanChecks: expectEmptyPlan(),
 			},
+		},
+	})
+}
+
+// TestAccStackweaverWorkspace_projectMoveWithInheritedPools uses two projects with different
+// default pools. The workspace must select the destination pool's binding as it moves.
+func TestAccStackweaverWorkspace_projectMoveWithInheritedPools(t *testing.T) {
+	levelAccPreCheck(t)
+	testAccRunnerPreCheck(t)
+	sourcePool, destPool := testAccAgentPoolFixture(t), testAccAgentPoolFixture(t)
+	org, name := testAccOrganization(), testAccName("ws-move-binding")
+	const ws = "stackweaver_workspace.test"
+	const effective = "data.stackweaver_effective_settings.test"
+
+	config := func(target, tags string) string {
+		return fmt.Sprintf(`
+provider "stackweaver" {
+  organization = %[1]q
+}
+
+locals {
+  pools = {
+    source      = %[2]q
+    destination = %[3]q
+  }
+}
+
+resource "stackweaver_project" "test" {
+  for_each = local.pools
+  name     = "%[4]s-${each.key}"
+}
+
+resource "stackweaver_project_settings" "test" {
+  for_each              = local.pools
+  project_id            = stackweaver_project.test[each.key].id
+  default_execution_mode = "agent"
+  default_agent_pool_id   = each.value
+}
+
+resource "stackweaver_identity_binding" "test" {
+  for_each        = local.pools
+  agent_pool_id   = each.value
+  name            = "%[4]s-${each.key}"
+  mechanism       = "gcp-workload-identity"
+  service_account = "sw-acc-move"
+  reference       = true
+}
+
+resource "stackweaver_workspace" "test" {
+  name                = %[4]q
+  project_id          = stackweaver_project.test[%[5]q].id
+  identity_binding_id = stackweaver_identity_binding.test[%[5]q].id
+  %[6]s
+  depends_on          = [stackweaver_project_settings.test]
+}
+
+data "stackweaver_effective_settings" "test" {
+  object = "workspace"
+  id     = stackweaver_workspace.test.id
+}
+`, org, sourcePool, destPool, name, target, tags)
+	}
+	checkPlacement := func(target, pool string) tfresource.TestCheckFunc {
+		return tfresource.ComposeAggregateTestCheckFunc(
+			tfresource.TestCheckResourceAttrPair(ws, "project_id", fmt.Sprintf("stackweaver_project.test[%q]", target), "id"),
+			tfresource.TestCheckResourceAttrPair(effective, "settings.identity_binding_id.value",
+				fmt.Sprintf("stackweaver_identity_binding.test[%q]", target), "id"),
+			tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.value", pool),
+			tfresource.TestCheckResourceAttr(effective, "settings.agent_pool_id.level", "project"),
+		)
+	}
+	inPlace := tfresource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(ws, plancheck.ResourceActionUpdate)},
+	}
+	const tag = `tags = { environment = "test" }`
+	tfresource.Test(t, tfresource.TestCase{
+		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []tfresource.TestStep{
+			{Config: config("source", ""), Check: checkPlacement("source", sourcePool)},
+			{Config: config("destination", ""), ConfigPlanChecks: inPlace, Check: checkPlacement("destination", destPool)},
+			{Config: config("destination", tag), ConfigPlanChecks: inPlace, Check: tfresource.TestCheckResourceAttr(ws, "tags.environment", "test")},
+			{Config: config("destination", tag), ConfigPlanChecks: expectEmptyPlan()},
 		},
 	})
 }

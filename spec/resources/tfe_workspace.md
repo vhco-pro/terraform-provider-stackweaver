@@ -114,8 +114,11 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Update:** `Workspaces.UpdateByID(id, WorkspaceUpdateOptions)` → `PATCH /workspaces/:id`. Same
   attribute + `vcs-repo` handling. `tag_names` diffs are applied out-of-band via `AddTags`/`RemoveTags`
   (`POST`/`DELETE /workspaces/:id/relationships/tags`). Removing the `vcs_repo` block calls
-  `RemoveVCSConnectionByID`. When the update changes `project_id`, VCS disconnection and
-  `DeleteAllTagBindings` wait until the API accepts the project change.
+  `RemoveVCSConnectionByID`. Changes to `tags` alone trigger an update. When the update changes
+  `project_id` along with execution settings or `identity_binding_id`, one native
+  `PATCH /workspaces/:id` carries the project relationship and the changed execution and binding
+  attributes. The API accepts or refuses them together. Separate writes, including VCS
+  disconnection and `DeleteAllTagBindings`, wait until the API accepts the move.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,
@@ -192,7 +195,7 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Failure after the move:** any error after the move committed (a refused VCS detach, the go-tfe
   update, a later write) names the move ("Stackweaver had already moved workspace <id> to agent pool
   <pool> with identity binding ..."), partial mode is turned off and the workspace is read back, so the
-  saved state holds what Stackweaver has, and a refresh and retry update the rest in place without a
+  saved state holds what Stackweaver has, and a retry updates the rest in place without a
   second move or a replacement (`workspaceFailedAfterMove`). When the read-back fails too, partial
   mode is restored, so the state keeps the prior values and no unapplied planned value, and the error
   says the state may not match and asks for a refresh (`terraform apply -refresh-only`) before a
@@ -247,6 +250,13 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 12. `auto_apply_policy` and `plan_expiry_hours` validate allowed values at plan time, round-trip on
     create, update and import (including `plan_expiry_hours = 0`), keep the server's values with an
     empty plan when omitted or removed from configuration, and surface API refusals cleanly.
+13. A project move and its execution setting changes are accepted or refused together. A move
+    between projects with different default pools can select the destination pool's binding in
+    the same apply.
+14. Adding a key-value tag alone saves it on the workspace. If clearing tags after a move fails, the
+    state shows the destination project and the retained tags. A retry clears the tags.
+15. If enabling auto-apply fails after Stackweaver confirms a restrictive policy, the state shows
+    that policy and both flags disabled. A retry enables the flags.
 
 ## Runtime criterion
 

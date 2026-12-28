@@ -769,24 +769,25 @@ func resourceTFEWorkspaceRead(d *schema.ResourceData, meta interface{}) error {
 func resourceTFEWorkspaceUpdate(d *schema.ResourceData, meta interface{}) error {
 	config := meta.(ConfiguredClient)
 
-	// Stackweaver delta: move the pool and the identity binding together first, so the workspace
-	// never holds a binding its pool does not offer.
-	moved, err := workspacePoolBindingMove(ctx, d, config)
-	if err != nil {
-		return workspaceMoveFailed(d, meta, err)
+	projectMove := ""
+	if d.HasChange("project_id") {
+		projectMove = d.Get("project_id").(string)
 	}
-	if err := resourceTFEWorkspaceUpdateRest(d, meta, moved); err != nil {
-		if moved {
-			return workspaceFailedAfterMove(d, meta, workspaceMoveTarget(d), err)
+
+	// Stackweaver delta: when the project stays put, move the pool and binding together first.
+	var moved bool
+	if projectMove == "" {
+		var err error
+		moved, err = workspacePoolBindingMove(ctx, d, config)
+		if err != nil {
+			return workspaceMoveFailed(d, meta, err)
 		}
-		return err
 	}
-	return nil
+	return resourceTFEWorkspaceUpdateRest(d, meta, projectMove, moved)
 }
 
-// resourceTFEWorkspaceUpdateRest is the update after workspacePoolBindingMove: the go-tfe writes,
-// the native settings the move did not send, and the read-back.
-func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, moved bool) error {
+// resourceTFEWorkspaceUpdateRest handles project moves, the remaining writes and the read-back.
+func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, projectMove string, moved bool) (err error) {
 	config := meta.(ConfiguredClient)
 	id := d.Id()
 
@@ -798,17 +799,26 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	tagBindings := d.Get("tags").(map[string]interface{})
 	clearTagBindings := len(tagBindings) == 0 && !d.Get("ignore_additional_tags").(bool)
 
-	if d.HasChange("name") || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("queue_all_runs") ||
+	moveTarget := ""
+	if moved {
+		moveTarget = workspaceMoveTarget(d)
+	}
+	defer func() {
+		if err != nil && moveTarget != "" {
+			err = workspaceFailedAfterMove(d, meta, moveTarget, err)
+		}
+	}()
+
+	executionChanged := d.HasChanges("operations", "execution_mode", "agent_pool_id")
+	otherChanged := d.HasChange("name") || autoApplyNeedsTFE || autoApplyRunTriggerNeedsTFE || d.HasChange("queue_all_runs") ||
 		d.HasChange("terraform_version") || d.HasChange("working_directory") ||
 		d.HasChange("vcs_repo") || d.HasChange("file_triggers_enabled") ||
 		d.HasChange("trigger_prefixes") || d.HasChange("trigger_patterns") ||
 		d.HasChange("allow_destroy_plan") || d.HasChange("speculative_enabled") ||
-		d.HasChange("operations") || d.HasChange("execution_mode") ||
-		d.HasChange("description") || d.HasChange("agent_pool_id") ||
-		d.HasChange("global_remote_state") || d.HasChange("structured_run_output_enabled") ||
-		d.HasChange("assessments_enabled") || d.HasChange("project_id") ||
-		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") ||
-		(clearTagBindings && d.HasChange("tags")) {
+		d.HasChange("description") || d.HasChange("global_remote_state") ||
+		d.HasChange("structured_run_output_enabled") || d.HasChange("assessments_enabled") ||
+		hasAutoDestroyAtChange(d) || d.HasChange("auto_destroy_activity_duration") || d.HasChange("tags")
+	if executionChanged || otherChanged || d.HasChange("project_id") {
 		autoApplyRunTrigger := d.Get("auto_apply_run_trigger").(bool)
 		if deferRunTrigger {
 			autoApplyRunTrigger = false
@@ -826,10 +836,8 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			WorkingDirectory:           tfe.String(d.Get("working_directory").(string)),
 		}
 
-		if d.HasChange("project_id") {
-			if v, ok := d.GetOk("project_id"); ok && v.(string) != "" {
-				options.Project = &tfe.Project{ID: *tfe.String(v.(string))}
-			}
+		if projectMove != "" {
+			options.Project = &tfe.Project{ID: projectMove}
 		}
 
 		if d.HasChange("assessments_enabled") {
@@ -979,24 +987,45 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 			return nil
 		}
 
-		// Stackweaver can refuse a project move. Wait for it before clearing tags or disconnecting VCS.
-		if options.Project == nil {
+		// Stackweaver delta: validate the destination and its execution settings in one PATCH.
+		combined := false
+		if options.Project != nil {
+			var err error
+			combined, err = workspaceProjectExecutionMove(ctx, d, config, options)
+			if err != nil {
+				return workspaceMoveFailed(d, meta, err)
+			}
+			if combined {
+				moveTarget = "project " + projectMove
+				moved = true
+				options.Project = nil
+				options.ExecutionMode = nil
+				options.AgentPoolID = nil
+				options.Operations = nil
+				options.SettingOverwrites = nil
+			}
+		}
+
+		// Wait for the project move before clearing tags or disconnecting VCS.
+		if projectMove == "" {
 			if err := clearWorkspaceSettings(); err != nil {
 				d.Partial(true)
 				return err
 			}
 		}
-
-		log.Printf("[DEBUG] Update workspace %s", id)
-		_, err := config.Client.Workspaces.UpdateByID(ctx, id, options)
-		if err != nil {
-			d.Partial(true)
-			return fmt.Errorf(
-				"Error updating workspace %s: %w", id, err)
-		}
-		if options.Project != nil {
-			if err := clearWorkspaceSettings(); err != nil {
-				return workspaceFailedAfterMove(d, meta, "project "+options.Project.ID, err)
+		if !combined || otherChanged {
+			log.Printf("[DEBUG] Update workspace %s", id)
+			if _, err := config.Client.Workspaces.UpdateByID(ctx, id, options); err != nil {
+				d.Partial(true)
+				return fmt.Errorf("Error updating workspace %s: %w", id, err)
+			}
+			if options.Project != nil {
+				moveTarget = "project " + projectMove
+			}
+			if projectMove != "" {
+				if err := clearWorkspaceSettings(); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1106,31 +1135,29 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, mo
 	// Stackweaver delta: apply the changed native settings; on update a refusal is an error,
 	// returned after the workspace is read back so state holds what the server has.
 	if err := workspaceNativeUpdate(ctx, d, config, moved); err != nil {
-		if !moved {
-			if resetErr := workspaceResetToPrior(d); resetErr != nil {
-				d.Partial(true)
-				return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
-			}
+		if moveTarget != "" {
+			return err
+		}
+		if resetErr := workspaceResetToPrior(d); resetErr != nil {
+			d.Partial(true)
+			return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
 		}
 		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
-			if !moved {
-				d.Partial(true)
-			}
+			d.Partial(true)
 			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
 		}
 		return err
 	}
 	if _, err := workspaceConfirmAndEnableAutoApply(ctx, d, config, policy, deferAutoApply, deferRunTrigger); err != nil {
-		if !moved {
-			if resetErr := workspaceResetToPrior(d); resetErr != nil {
-				d.Partial(true)
-				return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
-			}
+		if moveTarget != "" {
+			return err
+		}
+		if resetErr := workspaceResetToPrior(d); resetErr != nil {
+			d.Partial(true)
+			return fmt.Errorf("%w; restoring the prior state: %w", err, resetErr)
 		}
 		if readErr := resourceTFEWorkspaceRead(d, meta); readErr != nil {
-			if !moved {
-				d.Partial(true)
-			}
+			d.Partial(true)
 			return fmt.Errorf("%w; reading the workspace back: %w", err, readErr)
 		}
 		return err
@@ -1630,6 +1657,42 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 		keys = append(keys, s.key)
 	}
 	return changed, keys
+}
+
+// workspaceProjectExecutionMove combines the project relationship with any changed execution
+// settings. Omitted settings keep their inheritance so the destination can resolve them.
+func workspaceProjectExecutionMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, options tfe.WorkspaceUpdateOptions) (bool, error) {
+	attrs := map[string]any{}
+	if options.AgentPoolID != nil {
+		attrs["agent-pool-id"] = *options.AgentPoolID
+	}
+	if options.ExecutionMode != nil {
+		attrs["execution-mode"] = *options.ExecutionMode
+	}
+	if options.Operations != nil {
+		attrs["operations"] = *options.Operations
+	}
+	native, _ := workspaceNativeChanges(d, false)
+	if binding, ok := native["identity-binding-id"]; ok {
+		attrs["identity-binding-id"] = binding
+	}
+	if len(attrs) == 0 {
+		return false, nil
+	}
+	if options.SettingOverwrites != nil {
+		attrs["setting-overwrites"] = options.SettingOverwrites
+	}
+	if config.Stackweaver == nil {
+		return false, errNativeUnconfigured
+	}
+	project := options.Project.ID
+	relationships := map[string]any{
+		"project": map[string]any{"data": map[string]string{"type": "projects", "id": project}},
+	}
+	if err := config.Stackweaver.PatchAttributes(ctx, "/workspaces/"+d.Id(), "workspaces", attrs, relationships); err != nil {
+		return false, fmt.Errorf("moving workspace %s to project %s: %w", d.Id(), project, err)
+	}
+	return true, nil
 }
 
 // workspacePoolBindingMove sends one native PATCH carrying the execution mode, the agent pool and
