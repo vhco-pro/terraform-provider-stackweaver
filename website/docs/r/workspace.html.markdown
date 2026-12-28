@@ -144,11 +144,10 @@ tags. This creates exceptional behavior in terraform with respect
 to `tag_names` and is not recommended. This value must be applied before it
 will be used.
 * `tags` - (Optional) A map of key value tags for this workspace.
-* `ignore_additional_tags` - (Optional) Explicitly ignores `tags`
-_not_ defined by config so they will not be overwritten by the configured
-tags. This creates exceptional behavior in terraform with respect
-to `tags` and is not recommended. This value must be applied before it
-will be used.
+* `ignore_additional_tags` - (Optional) Excludes tag keys outside the configuration from the `tags`
+  attribute in Terraform state. With this option enabled, setting `tags = {}` leaves the workspace's
+  tag bindings in place. The tags can still appear in `effective_tags`. Apply this option before
+  relying on it.
 * `terraform_version` - (Optional) The version of Terraform to use for this
   workspace. This can be either an exact version or a
   [version constraint](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)

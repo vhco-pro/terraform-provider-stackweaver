@@ -595,6 +595,43 @@ func TestWorkspaceProjectMoveWithExecutionSettings(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectMoveWithStockSettings(t *testing.T) {
+	api := newWorkspaceProjectMoveAPI("prj-source")
+	meta := startWorkspaceProjectMoveAPI(t, api)
+	r := resourceTFEWorkspace()
+	cfg := workspaceNativeTestConfig(map[string]any{
+		"project_id": "prj-source", "execution_mode": "remote", "auto_apply": true,
+		"ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+	})
+	state, diags := levelSDKApply(t, r, meta, nil, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	api.take()
+
+	cfg["project_id"] = "prj-dest"
+	cfg["execution_mode"] = "local"
+	cfg["auto_apply"] = false
+	moved, diags := levelSDKApply(t, r, meta, state, cfg)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	requests := api.take()
+	writes, native := levelWrites(requests, true), levelWrites(requests, false)
+	if len(writes) != 1 || len(native) != 0 {
+		t.Fatalf("got %d go-tfe writes and %d native writes, want one go-tfe PATCH", len(writes), len(native))
+	}
+	if patch := writes[0]; patch.method != http.MethodPatch || patch.path != "/api/v2/workspaces/ws-1" ||
+		!strings.Contains(patch.body, `"project":{"data":{"type":"projects","id":"prj-dest"}}`) ||
+		!strings.Contains(patch.body, `"execution-mode":"local"`) || !strings.Contains(patch.body, `"auto-apply":false`) {
+		t.Fatalf("write = %+v, want the project, execution mode and auto-apply in the same PATCH", patch)
+	}
+	if moved.ID != state.ID || moved.Attributes["project_id"] != "prj-dest" ||
+		moved.Attributes["execution_mode"] != "local" || moved.Attributes["auto_apply"] != "false" {
+		t.Errorf("state after move = %+v, want destination project, local execution and auto-apply disabled", moved)
+	}
+}
+
 func TestWorkspaceTagOnlyAddition(t *testing.T) {
 	api := newWorkspaceProjectMoveAPI("prj-source")
 	meta := startWorkspaceProjectMoveAPI(t, api)
@@ -685,7 +722,7 @@ func TestAccStackweaverWorkspace_projectMove(t *testing.T) {
 	prjAName := testAccName("prj-move-a")
 	prjBName := testAccName("prj-move-b")
 
-	config := func(target string) string {
+	config := func(target, mode string, autoApply bool) string {
 		return fmt.Sprintf(`
 resource "stackweaver_project" "a" {
   organization = %[1]q
@@ -698,9 +735,11 @@ resource "stackweaver_project" "b" {
 }
 
 resource "stackweaver_workspace" "test" {
-  organization = %[1]q
-  name         = %[4]q
-  project_id   = stackweaver_project.%[5]s.id
+  organization   = %[1]q
+  name           = %[4]q
+  project_id     = stackweaver_project.%[5]s.id
+  execution_mode = %[6]q
+  auto_apply     = %[7]t
 }
 
 data "stackweaver_workspace" "test" {
@@ -708,7 +747,7 @@ data "stackweaver_workspace" "test" {
   name         = stackweaver_workspace.test.name
   depends_on   = [stackweaver_workspace.test]
 }
-`, org, prjAName, prjBName, wsName, target)
+`, org, prjAName, prjBName, wsName, target, mode, autoApply)
 	}
 
 	var originalID string
@@ -717,10 +756,12 @@ data "stackweaver_workspace" "test" {
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				Config: config("a"),
+				Config: config("a", "remote", true),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.a", "id"),
 					tfresource.TestCheckResourceAttrPair(dsAddr, "project_id", "stackweaver_project.a", "id"),
+					tfresource.TestCheckResourceAttr(wsAddr, "execution_mode", "remote"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply", "true"),
 					func(s *terraform.State) error {
 						id, err := testAccStateID(s, wsAddr)
 						if err != nil {
@@ -732,13 +773,15 @@ data "stackweaver_workspace" "test" {
 				),
 			},
 			{
-				Config: config("b"),
+				Config: config("b", "local", false),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate)},
 				},
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.b", "id"),
 					tfresource.TestCheckResourceAttrPair(dsAddr, "project_id", "stackweaver_project.b", "id"),
+					tfresource.TestCheckResourceAttr(wsAddr, "execution_mode", "local"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply", "false"),
 					func(s *terraform.State) error {
 						id, err := testAccStateID(s, wsAddr)
 						if err != nil {
@@ -752,7 +795,7 @@ data "stackweaver_workspace" "test" {
 				),
 			},
 			{
-				Config:           config("b"),
+				Config:           config("b", "local", false),
 				ConfigPlanChecks: expectEmptyPlan(),
 			},
 		},

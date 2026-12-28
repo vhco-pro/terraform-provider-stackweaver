@@ -55,6 +55,8 @@ Top-level attributes (kebab-case wire names in Notes where they differ):
 | `source_name` | string | Optional | no | - | no | requires `source_url`; "Created via <name>" |
 | `source_url` | string | Optional | no | - | no | requires `source_name`; must be http(s) |
 | `tag_names` | set(string) | Optional+Computed | no | - | no | via `AddTags`/`RemoveTags`; lowercase alnum + `:_-`, begin/end alnum |
+| `tags` | map(string) | Optional+Computed | no | - | no | direct key-value tag bindings |
+| `ignore_additional_tags` | bool | Optional | no | `false` | no | excludes unconfigured keys from `tags` in state |
 | `terraform_version` | string | Optional+Computed | no | - | no | exact or constraint |
 | `trigger_prefixes` | list(string) | Optional | no | - | no | conflicts with `trigger_patterns` |
 | `trigger_patterns` | list(string) | Optional | no | - | no | conflicts with `trigger_prefixes` |
@@ -63,7 +65,7 @@ Top-level attributes (kebab-case wire names in Notes where they differ):
 | `force_delete` | bool | Optional | no | `false` | no | force (unsafe) delete on destroy |
 | `resource_count` | int | Computed | - | - | no | returned `0` by Stackweaver |
 | `inherits_project_auto_destroy` | bool | Computed | - | - | no | out of scope (see Divergences) |
-| `effective_tags` | map(string) | Computed | - | - | no | returns `{}` - key-value tag maps out of scope |
+| `effective_tags` | map(string) | Computed | - | - | no | direct and inherited key-value tags |
 
 Native settings:
 
@@ -103,8 +105,8 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   Booleans are `*bool omitempty`, so only configured/known values are sent. `execution_mode` /
   `agent_pool_id` / `operations` each set `setting-overwrites` (`execution-mode` + `agent-pool` = true);
   when none is set the provider sends `setting-overwrites` explicitly `false/false` to defer to
-  project/org defaults. `tag_names` go out as the `tags` **relationship**; `tags` (key-value map, out of
-  scope here) would be `tag-bindings`. `project_id` goes out as the `project` relationship. `vcs-repo`
+  project/org defaults. `tag_names` go out as the `tags` **relationship**. The `tags` map goes out as
+  `tag-bindings`. `project_id` goes out as the `project` relationship. `vcs-repo`
   is a nested attribute object.
 - **Read:** `Workspaces.ReadByIDWithOptions(id, {Include:[effective-tag-bindings]})` →
   `GET /workspaces/:id?include=effective-tag-bindings`, with a fallback to `ReadByID`
@@ -114,11 +116,13 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Update:** `Workspaces.UpdateByID(id, WorkspaceUpdateOptions)` → `PATCH /workspaces/:id`. Same
   attribute + `vcs-repo` handling. `tag_names` diffs are applied out-of-band via `AddTags`/`RemoveTags`
   (`POST`/`DELETE /workspaces/:id/relationships/tags`). Removing the `vcs_repo` block calls
-  `RemoveVCSConnectionByID`. Changes to `tags` alone trigger an update. When the update changes
-  `project_id` along with execution settings or `identity_binding_id`, one native
-  `PATCH /workspaces/:id` carries the project relationship and the changed execution and binding
-  attributes. The API accepts or refuses them together. Separate writes, including VCS
-  disconnection and `DeleteAllTagBindings`, wait until the API accepts the move.
+  `RemoveVCSConnectionByID`. Changes to `tags` alone trigger an update. With
+  `ignore_additional_tags = true`, setting `tags = {}` leaves the bindings on the workspace and
+  removes them from the `tags` state attribute. When `project_id` and `identity_binding_id` both
+  change, one native `PATCH /workspaces/:id` carries the project relationship, the binding and
+  any changed execution settings. A project move with no binding change uses the go-tfe PATCH,
+  which also carries changes to execution settings and `auto_apply`. Separate writes,
+  including VCS disconnection and `DeleteAllTagBindings`, wait until the API accepts the move.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,
@@ -149,9 +153,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 - **Pool and identity binding together:** the API checks the binding a workspace resolves (its own,
   then its project's, then its organization's) against its pool on every save that changes either,
   and accepts both in one request (`checkIdentityBindingOffered` in
-  `backend/internal/api/v2/handlers/terraform/workspaces.go`). When an update whose planned
-  `execution_mode` is `agent` (stored, or set to `agent` in the same apply) changes `agent_pool_id`
-  and `identity_binding_id` together, the provider first sends one native
+  `backend/internal/api/v2/handlers/terraform/workspaces.go`). If `project_id` stays the same and the
+  planned `execution_mode` is `agent`, an update that changes `agent_pool_id` and
+  `identity_binding_id` together first sends one native
   `PATCH /workspaces/:id` with
   `{"data":{"attributes":{"agent-pool-id":"<pool>","execution-mode":"agent","identity-binding-id":"<binding>"},"type":"workspaces"}}`
   (`workspacePoolBindingMove`; `testdata/workspace_gotfe_mode_move.golden` holds go-tfe's bytes when
@@ -165,9 +169,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   default execution settings has a stored mode of `remote` (`core/settings/agentpool.go:38-62`); a
   pool change for it is refused with "agent-pool-id needs execution-mode agent" unless the same
   apply sets `execution_mode = "agent"`, which the move then carries.
-- **Mode and identity binding together:** an update that changes `identity_binding_id` together with
-  a configured `execution_mode` other than `agent` (moving an agent workspace to `remote` while
-  clearing its customer binding, say) sends one native `PATCH /workspaces/:id` with
+- **Mode and identity binding together:** when `project_id` stays the same, an update that changes
+  `identity_binding_id` together with a configured `execution_mode` other than `agent` sends one
+  native `PATCH /workspaces/:id` with
   `{"data":{"attributes":{"execution-mode":"<mode>","identity-binding-id":"<binding>"},"type":"workspaces"}}`
   before the go-tfe update, which then repeats the same mode. Sent apart, the go-tfe mode change is
   refused while the customer binding, which needs its pool, is still selected (`workspaceMoveExecution`,
@@ -193,8 +197,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   `70610744d`). A pool policy edit between the two requests can therefore refuse it with 422 "Workspace
   is not allowed to use this agent pool" or "Workspace is excluded from this agent pool".
 - **Failure after the move:** any error after the move committed (a refused VCS detach, the go-tfe
-  update, a later write) names the move ("Stackweaver had already moved workspace <id> to agent pool
-  <pool> with identity binding ..."), partial mode is turned off and the workspace is read back, so the
+  update, a later write) names the destination project, agent pool or execution mode. For a project
+  move, the message includes "Stackweaver had already moved workspace <id> to project <project>".
+  The provider turns off partial mode and reads the workspace back, so the
   saved state holds what Stackweaver has, and a retry updates the rest in place without a
   second move or a replacement (`workspaceFailedAfterMove`). When the read-back fails too, partial
   mode is restored, so the state keeps the prior values and no unapplied planned value, and the error
@@ -250,9 +255,10 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
 12. `auto_apply_policy` and `plan_expiry_hours` validate allowed values at plan time, round-trip on
     create, update and import (including `plan_expiry_hours = 0`), keep the server's values with an
     empty plan when omitted or removed from configuration, and surface API refusals cleanly.
-13. A project move and its execution setting changes are accepted or refused together. A move
-    between projects with different default pools can select the destination pool's binding in
-    the same apply.
+13. A project move, its execution setting changes and a changed identity binding are accepted or
+    refused together. A move between projects with different default pools can select the destination
+    pool's binding in the same apply. With no binding change, the move, an execution mode change and
+    `auto_apply = false` go in one go-tfe PATCH.
 14. Adding a key-value tag alone saves it on the workspace. If clearing tags after a move fails, the
     state shows the destination project and the retained tags. A retry clears the tags.
 15. If enabling auto-apply fails after Stackweaver confirms a restrictive policy, the state shows
@@ -281,8 +287,6 @@ named agent pool; and a run resolves its execution settings down the
 No wire-shape or value divergence - drop-in with `tfe_workspace` for the implemented surface (client is
 go-tfe-clean). The following upstream attributes are **out of scope** (present in the provider schema
 but not backed by Stackweaver; they are coverage gaps, not wire divergences):
-`auto_destroy_at`, `auto_destroy_activity_duration`, `inherits_project_auto_destroy` (auto-destroy);
-`ssh_key_id` (SSH keys); `remote_state_consumer_ids` (deprecated in TFE; managed via
-`tfe_workspace_settings`); the key-value `tags` map and `ignore_additional_tag_names` /
-`ignore_additional_tags` (only list-form `tag_names` is implemented; `effective_tags` returns `{}`);
-`html_url` and `hyok_enabled`. `resource_count` is returned as `0`.
+`auto_destroy_at`, `auto_destroy_activity_duration`, `inherits_project_auto_destroy`, `ssh_key_id`,
+`remote_state_consumer_ids`, `ignore_additional_tag_names`, `html_url` and `hyok_enabled`.
+Use `tfe_workspace_settings` to manage remote state consumers. `resource_count` is returned as `0`.

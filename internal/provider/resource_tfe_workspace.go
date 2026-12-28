@@ -987,7 +987,7 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 			return nil
 		}
 
-		// Stackweaver delta: validate the destination and its execution settings in one PATCH.
+		// Stackweaver delta: include a changed identity binding in the project move PATCH.
 		combined := false
 		if options.Project != nil {
 			var err error
@@ -1659,10 +1659,15 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 	return changed, keys
 }
 
-// workspaceProjectExecutionMove combines the project relationship with any changed execution
-// settings. Omitted settings keep their inheritance so the destination can resolve them.
+// workspaceProjectExecutionMove sends the project relationship, a changed identity binding and
+// any changed execution settings together. Without a binding change, go-tfe sends the move.
 func workspaceProjectExecutionMove(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, options tfe.WorkspaceUpdateOptions) (bool, error) {
-	attrs := map[string]any{}
+	native, _ := workspaceNativeChanges(d, false)
+	binding, ok := native["identity-binding-id"]
+	if !ok {
+		return false, nil
+	}
+	attrs := map[string]any{"identity-binding-id": binding}
 	if options.AgentPoolID != nil {
 		attrs["agent-pool-id"] = *options.AgentPoolID
 	}
@@ -1671,13 +1676,6 @@ func workspaceProjectExecutionMove(ctx context.Context, d *schema.ResourceData, 
 	}
 	if options.Operations != nil {
 		attrs["operations"] = *options.Operations
-	}
-	native, _ := workspaceNativeChanges(d, false)
-	if binding, ok := native["identity-binding-id"]; ok {
-		attrs["identity-binding-id"] = binding
-	}
-	if len(attrs) == 0 {
-		return false, nil
 	}
 	if options.SettingOverwrites != nil {
 		attrs["setting-overwrites"] = options.SettingOverwrites
@@ -1896,8 +1894,8 @@ func workspaceMoveTarget(d *schema.ResourceData) string {
 	return workspaceMoveDescription(attrs)
 }
 
-// workspaceNativeUpdate applies the native settings whose configured value changed, leaving out
-// the identity binding when bindingSent reports that workspacePoolBindingMove already sent it.
+// workspaceNativeUpdate applies the changed native settings. It skips the identity binding if
+// workspacePoolBindingMove or workspaceProjectExecutionMove already sent it.
 func workspaceNativeUpdate(ctx context.Context, d *schema.ResourceData, config ConfiguredClient, bindingSent bool) error {
 	changed, keys := workspaceNativeChanges(d, false)
 	if bindingSent {
