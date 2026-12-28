@@ -95,8 +95,9 @@ The following arguments are supported:
 * `hostname_var` - (Optional) Address that jobs connect to. An `aws`, `azure` or `gcp` source takes `auto`,
   `public_ip`, `private_ip`, `name` or `dns_name`. Left out, a new source gets what Stackweaver chooses:
   `auto` for those types and `public_ip` for the others. Removing it later keeps the stored value.
-* `instance_filters` - (Optional) JSON array of instance filters. Stackweaver refuses a value on an `aws`,
-  `azure` or `gcp` source: set the filters in `config`, for example `filters` on AWS and GCP.
+* `instance_filters` - (Optional) JSON array of instance filters. Deprecated for `aws`, `azure` and `gcp`
+  sources: Stackweaver refuses a value on those types; set the filters in `config`, for example `filters`
+  on AWS and GCP.
 * `sync_timeout` - (Optional) Sync timeout in seconds, from `0` to `86400`. Defaults to `0`, which
   inherits the timeout of the project, organization or deployment; removing it returns to `0`. A value
   outside the range fails with "sync-timeout must be zero (inherit) or a number of seconds up to 86400

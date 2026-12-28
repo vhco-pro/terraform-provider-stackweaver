@@ -4,24 +4,30 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // TestInventorySourceSyncTimeoutSchema pins D2: sync_timeout defaults to 0 (inherit) and accepts 0
@@ -442,4 +448,293 @@ func TestInventorySourceEnabledValueNeedsVariable(t *testing.T) {
 			t.Errorf("%s: refused = %v, want %v", tc.name, got, tc.refused)
 		}
 	}
+}
+
+// TestInventorySourceAddressAndFilterSchema pins the schema contract for hostname_var and
+// instance_filters: hostname_var has no default so Stackweaver chooses auto on cloud sources and
+// keeps the stored value when left out; instance_filters is marked deprecated for cloud sources
+// and points to config.
+func TestInventorySourceAddressAndFilterSchema(t *testing.T) {
+	var resp fwresource.SchemaResponse
+	NewAnsibleInventorySourceResource().Schema(context.Background(), fwresource.SchemaRequest{}, &resp)
+
+	hv, ok := resp.Schema.Attributes["hostname_var"].(schema.StringAttribute)
+	if !ok {
+		t.Fatalf("hostname_var is missing or not a StringAttribute: %T", resp.Schema.Attributes["hostname_var"])
+	}
+	if !hv.Optional || !hv.Computed || hv.Default != nil {
+		t.Fatalf("hostname_var optional=%v computed=%v default=%v, want optional, computed, no default", hv.Optional, hv.Computed, hv.Default)
+	}
+	if len(hv.PlanModifiers) == 0 {
+		t.Error("hostname_var needs UseStateForUnknown so omitting it plans no change")
+	}
+	for _, token := range []string{"auto", "public_ip", "private_ip", "name", "dns_name"} {
+		if !strings.Contains(hv.Description, token) {
+			t.Errorf("hostname_var description %q does not name %q", hv.Description, token)
+		}
+	}
+
+	filters, ok := resp.Schema.Attributes["instance_filters"].(schema.StringAttribute)
+	if !ok {
+		t.Fatalf("instance_filters is missing or not a StringAttribute: %T", resp.Schema.Attributes["instance_filters"])
+	}
+	lower := strings.ToLower(filters.Description)
+	for _, token := range []string{"deprecated", "aws", "azure", "gcp", "config"} {
+		if !strings.Contains(lower, token) {
+			t.Errorf("instance_filters description %q does not mention %q", filters.Description, token)
+		}
+	}
+}
+
+// TestInventorySourceAddressLifecycle exercises Create and Update on NewAnsibleInventorySourceResource
+// against a fake API: an omitted hostname_var sends nothing and reads back auto, an unrelated update
+// leaves hostname_var, group_by_tag and instance_filters unsent, changing hostname_var sends only the
+// new value, and a 400 refusal on instance_filters reaches the diagnostic with the API's text.
+func TestInventorySourceAddressLifecycle(t *testing.T) {
+	var lastMethod string
+	var lastAttrs map[string]any
+	storedHostname := "auto"
+	refuseFilters := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(body, &doc)
+		lastMethod = req.Method
+		lastAttrs = doc.Data.Attributes
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		if refuseFilters {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"errors":[{"status":"400","title":"Bad Request","detail":"instance-filters is not supported on aws sources; set filters in config"}]}`)
+			return
+		}
+		if v, ok := doc.Data.Attributes["hostname-var"].(string); ok && v != "" {
+			storedHostname = v
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"id":"src-1","type":"inventory-sources","attributes":{
+  "name":"aws-ec2","description":%q,"source-type":"aws","config":{},"update-on-launch":true,
+  "update-cache-timeout":0,"overwrite":false,"overwrite-vars":false,"verbosity":0,
+  "group-by-instance-id":false,"group-by-region":true,"group-by-availability-zone":false,
+  "group-by-tag":"","hostname-var":%q,"instance-filters":"","enabled":true,"sync-timeout":0,
+  "enabled-var":"","enabled-value":"","status":"never_synced","last-sync-at":null,
+  "last-sync-error":"","last-sync-log":"","hosts-count":0
+},"relationships":{"inventory":{"data":{"id":"inv-1","type":"ansible-inventories"}}}}}`,
+			fmt.Sprint(doc.Data.Attributes["description"]), storedHostname)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r := NewAnsibleInventorySourceResource().(*resourceStackweaverAnsibleInventorySource)
+	r.Configure(ctx, fwresource.ConfigureRequest{ProviderData: ConfiguredClient{Stackweaver: c, Organization: "acme"}}, &fwresource.ConfigureResponse{})
+	var sr fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &sr)
+
+	base := map[string]any{
+		"id": updateUnknown{}, "inventory_id": "inv-1", "name": "aws-ec2", "description": "",
+		"source_type": "aws", "config": "{}", "update_on_launch": true, "update_cache_timeout": int64(0),
+		"overwrite": false, "overwrite_vars": false, "verbosity": int64(0),
+		"group_by_instance_id": false, "group_by_region": true, "group_by_availability_zone": false,
+		"group_by_tag": "", "hostname_var": updateUnknown{}, "instance_filters": "", "enabled": true,
+		"sync_timeout": int64(0), "enabled_var": "", "enabled_value": "",
+		"status": updateUnknown{}, "last_sync_at": updateUnknown{}, "last_sync_error": updateUnknown{},
+		"last_sync_log": updateUnknown{}, "hosts_count": updateUnknown{},
+	}
+	createPlan := updateValue(t, sr.Schema, base)
+	createResp := &fwresource.CreateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: createPlan}}
+	r.Create(ctx, fwresource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: sr.Schema, Raw: createPlan},
+		Config: tfsdk.Config{Schema: sr.Schema, Raw: createPlan},
+	}, createResp)
+	if createResp.Diagnostics.HasError() {
+		t.Fatalf("create: %v", createResp.Diagnostics)
+	}
+	if lastMethod != http.MethodPost {
+		t.Fatalf("method = %s, want POST", lastMethod)
+	}
+	for _, k := range []string{"hostname-var", "group-by-tag", "instance-filters"} {
+		if _, sent := lastAttrs[k]; sent {
+			t.Errorf("create sent %s = %v when omitted", k, lastAttrs[k])
+		}
+	}
+	var hv types.String
+	createResp.Diagnostics.Append(createResp.State.GetAttribute(ctx, path.Root("hostname_var"), &hv)...)
+	if hv.ValueString() != "auto" {
+		t.Fatalf("state hostname_var after create = %q, want auto", hv.ValueString())
+	}
+
+	// An unrelated description update leaves hostname-var, group-by-tag and instance-filters unsent.
+	stateValues := map[string]any{}
+	for k, v := range base {
+		stateValues[k] = v
+	}
+	stateValues["id"] = "src-1"
+	stateValues["hostname_var"] = "auto"
+	stateValues["status"] = "never_synced"
+	stateValues["last_sync_at"] = ""
+	stateValues["last_sync_error"] = ""
+	stateValues["last_sync_log"] = ""
+	stateValues["hosts_count"] = int64(0)
+	prior := updateValue(t, sr.Schema, stateValues)
+
+	descValues := map[string]any{}
+	for k, v := range stateValues {
+		descValues[k] = v
+	}
+	descValues["description"] = "updated"
+	descPlan := updateValue(t, sr.Schema, descValues)
+	updResp := &fwresource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: prior}}
+	r.Update(ctx, fwresource.UpdateRequest{
+		State:  tfsdk.State{Schema: sr.Schema, Raw: prior},
+		Plan:   tfsdk.Plan{Schema: sr.Schema, Raw: descPlan},
+		Config: tfsdk.Config{Schema: sr.Schema, Raw: descPlan},
+	}, updResp)
+	if updResp.Diagnostics.HasError() {
+		t.Fatalf("unrelated update: %v", updResp.Diagnostics)
+	}
+	for _, k := range []string{"hostname-var", "group-by-tag", "instance-filters"} {
+		if _, sent := lastAttrs[k]; sent {
+			t.Errorf("unrelated update sent %s = %v", k, lastAttrs[k])
+		}
+	}
+
+	// Changing hostname_var sends only hostname-var and stores private_ip.
+	hvValues := map[string]any{}
+	for k, v := range descValues {
+		hvValues[k] = v
+	}
+	hvValues["hostname_var"] = "private_ip"
+	hvPlan := updateValue(t, sr.Schema, hvValues)
+	updResp2 := &fwresource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: descPlan}}
+	r.Update(ctx, fwresource.UpdateRequest{
+		State:  tfsdk.State{Schema: sr.Schema, Raw: descPlan},
+		Plan:   tfsdk.Plan{Schema: sr.Schema, Raw: hvPlan},
+		Config: tfsdk.Config{Schema: sr.Schema, Raw: hvPlan},
+	}, updResp2)
+	if updResp2.Diagnostics.HasError() {
+		t.Fatalf("hostname_var update: %v", updResp2.Diagnostics)
+	}
+	if lastAttrs["hostname-var"] != "private_ip" || len(lastAttrs) != 1 {
+		t.Errorf("hostname_var update sent %v, want only hostname-var=private_ip", lastAttrs)
+	}
+	updResp2.Diagnostics.Append(updResp2.State.GetAttribute(ctx, path.Root("hostname_var"), &hv)...)
+	if hv.ValueString() != "private_ip" {
+		t.Fatalf("state hostname_var after update = %q, want private_ip", hv.ValueString())
+	}
+
+	// A 400 refusal on instance_filters reaches the diagnostic with the API's message.
+	refuseFilters = true
+	badValues := map[string]any{}
+	for k, v := range base {
+		badValues[k] = v
+	}
+	badValues["instance_filters"] = `[{"Name":"tag:Env","Values":["prod"]}]`
+	badPlan := updateValue(t, sr.Schema, badValues)
+	badResp := &fwresource.CreateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: badPlan}}
+	r.Create(ctx, fwresource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: sr.Schema, Raw: badPlan},
+		Config: tfsdk.Config{Schema: sr.Schema, Raw: badPlan},
+	}, badResp)
+	if !badResp.Diagnostics.HasError() || !strings.Contains(fmt.Sprint(badResp.Diagnostics), "instance-filters is not supported on aws sources; set filters in config") {
+		t.Fatalf("400 diagnostics = %v, want the API's instance-filters refusal", badResp.Diagnostics)
+	}
+}
+
+// TestAccStackweaverAnsibleInventorySource_addressOptions proves hostname_var and instance_filters
+// on a live Stackweaver API: an AWS source without hostname_var reads auto and plans empty, setting
+// hostname_var updates it, removing hostname_var keeps the stored address with an empty plan, and a
+// non-empty instance_filters on an AWS source fails with the API's 400 error.
+func TestAccStackweaverAnsibleInventorySource_addressOptions(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test: set TF_ACC")
+	}
+	testAccStackweaverPreCheck(t)
+	org := testAccOrganization()
+	addr := "stackweaver_ansible_inventory_source.src"
+	config := func(extra string) string {
+		return testAccRunNames(fmt.Sprintf(`
+resource "stackweaver_ansible_inventory" "inv" {
+  organization = %q
+  name         = "tf-acc-src-address-options"
+  type         = "dynamic"
+}
+
+resource "stackweaver_ansible_inventory_source" "src" {
+  inventory_id = stackweaver_ansible_inventory.inv.id
+  name         = "tf-acc-src-address-options"
+  source_type  = "aws"
+%s}
+`, org, extra))
+	}
+	checkAPI := func(want string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id := s.RootModule().Resources[addr].Primary.ID
+			doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/inventory-sources/"+id, nil, os.Getenv("TFE_TOKEN"))
+			if err != nil {
+				return fmt.Errorf("reading the source: %w", err)
+			}
+			if status != http.StatusOK {
+				return fmt.Errorf("reading the source: status %d", status)
+			}
+			if got := testAccAttribute(doc, "hostname-var"); got != want {
+				return fmt.Errorf("API hostname-var = %v, want %q", got, want)
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		Steps: []resource.TestStep{
+			{
+				Config: config(""),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("hostname_var"), knownvalue.StringExact("auto")),
+				},
+				Check: checkAPI("auto"),
+			},
+			{
+				Config: config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				Config: config("  hostname_var = \"private_ip\"\n"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("hostname_var"), knownvalue.StringExact("private_ip")),
+				},
+				Check: checkAPI("private_ip"),
+			},
+			{
+				// Removing hostname_var keeps the stored value and plans no change.
+				Config: config(""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("hostname_var"), knownvalue.StringExact("private_ip")),
+				},
+				Check: checkAPI("private_ip"),
+			},
+			{
+				Config: config("  hostname_var = \"auto\"\n"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("hostname_var"), knownvalue.StringExact("auto")),
+				},
+				Check: checkAPI("auto"),
+			},
+			{
+				Config:      config("  instance_filters = \"[{\\\"Name\\\":\\\"tag:Env\\\",\\\"Values\\\":[\\\"prod\\\"]}]\"\n"),
+				ExpectError: regexp.MustCompile(`(?i)instance[-_]filters|config`),
+			},
+		},
+	})
 }

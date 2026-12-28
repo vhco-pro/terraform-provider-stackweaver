@@ -249,7 +249,7 @@ func (r *resourceStackweaverAnsibleInventorySource) Schema(_ context.Context, _ 
 				},
 			},
 			"instance_filters": schema.StringAttribute{
-				Description: "JSON array of instance filters. Stackweaver refuses a value on an aws, azure or gcp source: set the filters in config.",
+				Description: "JSON array of instance filters. Deprecated for aws, azure and gcp sources: Stackweaver refuses a value on those types; set the filters in config.",
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString(""),
