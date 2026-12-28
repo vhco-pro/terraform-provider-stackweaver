@@ -59,6 +59,18 @@ resource "stackweaver_workspace" "parent" {
 }
 ```
 
+Usage with an auto-apply policy and plan expiry window:
+
+```hcl
+resource "stackweaver_workspace" "guarded" {
+  name              = "guarded-ws"
+  organization      = stackweaver_organization.test-organization.name
+  auto_apply        = true
+  auto_apply_policy = "creates-and-updates"
+  plan_expiry_hours = 48
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -87,7 +99,20 @@ The following arguments are supported:
   state storage only. This value _must not_ be provided if `execution_mode` is
   provided.
 * `organization` - (Optional) Name of the organization. If omitted, organization must be defined in the provider config.
-* `project_id` - (Optional) ID of the project where the workspace should be created.
+* `project_id` - (Optional) ID of the workspace's project. Changing it moves the workspace in place in
+  the Stackweaver release after 5.192.0. The move requires admin permission on both projects.
+  Stackweaver checks for unfinished work and whether the workspace can run in the destination project.
+  You can change `agent_pool_id`, `execution_mode`, or `identity_binding_id` in the same apply.
+  Stackweaver accepts or refuses the move and those settings together. The move also turns off
+  `auto_apply` or `auto_apply_run_trigger` if requested. A tighter `auto_apply_policy` takes effect
+  in the same request when the identity binding changes. Otherwise the provider tightens the policy
+  before the move, and that policy stays in effect if the move fails. The provider enables either
+  flag or loosens the policy only after the move. Policy writes follow the plan, including
+  `lifecycle.ignore_changes`. If the plan changes the policy and the current policy differs from
+  the plan's prior value, the provider stops before writing to the workspace. Create a new plan
+  before applying again. Other separate writes, such as removing all tags or disconnecting VCS,
+  also happen after the move. If a later write fails, the workspace can already be in the
+  destination project.
 * `queue_all_runs` - (Optional) Whether the workspace should start
   automatically performing runs immediately after its creation. Defaults to
   `true`. When set to `false`, runs triggered by a webhook (such as a commit
@@ -126,11 +151,11 @@ tags. This creates exceptional behavior in terraform with respect
 to `tag_names` and is not recommended. This value must be applied before it
 will be used.
 * `tags` - (Optional) A map of key value tags for this workspace.
-* `ignore_additional_tags` - (Optional) Explicitly ignores `tags`
-_not_ defined by config so they will not be overwritten by the configured
-tags. This creates exceptional behavior in terraform with respect
-to `tags` and is not recommended. This value must be applied before it
-will be used.
+* `ignore_additional_tags` - (Optional) Excludes tag keys outside the configuration from the `tags`
+  attribute in Terraform state. With this option enabled, setting `tags = {}` leaves the workspace's
+  tag bindings in place. The tags can still appear in `effective_tags`. When a workspace update
+  sends a nonempty `tags` map, Stackweaver removes direct tags whose keys are absent from that map.
+  Apply this option before relying on it.
 * `terraform_version` - (Optional) The version of Terraform to use for this
   workspace. This can be either an exact version or a
   [version constraint](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)
@@ -154,6 +179,22 @@ reset value.
 * `run_image_id` - (Optional) The ID of the OpenTofu run image the workspace's runs run in. Reset value: `""`.
 * `provider_lock_mode` - (Optional) `readonly` makes the workspace's OpenTofu runs use only the committed `.terraform.lock.hcl`. Reset value: `inherit`, which takes the mode of the project.
 * `identity_binding_id` - (Optional) The ID of the identity binding the workspace's runs use. It must be a binding of the agent pool the workspace runs on. To move the workspace to another pool, change `agent_pool_id` and `identity_binding_id` in the same apply, and set `execution_mode = "agent"` in that apply when the workspace's own `execution_mode` is `remote`, as it is for a workspace that runs on an agent pool through its project's or organization's default execution settings. Moving the workspace out of agent mode, to `remote` for example, while clearing its binding also works in one apply. A new workspace can select its own binding on another pool than the binding its project or organization supplies, as long as that project's or organization's default execution runs on the pool of the binding it supplies. Reset value: `""`.
+
+The following Stackweaver settings need the Stackweaver release after 5.192.0. Leaving one out of the
+configuration keeps the server's value and plans no change. On create, Stackweaver defaults them to
+`all-changes` and `336` hours. Neither setting is inherited from the project.
+
+* `auto_apply_policy` - (Optional) Which plan actions may apply automatically when `auto_apply` or
+  `auto_apply_run_trigger` is enabled.
+
+  * `all-changes` allows every action, including deletes and replacements.
+  * `creates-and-updates` allows only creates and in-place updates.
+  * `creates-only` allows only creates.
+
+  Plans with disallowed actions wait for confirmation. An explicit per-run auto-apply request bypasses
+  the workspace policy.
+
+* `plan_expiry_hours` - (Optional) Hours a plan may wait for confirmation before it is discarded, from `0` to `8760`. `0` disables expiry.
 
 When Stackweaver refuses one of these settings while the workspace is created, the apply still
 creates the workspace and reports the refusal as a warning; the next plan shows the setting as an

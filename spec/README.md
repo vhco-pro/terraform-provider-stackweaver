@@ -104,7 +104,7 @@ backing API and are **not** in v0.1.
 | `tfe_organization_members` | none | spec'd |
 | `tfe_organization_membership` | none | spec'd |
 | `tfe_current_user` | **YES** - `is_service_account` always `false` (no service-account kind yet); Stackweaver adds the platform role `is_site_admin`, `platform_admin_declared` and `can_create_organizations` | spec'd |
-| `tfe_workspace` | none | spec'd |
+| `tfe_workspace` | none for the upstream read; `auto_apply_policy` and `plan_expiry_hours` read natively ([spec](./data-sources/tfe_workspace.md)) | spec'd |
 | `tfe_workspace_ids` | **YES** - `tag_names`/`exclude_tags` match on effective-tag **key** (any value) | spec'd |
 | `tfe_project` | none | spec'd |
 | `tfe_projects` | none | spec'd |

@@ -62,6 +62,13 @@ Against a Stackweaver server older than 5.97.0, pin the provider to `~> 0.3.0`. 
 earlier send the plain JSON bodies those endpoints took before 5.97.0, so a 5.97.0 or later server
 refuses them; use v0.4.0 or later with it.
 
+These work with the Stackweaver release after 5.192.0:
+
+- `auto_apply_policy` and `plan_expiry_hours` on `stackweaver_workspace` (`tfe_workspace`) and its data
+  source. On an older API, the data source leaves both null, and an omitted configuration on the resource
+  plans no change; a configured value is ignored by an older API and shown again on the next plan.
+- changing `project_id` on `stackweaver_workspace` (`tfe_workspace`) moves the workspace in place.
+
 These work with Stackweaver 5.192.0 and later, whose API image is 0.17.273:
 
 - the `stackweaver_vcs_connection` resource for Generic Git connections, and `url`, `public_key`, `verified_at`,

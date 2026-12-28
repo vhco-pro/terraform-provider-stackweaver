@@ -9,6 +9,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -16,13 +17,16 @@ import (
 	"time"
 
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-provider-tfe/internal/provider/helpers"
 )
 
 func dataSourceTFEWorkspace() *schema.Resource {
 	return &schema.Resource{
-		Read: dataSourceTFEWorkspaceRead,
+		// Stackweaver delta: the read is a ReadContext so a failed native settings read can be a
+		// warning (see the native block below).
+		ReadContext: dataSourceTFEWorkspaceReadContext,
 
 		Schema: map[string]*schema.Schema{
 			"name": {
@@ -293,6 +297,19 @@ func dataSourceTFEWorkspace() *schema.Resource {
 				Computed: true,
 				Elem:     &schema.Schema{Type: schema.TypeBool},
 			},
+
+			// Stackweaver delta: native workspace settings (see the native block below).
+			"auto_apply_policy": {
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: "Plan actions that may apply automatically when auto_apply or auto_apply_run_trigger is enabled: all-changes, creates-and-updates or creates-only.",
+			},
+
+			"plan_expiry_hours": {
+				Type:        schema.TypeInt,
+				Computed:    true,
+				Description: "Hours a plan may wait for confirmation before it is discarded. 0 disables expiry.",
+			},
 		},
 	}
 }
@@ -495,3 +512,42 @@ func dataSourceTFEWorkspaceRead(d *schema.ResourceData, meta interface{}) error 
 
 	return nil
 }
+
+// ---------------------------------------------------------------------------
+// Stackweaver delta: native workspace settings
+// ---------------------------------------------------------------------------
+//
+// After the upstream read, the data source reads the workspace's native settings with a native GET
+// of the workspace. When the native read fails, the lookup keeps the workspace, leaves the native
+// attributes unset and returns a warning. On an older API that omits an attribute, it stays unset.
+
+func dataSourceTFEWorkspaceReadContext(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	if err := dataSourceTFEWorkspaceRead(d, meta); err != nil {
+		return diag.FromErr(err)
+	}
+	config := meta.(ConfiguredClient)
+	attrs, err := config.nativeRead(ctx, "/workspaces/"+d.Id())
+	if err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Workspace native settings not read",
+			Detail: fmt.Sprintf("Stackweaver returned workspace %s, but reading its native settings failed: %s. "+
+				"auto_apply_policy and plan_expiry_hours are left unset; the next read tries again.", d.Id(), err),
+		}}
+	}
+	if v, ok := nativeString(attrs, "auto-apply-policy"); ok {
+		if err := d.Set("auto_apply_policy", v); err != nil {
+			return diag.FromErr(err)
+		}
+	}
+	if n, ok := nativeInt(attrs, "plan-expiry-hours"); ok {
+		if err := d.Set("plan_expiry_hours", int(n)); err != nil {
+			return diag.FromErr(err)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// End of the Stackweaver delta
+// ---------------------------------------------------------------------------
