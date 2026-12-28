@@ -1,6 +1,6 @@
 ---
 layout: "stackweaver"
-page_title: "Stackweaver: stackweaver_organization_default_settings
+page_title: "Stackweaver: stackweaver_organization_default_settings"
 description: |-
   Sets the workspace defaults for an organization
 ---
