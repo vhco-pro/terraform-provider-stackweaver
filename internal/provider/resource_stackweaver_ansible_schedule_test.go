@@ -2434,8 +2434,11 @@ resource "stackweaver_ansible_schedule" "s" {
 	}
 	readRunRecord := func(id string) (scheduleRunRecord, error) {
 		doc, status, err := testAccAPIRaw(http.MethodGet, "/ansible/schedules/"+id, nil, token)
-		if err != nil || status != http.StatusOK {
-			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: status %d, %v", id, status, err)
+		if err != nil {
+			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: %w", id, err)
+		}
+		if status != http.StatusOK {
+			return scheduleRunRecord{}, fmt.Errorf("reading schedule %s: status %d", id, status)
 		}
 		rec := scheduleRunRecord{
 			id:             testAccDataString(doc, "id"),
@@ -2659,7 +2662,7 @@ output "schedule_id" {
 
 	// Step 2: store an unsupported legacy key in Stackweaver and refresh into v0 state.
 	const secretKey = "secret_legacy_key"
-	testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = '{"limit":"web","%s":5}'::jsonb where id = '%s'`, secretKey, scheduleID))
+	testAccSlotSQL(t, fmt.Sprintf(`update ansible_schedules set config = jsonb_build_object('limit', 'web', '%s', 5) where id = '%s'`, secretKey, scheduleID))
 	mustRun(dir, directRC, cli, "refresh", "-input=false", "-no-color")
 
 	// Step 3: switch to the current provider and updated configuration; plan must fail the v0
