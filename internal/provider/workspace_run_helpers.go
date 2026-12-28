@@ -16,13 +16,24 @@ import (
 )
 
 func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun bool, currentRetryAttempts int) error {
+	// Stackweaver delta: reject malformed members before the SDK flattens the options.
+	block := "apply"
+	if isDestroyRun {
+		block = "destroy"
+		if err := validateRunOptionCollections(d.GetRawState(), block, false); err != nil {
+			return err
+		}
+	} else if err := validateWorkspaceRunOptionData(d); err != nil {
+		return err
+	}
+
 	runArgs := getRunArgs(d, isDestroyRun)
 	if runArgs == nil {
 		return nil
 	}
 
 	// Stackweaver delta: extract and validate run options before any backoff or API call.
-	runOpts, err := extractWorkspaceRunOptions(runArgs, isDestroyRun)
+	runOpts, err := extractWorkspaceRunOptions(runArgs, block)
 	if err != nil {
 		return err
 	}
@@ -57,7 +68,7 @@ func createWorkspaceRun(d *schema.ResourceData, meta interface{}, isDestroyRun b
 	manualConfirm := runArgs["manual_confirm"].(bool)
 	msg, _ := runArgs["message"].(string)
 
-	run, err := createRun(config.Client, waitForRun, manualConfirm, isDestroyRun, ws, msg, runOpts)
+	run, err := createRun(config, waitForRun, manualConfirm, isDestroyRun, ws, msg, runOpts)
 
 	if err != nil {
 		return err
@@ -155,7 +166,7 @@ func getRunArgs(d *schema.ResourceData, isDestroyRun bool) map[string]interface{
 	return runArgs
 }
 
-func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string, opts workspaceRunOptions) (*tfe.Run, error) {
+func createRun(client ConfiguredClient, waitForRun bool, manualConfirm bool, isDestroyRun bool, ws *tfe.Workspace, message string, opts workspaceRunOptions) (*tfe.Run, error) {
 	// In fire-and-forget mode (waitForRun=false), autoapply is set to !manualConfirm
 	// This should be intuitive, as "manual confirm" is the opposite of "auto apply"
 	//
@@ -175,25 +186,27 @@ func createRun(tfeClient *tfe.Client, waitForRun bool, manualConfirm bool, isDes
 		runConfig.Message = tfe.String(message)
 	}
 
-	// Stackweaver delta: forward non-default run options so stock configs keep identical wire bytes.
-	if len(opts.TargetAddrs) > 0 {
-		runConfig.TargetAddrs = opts.TargetAddrs
-	}
-	if !isDestroyRun && len(opts.ReplaceAddrs) > 0 {
-		runConfig.ReplaceAddrs = opts.ReplaceAddrs
-	}
-	if !opts.Refresh {
-		runConfig.Refresh = tfe.Bool(false)
-	}
-	if !isDestroyRun && opts.RefreshOnly {
-		runConfig.RefreshOnly = tfe.Bool(true)
-	}
-	if len(opts.Variables) > 0 {
-		runConfig.Variables = opts.Variables
-	}
-
 	log.Printf("[DEBUG] Create run for workspace: %s", ws.ID)
-	run, err := tfeClient.Runs.Create(ctx, runConfig)
+	var run *tfe.Run
+	var err error
+	// Stackweaver delta: use the native client when sending non-default options.
+	if len(opts.TargetAddrs) > 0 || len(opts.ReplaceAddrs) > 0 || !opts.Refresh || opts.RefreshOnly || len(opts.Variables) > 0 {
+		if client.Stackweaver == nil {
+			return nil, fmt.Errorf("creating run for workspace %s requires a configured Stackweaver client", ws.ID)
+		}
+		runConfig.TargetAddrs = opts.TargetAddrs
+		runConfig.ReplaceAddrs = opts.ReplaceAddrs
+		runConfig.Variables = opts.Variables
+		if !opts.Refresh {
+			runConfig.Refresh = tfe.Bool(false)
+		}
+		if opts.RefreshOnly {
+			runConfig.RefreshOnly = tfe.Bool(true)
+		}
+		run, err = client.Stackweaver.CreateRun(ctx, runConfig)
+	} else {
+		run, err = client.Client.Runs.Create(ctx, runConfig)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error creating run for workspace %s: %w", ws.ID, err)
 	}
@@ -585,64 +598,75 @@ type workspaceRunOptions struct {
 	Variables    []*tfe.RunVariable
 }
 
-func extractWorkspaceRunOptions(runArgs map[string]interface{}, isDestroyRun bool) (workspaceRunOptions, error) {
+func extractWorkspaceRunOptions(runArgs map[string]interface{}, block string) (workspaceRunOptions, error) {
 	opts := workspaceRunOptions{
 		Refresh: true,
 	}
 	if v, ok := runArgs["refresh"].(bool); ok {
 		opts.Refresh = v
 	}
-	if !isDestroyRun {
+	var err error
+	if block == "apply" {
 		if v, ok := runArgs["refresh_only"].(bool); ok {
 			opts.RefreshOnly = v
 		}
 		if opts.RefreshOnly && !opts.Refresh {
 			return workspaceRunOptions{}, fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
 		}
-		opts.ReplaceAddrs = stringSliceFromInterface(runArgs["replace_addrs"])
-	}
-	opts.TargetAddrs = stringSliceFromInterface(runArgs["target_addrs"])
-	opts.Variables = runVariablesFromInterface(runArgs["variables"])
-	return opts, nil
-}
-
-func stringSliceFromInterface(raw interface{}) []string {
-	items, ok := raw.([]interface{})
-	if !ok || len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if s, ok := item.(string); ok {
-			out = append(out, s)
+		opts.ReplaceAddrs, err = runOptionAddresses(runArgs["replace_addrs"], "apply.0.replace_addrs")
+		if err != nil {
+			return workspaceRunOptions{}, err
 		}
 	}
-	if len(out) == 0 {
-		return nil
+	opts.TargetAddrs, err = runOptionAddresses(runArgs["target_addrs"], block+".0.target_addrs")
+	if err != nil {
+		return workspaceRunOptions{}, err
 	}
-	return out
+	opts.Variables, err = runOptionVariables(runArgs["variables"], block+".0.variables")
+	return opts, err
 }
 
-func runVariablesFromInterface(raw interface{}) []*tfe.RunVariable {
+func runOptionAddresses(raw interface{}, path string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s must be a list of strings", path)
+	}
+	var out []string
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok || s == "" {
+			return nil, fmt.Errorf("%s must contain non-empty strings", path)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func runOptionVariables(raw interface{}, path string) ([]*tfe.RunVariable, error) {
+	if raw == nil {
+		return nil, nil
+	}
 	m, ok := raw.(map[string]interface{})
-	if !ok || len(m) == 0 {
-		return nil
+	if !ok {
+		return nil, fmt.Errorf("%s must be a map of strings", path)
 	}
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := make([]*tfe.RunVariable, 0, len(keys))
+	var out []*tfe.RunVariable
 	for _, k := range keys {
-		if v, ok := m[k].(string); ok {
-			out = append(out, &tfe.RunVariable{Key: k, Value: v})
+		v, ok := m[k].(string)
+		if !ok {
+			return nil, fmt.Errorf("%s must contain non-null strings", path)
 		}
+		out = append(out, &tfe.RunVariable{Key: k, Value: v})
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------

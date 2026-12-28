@@ -25,6 +25,7 @@ import (
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-provider-tfe/internal/stackweaver"
 )
 
 // workspaceRunRequest records one request the fake runs API received.
@@ -34,7 +35,7 @@ type workspaceRunRequest struct {
 	body   string
 }
 
-// workspaceRunAPI serves one workspace (ws-1 in organization acme) and its runs to go-tfe.
+// workspaceRunAPI serves one workspace (ws-1 in organization acme) and its runs.
 type workspaceRunAPI struct {
 	mu            sync.Mutex
 	requests      []workspaceRunRequest
@@ -273,7 +274,11 @@ func startWorkspaceRunAPI(t *testing.T, api *workspaceRunAPI) ConfiguredClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ConfiguredClient{Client: tfeClient, Organization: "acme"}
+	native, err := stackweaver.NewClient(stackweaver.Config{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ConfiguredClient{Client: tfeClient, Organization: "acme", Stackweaver: native}
 }
 
 // buildCtyValue converts Go maps/slices/primitives (and explicit cty.Value) into a cty.Value
@@ -617,6 +622,76 @@ func TestWorkspaceRunOptionsPlanAndApplyValidation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRunOptionsCollectionMembers(t *testing.T) {
+	api := &workspaceRunAPI{}
+	meta := startWorkspaceRunAPI(t, api)
+
+	for _, tc := range []struct {
+		block, option string
+		value         cty.Value
+	}{
+		{"apply", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"apply", "replace_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"apply", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
+		{"destroy", "target_addrs", cty.ListVal([]cty.Value{cty.NullVal(cty.String)})},
+		{"destroy", "variables", cty.MapVal(map[string]cty.Value{"example": cty.NullVal(cty.String)})},
+	} {
+		path := tc.block + ".0." + tc.option
+		t.Run(path, func(t *testing.T) {
+			_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
+				"workspace_id": "ws-1",
+				tc.block: []map[string]any{{
+					"manual_confirm": false,
+					tc.option:        tc.value,
+				}},
+			})
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("plan error = %v, want an error naming %s", err, path)
+			}
+		})
+	}
+
+	t.Run("unknown members can resolve after planning", func(t *testing.T) {
+		_, _, err := workspaceRunPlan(t, meta, nil, map[string]any{
+			"workspace_id": "ws-1",
+			"destroy": []map[string]any{{
+				"manual_confirm": false,
+				"target_addrs":   cty.ListVal([]cty.Value{cty.UnknownVal(cty.String)}),
+				"variables":      cty.MapVal(map[string]cty.Value{"example": cty.UnknownVal(cty.String)}),
+			}},
+		})
+		if err != nil {
+			t.Fatalf("plan with unknown members: %v", err)
+		}
+	})
+
+	t.Run("legacy state with null target cannot start a destroy", func(t *testing.T) {
+		r := resourceTFEWorkspaceRun()
+		raw := buildCtyValue(t, r.CoreConfigSchema().ImpliedType(), map[string]any{
+			"id":           "destroy-only",
+			"workspace_id": "ws-1",
+			"destroy": []map[string]any{{
+				"manual_confirm": false,
+				"wait_for_run":   false,
+				"target_addrs":   cty.ListVal([]cty.Value{cty.NullVal(cty.String)}),
+			}},
+		})
+		state, err := r.ShimInstanceStateFromValue(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, diags := r.Apply(context.Background(), state, &sdkterraform.InstanceDiff{
+			Destroy: true, RawState: raw,
+		}, meta)
+		if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "destroy.0.target_addrs") {
+			t.Errorf("destroy diagnostics = %v, want an error naming destroy.0.target_addrs", diags)
+		}
+		if reqs := api.take(); len(reqs) != 0 {
+			t.Errorf("invalid destroy sent %d API requests", len(reqs))
+		}
+	})
+}
+
 func TestWorkspaceRunOptionsMuxedProviderSchema(t *testing.T) {
 	server, err := testAccMuxedProviders["tfe"]()
 	if err != nil {
@@ -673,6 +748,7 @@ func TestWorkspaceRunOptionsWirePayloads(t *testing.T) {
 	t.Run("defaults keep stock wire bytes", func(t *testing.T) {
 		api := &workspaceRunAPI{}
 		meta := startWorkspaceRunAPI(t, api)
+		meta.Stackweaver = nil
 
 		state, diags := workspaceRunApply(t, meta, nil, map[string]any{
 			"workspace_id": "ws-1",
@@ -1209,11 +1285,10 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			want:   "setting run variables requires permission to write workspace variables",
 		},
 		{
-			// go-tfe maps all 404 responses to tfe.ErrResourceNotFound ("resource not found").
 			name:   "404 workspace or route not found",
 			status: http.StatusNotFound,
 			detail: "workspace ws-1 was not found",
-			want:   "resource not found",
+			want:   "workspace ws-1 was not found",
 		},
 		{
 			name:   "409 workspace locked",
@@ -1232,6 +1307,12 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 			status: http.StatusUnprocessableEntity,
 			detail: "No run was created, because it asks for options that are not supported yet: target-addrs (-target).",
 			want:   "No run was created, because it asks for options that are not supported yet: target-addrs (-target).",
+		},
+		{
+			name:   "422 variable error echoes the expression and its value",
+			status: http.StatusUnprocessableEntity,
+			detail: fmt.Sprintf("invalid run variable api_key: %q (evaluated as %s)", secretCanary, secretCanary),
+			want:   "invalid run variable api_key: [redacted] (evaluated as [redacted])",
 		},
 	}
 
@@ -1258,11 +1339,14 @@ func TestWorkspaceRunOptionsAPIRefusals(t *testing.T) {
 				t.Fatalf("status %d produced no error", tc.status)
 			}
 			msg := fmt.Sprint(diags)
+			if strings.Contains(msg, secretCanary) {
+				t.Fatal("error leaked variable value")
+			}
 			if !strings.Contains(msg, tc.want) {
 				t.Errorf("error %q does not contain %q", msg, tc.want)
 			}
-			if strings.Contains(msg, secretCanary) {
-				t.Errorf("error %q leaked variable value", msg)
+			if !strings.Contains(msg, fmt.Sprintf("API error %d", tc.status)) {
+				t.Errorf("error %q does not include HTTP status %d", msg, tc.status)
 			}
 		})
 	}
@@ -1286,69 +1370,105 @@ func TestAccStackweaverWorkspaceRun_runOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = tfeClient.Workspaces.DeleteByID(ctx, ws.ID)
+		if err := tfeClient.Workspaces.DeleteByID(ctx, ws.ID); err != nil {
+			t.Errorf("deleting run options workspace: %v", err)
+		}
 	})
-	_ = createAndUploadConfigurationVersion(t, ws, tfeClient, "test-fixtures/basic-config")
+	cv := createAndUploadConfigurationVersion(t, ws, tfeClient, "test-fixtures/workspace-run-options")
 
 	const name = "stackweaver_workspace_run.test"
-	var firstRunID string
+	const refreshName = "stackweaver_workspace_run.refresh_only"
+	var firstRunID, firstTargetID, otherID string
 
-	config := func(applyExtra string) string {
+	config := func(refresh, refreshOnly bool) string {
 		return fmt.Sprintf(`
 resource "stackweaver_workspace_run" "test" {
   workspace_id = %q
 
   apply {
     manual_confirm = false
-    %s
+    refresh        = %t
+    refresh_only   = %t
+    target_addrs   = ["terraform_data.target"]
+    variables = {
+      example = jsonencode("hello")
+    }
+  }
+
+  destroy {
+    manual_confirm = false
+    refresh        = false
+    target_addrs   = ["terraform_data.target"]
+    variables = {
+      example = jsonencode("hello")
+    }
   }
 }
-`, ws.ID, applyExtra)
+`, ws.ID, refresh, refreshOnly)
 	}
 
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
+		CheckDestroy: func(_ *terraform.State) error {
+			runs, err := tfeClient.Runs.List(ctx, ws.ID, &tfe.RunListOptions{Operation: string(tfe.RunOperationDestroy)})
+			if err != nil {
+				return err
+			}
+			if len(runs.Items) != 1 {
+				return fmt.Errorf("wanted one destroy run, got %d", len(runs.Items))
+			}
+			run := runs.Items[0]
+			if !run.IsDestroy || run.Status != tfe.RunApplied {
+				return fmt.Errorf("destroy run %s ended with status %s", run.ID, run.Status)
+			}
+			ids, _, err := workspaceRunOptionsState(tfeClient, ws.ID)
+			if err != nil {
+				return err
+			}
+			if len(ids) != 1 || otherID == "" || ids["other"] != otherID {
+				return fmt.Errorf("targeted destroy did not leave only the original unrelated resource")
+			}
+			return nil
+		},
 		Steps: []tfresource.TestStep{
 			{
-				Config: config(`
-    refresh      = false
-    target_addrs = ["null_resource.foo"]
-    variables = {
-      example = "\"hello\""
-    }
-`),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
-					tfresource.TestCheckResourceAttr(name, "apply.0.refresh", "false"),
-					tfresource.TestCheckResourceAttr(name, "apply.0.target_addrs.0", "null_resource.foo"),
-					func(s *terraform.State) error {
-						id, err := testAccStateID(s, name)
-						if err != nil {
-							return err
-						}
-						firstRunID = id
-						return nil
-					},
-				),
+				Config: config(false, false),
+				Check: func(s *terraform.State) error {
+					var err error
+					firstRunID, err = testAccStateID(s, name)
+					if err != nil {
+						return err
+					}
+					run, err := tfeClient.Runs.Read(ctx, firstRunID)
+					if err != nil {
+						return err
+					}
+					if run.Status != tfe.RunApplied || run.Refresh {
+						return fmt.Errorf("targeted run %s ended with status %s and refresh=%t", run.ID, run.Status, run.Refresh)
+					}
+					if run.ConfigurationVersion == nil || run.ConfigurationVersion.ID != cv.ID {
+						return fmt.Errorf("targeted run %s did not use the uploaded configuration", run.ID)
+					}
+					ids, example, err := workspaceRunOptionsState(tfeClient, ws.ID)
+					if err != nil {
+						return err
+					}
+					firstTargetID = ids["target"]
+					if len(ids) != 1 || firstTargetID == "" || example != "hello" {
+						return fmt.Errorf("wanted only the target in workspace state and the run variable in its output")
+					}
+					return nil
+				},
 			},
 			{
-				Config: config(`
-    refresh      = false
-    target_addrs = ["null_resource.foo"]
-    variables = {
-      example = "\"hello\""
-    }
-`),
+				Config: config(false, false),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
 			{
-				// Changing a run option alone updates state without starting a new run.
-				Config: config(`
-    refresh      = true
-    refresh_only = true
-`),
+				Config: config(true, false),
 				Check: func(s *terraform.State) error {
 					id, err := testAccStateID(s, name)
 					if err != nil {
@@ -1361,12 +1481,100 @@ resource "stackweaver_workspace_run" "test" {
 				},
 			},
 			{
-				Config: config(`
-    refresh      = false
-    refresh_only = true
-`),
+				Config:      config(false, true),
 				ExpectError: regexp.MustCompile(`refresh_only.*refresh`),
+			},
+			{
+				Config: config(true, false) + `
+resource "stackweaver_workspace_run" "replace" {
+  workspace_id = stackweaver_workspace_run.test.workspace_id
+
+  apply {
+    manual_confirm = false
+    replace_addrs  = ["terraform_data.target"]
+    variables = {
+      example = jsonencode("hello")
+    }
+  }
+}
+`,
+				Check: func(_ *terraform.State) error {
+					ids, _, err := workspaceRunOptionsState(tfeClient, ws.ID)
+					if err != nil {
+						return err
+					}
+					otherID = ids["other"]
+					if otherID == "" || ids["target"] == "" || ids["target"] == firstTargetID {
+						return fmt.Errorf("wanted a new target ID and the unrelated resource in workspace state")
+					}
+					return nil
+				},
+			},
+			{
+				Config: config(true, false) + `
+resource "stackweaver_workspace_run" "refresh_only" {
+  workspace_id = stackweaver_workspace_run.test.workspace_id
+
+  apply {
+    manual_confirm = false
+    refresh_only   = true
+    variables = {
+      example = jsonencode("hello")
+    }
+  }
+}
+`,
+				Check: func(s *terraform.State) error {
+					id, err := testAccStateID(s, refreshName)
+					if err != nil {
+						return err
+					}
+					run, err := tfeClient.Runs.Read(ctx, id)
+					if err != nil {
+						return err
+					}
+					if !run.RefreshOnly || run.Status != tfe.RunPlannedAndFinished {
+						return fmt.Errorf("refresh-only run %s ended with status %s and refresh-only=%t", run.ID, run.Status, run.RefreshOnly)
+					}
+					return nil
+				},
 			},
 		},
 	})
+}
+
+func workspaceRunOptionsState(client *tfe.Client, workspaceID string) (map[string]string, string, error) {
+	version, err := client.StateVersions.ReadCurrent(ctx, workspaceID)
+	if err != nil {
+		return nil, "", err
+	}
+	body, err := client.StateVersions.Download(ctx, version.DownloadURL)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var state struct {
+		Outputs map[string]struct {
+			Value string
+		}
+		Resources []struct {
+			Type      string
+			Name      string
+			Instances []struct {
+				Attributes struct {
+					ID string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		return nil, "", err
+	}
+	ids := make(map[string]string)
+	for _, resource := range state.Resources {
+		if resource.Type == "terraform_data" && len(resource.Instances) == 1 {
+			ids[resource.Name] = resource.Instances[0].Attributes.ID
+		}
+	}
+	return ids, state.Outputs["example"].Value, nil
 }

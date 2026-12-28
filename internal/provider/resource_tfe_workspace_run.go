@@ -120,6 +120,9 @@ func resourceTFEWorkspaceRunDelete(d *schema.ResourceData, meta interface{}) err
 
 func resourceTFEWorkspaceRunUpdate(d *schema.ResourceData, meta interface{}) error {
 	// Stackweaver delta: refuse late-resolved invalid run-option combinations before saving state.
+	if err := validateWorkspaceRunOptionData(d); err != nil {
+		return err
+	}
 	if err := validateWorkspaceRunApplyOptions(d); err != nil {
 		return err
 	}
@@ -209,7 +212,7 @@ func workspaceRunBlockSchema(isApply bool) *schema.Resource {
 		Type:        schema.TypeList,
 		Optional:    true,
 		Elem:        &schema.Schema{Type: schema.TypeString},
-		Description: "Resource or module addresses to target in the run. Only those objects and their dependencies are planned and applied. Needs the Stackweaver release after 5.192.0.",
+		Description: "Resource or module addresses to target in the run. Only those objects and their dependencies are planned and applied. An empty list means the run is untargeted. Needs the Stackweaver release after 5.192.0.",
 	}
 	r.Schema["refresh"] = &schema.Schema{
 		Type:        schema.TypeBool,
@@ -244,6 +247,11 @@ func workspaceRunBlockSchema(isApply bool) *schema.Resource {
 func workspaceRunCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
 	raw := diff.GetRawConfig()
 	if raw != cty.NilVal && !raw.IsNull() {
+		for _, block := range []string{"apply", "destroy"} {
+			if err := validateRunOptionCollections(raw, block, true); err != nil {
+				return err
+			}
+		}
 		return validateWorkspaceRunRawConfig(raw)
 	}
 	applyArgs, ok := diff.GetOk("apply")
@@ -268,6 +276,63 @@ func workspaceRunCustomizeDiff(_ context.Context, diff *schema.ResourceDiff, _ i
 	}
 	if refreshOnly && !refresh {
 		return fmt.Errorf("apply.0.refresh_only cannot be true when apply.0.refresh is false")
+	}
+	return nil
+}
+
+func validateWorkspaceRunOptionData(d *schema.ResourceData) error {
+	for _, raw := range []cty.Value{d.GetRawConfig(), d.GetRawPlan()} {
+		for _, block := range []string{"apply", "destroy"} {
+			if err := validateRunOptionCollections(raw, block, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateRunOptionCollections(raw cty.Value, block string, allowUnknown bool) error {
+	if raw == cty.NilVal || raw.IsNull() || !raw.IsKnown() {
+		return nil
+	}
+	blocks := raw.GetAttr(block)
+	if blocks.IsNull() || (blocks.IsKnown() && blocks.LengthInt() == 0) {
+		return nil
+	}
+	if !blocks.IsKnown() {
+		if allowUnknown {
+			return nil
+		}
+		return fmt.Errorf("%s must be known before starting or saving a run", block)
+	}
+	options := blocks.Index(cty.NumberIntVal(0))
+	if options.IsNull() {
+		return nil
+	}
+	for _, name := range []string{"target_addrs", "replace_addrs", "variables"} {
+		if !options.Type().HasAttribute(name) {
+			continue
+		}
+		value := options.GetAttr(name)
+		if value.IsNull() {
+			continue
+		}
+		path := block + ".0." + name
+		if !value.IsKnown() {
+			if allowUnknown {
+				continue
+			}
+			return fmt.Errorf("%s must be known before starting or saving a run", path)
+		}
+		for it := value.ElementIterator(); it.Next(); {
+			_, member := it.Element()
+			if !member.IsKnown() && allowUnknown {
+				continue
+			}
+			if member.IsNull() || !member.IsKnown() || !member.Type().Equals(cty.String) {
+				return fmt.Errorf("%s must contain non-null strings known before starting or saving a run", path)
+			}
+		}
 	}
 	return nil
 }
@@ -319,7 +384,7 @@ func validateWorkspaceRunApplyOptions(d *schema.ResourceData) error {
 	if !ok {
 		return nil
 	}
-	_, err := extractWorkspaceRunOptions(block, false)
+	_, err := extractWorkspaceRunOptions(block, "apply")
 	return err
 }
 

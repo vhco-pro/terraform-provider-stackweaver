@@ -241,7 +241,7 @@ destroyed.
 Both `apply` and `destroy` blocks support:
 
 * `target_addrs` - (Optional) List of resource or module addresses to target in the run. Only those
-  objects and their dependencies are planned and applied.
+  objects and their dependencies are planned and applied. An empty list queues an untargeted run.
 * `refresh` - (Optional) Whether to refresh state before planning. Set to `false` to skip the
   refresh. Defaults to `true`.
 * `variables` - (Optional, Sensitive) Map of run-specific Terraform input variables, where each

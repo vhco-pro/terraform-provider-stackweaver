@@ -23,13 +23,9 @@ existing runs API - there is no by-id `workspace-runs` endpoint.
 ## Client approach
 
 `go-tfe-clean`. The upstream resource (legacy SDKv2,
-`internal/provider/resource_tfe_workspace_run.go:73` + `workspace_run_helpers.go`) is pure client-side
-orchestration over the `go-tfe` `Runs` service (`Runs.Create`, `Runs.Read`, `Runs.Apply`); the nested
-`apply {}` / `destroy {}` blocks are all **provider-side** poll/confirm/retry tuning that never reach
-the wire. Stackweaver accepts stock go-tfe `RunCreateOptions` / `RunApplyOptions` unchanged - no
-wrapper. Making it work end-to-end required closing three server-side run-create gaps (see wire
-contract); each fix helps *every* go-tfe caller, not just this resource, and none change the wire the
-provider sends.
+`internal/provider/resource_tfe_workspace_run.go` and `workspace_run_helpers.go`) orchestrates
+runs through the `go-tfe` `Runs` service. The nested `apply {}` and `destroy {}` blocks also accept
+Stackweaver run options. The native client sends those options when the provider queues a run.
 
 ## Schema
 
@@ -46,7 +42,7 @@ provider sends.
 | `apply/destroy.retry_backoff_min` | int | Optional | no | `1` | no | provider-side (seconds) |
 | `apply/destroy.retry_backoff_max` | int | Optional | no | `30` | no | provider-side (seconds) |
 | `apply/destroy.wait_for_run` | bool | Optional | no | `true` | no | provider-side: poll to completion; `false` = fire-and-forget (relies on server-side `auto-apply`) |
-| `apply/destroy.target_addrs` | list(string) | Optional | no | - | no | resource or module addresses sent as `target-addrs` (needs the Stackweaver release after 5.192.0) |
+| `apply/destroy.target_addrs` | list(string) | Optional | no | - | no | resource or module addresses sent as `target-addrs`; an empty list queues an untargeted run (needs the Stackweaver release after 5.192.0) |
 | `apply.replace_addrs` | list(string) | Optional | no | - | no | apply only; resource instance addresses sent as `replace-addrs` (needs the Stackweaver release after 5.192.0) |
 | `apply/destroy.refresh` | bool | Optional | no | `true` | no | sent as `refresh: false` when `false`; omitted when `true` (needs the Stackweaver release after 5.192.0) |
 | `apply.refresh_only` | bool | Optional | no | `false` | no | apply only; sent as `refresh-only: true` when `true`, omitted when `false`; refused at plan time with `refresh = false` (needs the Stackweaver release after 5.192.0) |
@@ -54,26 +50,27 @@ provider sends.
 
 ## Wire contract
 
-- **Create (apply block):** `Runs.Create(RunCreateOptions{Workspace, Message?, TargetAddrs?, ReplaceAddrs?, Refresh?, RefreshOnly?, Variables?})` -> `POST /runs`, then
-  poll `Runs.Read(id)` -> `GET /runs/:id` until `planned`, confirm via `Runs.Apply(id)` ->
-  `POST /runs/:id/actions/apply`, then poll to `applied`/`errored`. Non-default run options are
-  forwarded on stock `go-tfe` `RunCreateOptions` (`target-addrs`, `replace-addrs`, `refresh: false`,
-  `refresh-only: true`, `variables` sorted by key as `[{"key","value"}]`). Leaving options at their
-  defaults omits them so unmodified configurations send identical wire bytes and keep working on older
-  APIs. Standard go-tfe **`auto-apply`** and **`plan-only`** wire attrs are honored server-side (a
-  plain go-tfe run resolves to an applyable `plan-and-apply`).
+- **Create (apply block):** Queue the run with `POST /runs`. The native client sends non-default run
+  options as `target-addrs`, `replace-addrs`, `refresh: false`, `refresh-only: true` and `variables`
+  (sorted by key as `[{"key","value"}]`). If all options are omitted or at their defaults, the
+  provider keeps using stock `go-tfe` `Runs.Create`, with the same request as before. In wait mode,
+  the provider polls via `Runs.Read`, confirms the run via `Runs.Apply` when needed, and waits for
+  completion. With `replace_addrs` set, plan errors can still trigger retries. Apply errors return
+  the failed run ID and stop retries.
 - **Create (destroy block, on resource delete):** same, with `IsDestroy: true` -> `is-destroy` on the
   wire, plus any configured `target-addrs`, `refresh: false`, and `variables`. `replace_addrs` and
   `refresh_only` are absent from the `destroy` schema because Stackweaver refuses them on destroy runs.
-- **Plan-time validation:** `apply.0.refresh_only = true` together with `apply.0.refresh = false` is
-  refused at plan time (and at apply/update time before any API call if unknown at plan).
+- **Validation:** The plan refuses null list or map members and `apply.0.refresh_only = true` with
+  `apply.0.refresh = false`. Options unknown during planning must resolve before they are stored
+  or used to start a run. A destroy run with malformed options in state is refused before contacting
+  the API.
 - **Read:** for an apply resource, `Runs.Read(id)` -> `GET /runs/:id`; a destroy-only resource has no
   server object to read (returns without touching state). Read does not overwrite configured block
   options or `variables` (whose values are never returned by the API), so state keeps the configured
   values and re-plans are empty. No `workspace-runs` endpoint exists.
-- **Update:** validates `apply` options and is otherwise a no-op (changing block options alone updates
+- **Update:** validates the block options and is otherwise a no-op (changing block options alone updates
   state without starting a new run).
-- **Delete:** starts a destroy run via the same `Runs.Create`/poll/confirm flow.
+- **Delete:** starts a destroy run via the same create, poll and confirm flow.
 - **JSON:API type:** `runs`. Server-side compatibility fixes this resource depends on:
   `resolveRunOperation` binds go-tfe's real `auto-apply`+`plan-only` (the non-standard `operation` /
   `auto-apply-after-plan` bindings remain as **additive fallbacks** for the frontend, not what the
@@ -96,9 +93,10 @@ Concrete, testable - the `implement` pipeline generates fixture assertions from 
    `POST /runs/:id/actions/apply`, and the run reaches `applied` (does not hang at `planned`).
 7. `wait_for_run = false, manual_confirm = false` fire-and-forget: the run auto-applies server-side via
    `auto-apply:true` and does not hang at `planned`.
-8. Creating a run with `target_addrs`, `replace_addrs`, `refresh = false`, `refresh_only = true`, and
-   `variables` sends the matching run-create attributes, keeps configured values in state across
-   refresh (with an empty follow-up plan), and does not start a new run when changed alone.
+8. A normal run with `target_addrs`, `replace_addrs`, `refresh = false` and `variables` sends those
+   attributes. A separate refresh-only run sends `refresh-only: true` and uses the default refresh
+   behavior. Configured values survive a state refresh with an empty follow-up plan. Changing only
+   those values updates state without starting a run.
 9. `apply { refresh_only = true, refresh = false }` fails at plan time before contacting the API.
 
 ## Runtime criterion
@@ -120,9 +118,8 @@ reaches `applied`. The apply-and-wait confirmation and the destroy path both exe
 
 ## Divergences from upstream / TFE
 
-None for stock `apply {}` / `destroy {}` usage: when run options are omitted or left at their defaults,
-the resource sends the same `go-tfe` bytes as upstream. `target_addrs`, `replace_addrs`, `refresh`,
-`refresh_only`, and `variables` are Stackweaver extensions over stock `go-tfe` `RunCreateOptions`
-(needing the Stackweaver release after 5.192.0). `allow_empty_apply` is still not exposed on this
-resource. `variables` values are never read back by the API and stay in Terraform state; setting them
-requires workspace variables write permission (Stackweaver answers 403 without it).
+When run options are omitted or left at their defaults, the resource sends the same `go-tfe` bytes
+as upstream. Setting `target_addrs`, `replace_addrs`, `refresh`, `refresh_only` or `variables`
+to a non-default value needs the Stackweaver release after 5.192.0. The API never returns variable
+values. Terraform keeps them in state. Setting run variables requires workspace variables write
+permission (Stackweaver answers 403 without it).
