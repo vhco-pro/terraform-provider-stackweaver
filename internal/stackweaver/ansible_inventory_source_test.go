@@ -5,6 +5,7 @@ package stackweaver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,7 +149,18 @@ func TestInventorySourceAddressAndFilterWire(t *testing.T) {
 		}
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	const rejectedFilter = `[{"Name":"tag:Env","Values":["prod"]}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var doc struct {
+			Data struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&doc); err != nil || doc.Data.Attributes["instance-filters"] != rejectedFilter {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"type":"inventory-sources","id":"src1"}}`))
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.api+json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"errors":[{"status":"400","title":"Bad Request","detail":"instance-filters is not supported on aws sources; set filters in config"}]}`))
@@ -159,7 +171,7 @@ func TestInventorySourceAddressAndFilterWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = NewAnsibleInventorySourcesService(errClient).Create(context.Background(), AnsibleInventorySourceCreateOptions{
-		InventoryID: "inv", Name: "aws", Type: "aws", InstanceFilters: `[{"Name":"tag:Env","Values":["prod"]}]`,
+		InventoryID: "inv", Name: "aws", Type: "aws", InstanceFilters: strPtr(rejectedFilter),
 	})
 	if err == nil || !strings.Contains(err.Error(), "instance-filters is not supported on aws sources; set filters in config") {
 		t.Fatalf("400 error = %v, want API detail preserved", err)

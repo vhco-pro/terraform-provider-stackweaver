@@ -46,12 +46,12 @@ envelope (confirm exact keys against the handler at implement time).
 | `overwrite` | bool | Optional+Computed | no | `false` | no | remove source-owned hosts/groups the provider no longer reports (AWX parity) |
 | `overwrite_vars` | bool | Optional+Computed | no | `false` | no | replace host vars wholesale on sync (false = merge) |
 | `verbosity` | int | Optional+Computed | no | `0` | no | 0 to 4, adds `-v..-vvvv` to `ansible-inventory` |
-| `group_by_instance_id` | bool | Optional+Computed | no | `false` | no | |
-| `group_by_region` | bool | Optional+Computed | no | `true` | no | |
-| `group_by_availability_zone` | bool | Optional+Computed | no | `false` | no | |
-| `group_by_tag` | string | Optional | no | `""` | no | tag key to group by (e.g. `Environment`) |
+| `group_by_instance_id` | bool | Optional+Computed | no | server default | no | keeps the stored value when omitted |
+| `group_by_region` | bool | Optional+Computed | no | server default | no | keeps the stored value when omitted |
+| `group_by_availability_zone` | bool | Optional+Computed | no | server default | no | keeps the stored value when omitted |
+| `group_by_tag` | string | Optional+Computed | no | server default | no | tag key to group by (e.g. `Environment`), kept when omitted |
 | `hostname_var` | string | Optional+Computed | no | chosen by the platform: `auto` for `aws`, `azure` and `gcp`, else `public_ip` | no | the address jobs connect to; left out, it keeps its stored value |
-| `instance_filters` | string | Optional | no | `""` | no | JSON array of filters; deprecated for `aws`, `azure` and `gcp` sources (the API answers 400 for a value on those types; set filters in `config`) |
+| `instance_filters` | string | Optional+Computed | no | server default | no | JSON array of filters, kept when omitted. For `aws`, `azure` and `gcp` sources the API refuses nonempty filters here. Set filters in `config`. |
 | `enabled` | bool | Optional+Computed | no | `true` | no | disabled sources reject sync |
 | `sync_timeout` | int | Optional+Computed | no | `0` | no | `sync-timeout`; seconds, 0 to 86400 (the API's range); a value outside it is refused with the API's sentence "sync-timeout must be zero (inherit) or a number of seconds up to 86400 (24 hours)", at plan when known, otherwise at apply in create and update before any request; 0 inherits from the project, organization or deployment; removing it from configuration sends 0 |
 | `run_image_id` | string (uuid) | Optional | no | - (inherit) | no | `run-image-id`; the source's own Ansible run image. Not Computed: null inherits, a value set outside Terraform shows as drift; the API's 422 (another organization's image, a `tofu` image) reaches the diagnostic An explicit `""` fails at plan (the API would read it as a clear and the read would return null); removing the argument inherits.; an id in another spelling of the same UUID (uppercase, say) is kept as configured, since Stackweaver answers in lowercase |
@@ -108,8 +108,10 @@ Concrete, testable. The `implement` pipeline generates the fixture assertions fr
 3. Omitted defaults settle server-side: `update_on_launch=true`, `group_by_region=true`,
    `hostname_var="auto"` on an `aws`, `azure` or `gcp` source, `verbosity=0`, `overwrite=false`, `overwrite_vars=false`,
    `update_cache_timeout=0`, `enabled=true`.
-4. Updating `description`/`config`/`enabled`/grouping flags applies in place; changing `inventory_id`
-   or `source_type` forces recreate.
+4. Updating `description`, `config`, `enabled` or grouping flags applies in place. Changing `inventory_id`
+   or `source_type` replaces the source. Omitting grouping and filter arguments keeps the stored values
+   and plans no change, including after a provider upgrade. The API receives explicitly configured
+   changes, including `false` or `""`.
 5. Setting then clearing `credential_id` (to `""`) round-trips: after clear, the read response carries
    no `relationships.credential`.
 6. Setting `enabled_var` and `enabled_value`, removing the value and then both: after each step the API

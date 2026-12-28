@@ -119,7 +119,7 @@ func (r *resourceStackweaverAnsibleHost) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"inventory_id": schema.StringAttribute{
-				Description: "ID of the owning inventory. Changing it to another inventory forces a new host, which removes the host's group memberships; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing host, a value unknown at plan fails at plan, because it would replace the host and drop its group memberships even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
+				Description: "ID of the owning inventory. Moving to a VCS or constructed inventory fails at plan. Changing it to another eligible inventory forces a new host, which removes the host's group memberships; another spelling of the same inventory UUID known at plan does not, and state keeps the configured spelling. For an existing host, a value unknown at plan fails at plan, because it would replace the host and drop its group memberships even when it resolves to the same inventory: take it from a value known at plan. A first create may use a value only known during apply.",
 				Required:    true,
 				// Two spellings of one inventory UUID are the same inventory: only another inventory
 				// replaces the host, as for groups (#69).
@@ -450,7 +450,7 @@ func hostUnknownInventoryError(state, plan types.String) string {
 		"to move the host, give the destination's id as a known value."
 }
 
-// ModifyPlan refuses an existing host's inventory_id that is unknown at plan (hostUnknownInventoryError).
+// ModifyPlan checks that a move has a known destination that accepts manual hosts.
 func (r *resourceStackweaverAnsibleHost) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -463,6 +463,10 @@ func (r *resourceStackweaverAnsibleHost) ModifyPlan(ctx context.Context, req res
 	}
 	if msg := hostUnknownInventoryError(state, plan); msg != "" {
 		resp.Diagnostics.AddAttributeError(path.Root("inventory_id"), "Inventory id unknown at plan", msg)
+		return
+	}
+	if inventoryChangeReplaces(state, plan) {
+		checkAnsibleMoveDestination(ctx, r.config.Stackweaver, plan, &resp.Diagnostics)
 	}
 }
 

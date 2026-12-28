@@ -65,6 +65,13 @@ resource "stackweaver_ansible_inventory_source" "aws" {
 }
 ```
 
+## Keeping existing grouping and filters
+
+Omitting a `group_by_*` argument or `instance_filters` lets Stackweaver choose the value for a new
+source. For an existing source, omitting or removing one of these arguments keeps the stored
+value and gives an empty plan for that argument. Earlier providers reset removed arguments to
+their defaults. Set an argument explicitly to change its value.
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -87,17 +94,20 @@ The following arguments are supported:
 * `overwrite_vars` - (Optional) Replace host vars wholesale on sync (`false` = merge). Defaults to
   `false`.
 * `verbosity` - (Optional) Verbosity 0-4, adds `-v`..`-vvvv` to `ansible-inventory`. Defaults to `0`.
-* `group_by_instance_id` - (Optional) Group discovered hosts by instance ID. Defaults to `false`.
-* `group_by_region` - (Optional) Group discovered hosts by region. Defaults to `true`.
-* `group_by_availability_zone` - (Optional) Group discovered hosts by availability zone. Defaults to
-  `false`.
-* `group_by_tag` - (Optional) Tag key to group discovered hosts by (for example `Environment`).
+* `group_by_instance_id` - (Optional) Group discovered hosts by instance ID. Stackweaver defaults
+  this to `false` on a new source.
+* `group_by_region` - (Optional) Group discovered hosts by region. Stackweaver defaults this to
+  `true` on a new source.
+* `group_by_availability_zone` - (Optional) Group discovered hosts by availability zone.
+  Stackweaver defaults this to `false` on a new source.
+* `group_by_tag` - (Optional) Tag key to group discovered hosts by, such as `Environment`. Set
+  `""` to clear it.
 * `hostname_var` - (Optional) Address that jobs connect to. An `aws`, `azure` or `gcp` source takes `auto`,
   `public_ip`, `private_ip`, `name` or `dns_name`. Left out, a new source gets what Stackweaver chooses:
   `auto` for those types and `public_ip` for the others. Removing it later keeps the stored value.
-* `instance_filters` - (Optional) JSON array of instance filters. Deprecated for `aws`, `azure` and `gcp`
-  sources: Stackweaver refuses a value on those types; set the filters in `config`, for example `filters`
-  on AWS and GCP.
+* `instance_filters` - (Optional) JSON array of instance filters. Set `""` to clear stored filters.
+  Deprecated for `aws`, `azure` and `gcp` sources. Stackweaver refuses nonempty filters on those types.
+  Set the filters in `config`, for example with `filters` on AWS and GCP.
 * `sync_timeout` - (Optional) Sync timeout in seconds, from `0` to `86400`. Defaults to `0`, which
   inherits the timeout of the project, organization or deployment; removing it returns to `0`. A value
   outside the range fails with "sync-timeout must be zero (inherit) or a number of seconds up to 86400

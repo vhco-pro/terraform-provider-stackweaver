@@ -70,10 +70,11 @@ the inventory, and an update sends only the attributes the plan changed. Removin
 setting `parent_id = ""`, fails at plan, because the API cannot detach a group in place, and an
 in-place update so refused keeps the group under its parent; a Stackweaver follow-up would lift that.
 Moving a group to another inventory replaces it, so leaving its parent out there makes it top-level,
-in an inventory that accepts manual groups (static or dynamic, not VCS or constructed); the plan cannot
-check the destination, so a refused move deletes the old group first and the docs tell operators to
-check the destination, the parent and that the name is free there before moving, and to record
-the source group's host memberships and child groups, which even a successful move drops. Group
+in an inventory that accepts manual groups. The plan reads the destination type once per move and
+refuses VCS or constructed destinations for both groups and hosts. Check the destination parent and
+available names before moving a group. If the create fails during apply, Terraform's default order
+has already deleted the original group. Even a successful move drops the group's host memberships
+and child links. Group
 names are held to 1 to 255 characters and malformed group ids fail at plan; group ids are compared
 by UUID, so a case-only edit is not a move, an existing group's inventory id or an existing schedule's
 own target unknown at plan fails at
@@ -646,10 +647,8 @@ spelling (R-25 F-04). The move succeeds only when the destination accepts manual
 groups and any parent belongs to it: Stackweaver refuses a group created in a VCS or constructed
 inventory, and a parent of another inventory with "parent group not found" (`checkHandMadeWrite`,
 `checkParentGroup`, `core/services/ansible/inventory.go:302-318,508-551` at `70610744d`). The plan
-cannot see the destination's type or the parent's inventory without reading the API, so it checks
-neither; a refused move in the default order has already deleted the old group, and the schema
-description, the spec and the group page tell operators to check the destination's type and the parent
-before moving a group (R-21 F-01). The destination must also not hold a group of the same name, which
+reads the destination inventory and refuses a move into either type. If the API refuses a parent
+during apply, the default order has already deleted the old group. The destination must also not hold a group of the same name, which
 Stackweaver refuses with "a group named ... already exists in this inventory" (`DuplicateNameError`,
 `inventory.go:508-535` at `70610744d`); the plan cannot check that either, so the same docs add the
 name to the operator's checks (R-22 F-01). A group name must be 1 to 255 Unicode code points

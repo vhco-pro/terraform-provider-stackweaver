@@ -495,3 +495,25 @@ func TestNotFoundNeedsAnErrorDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIErrorIncludesDistinctDetails(t *testing.T) {
+	const answer = `{"errors":[
+		{"code":"launch-value-refused","title":"Conflict","detail":"The template does not prompt for limit."},
+		{"code":"inventory-busy","detail":"The template does not prompt for tags.","meta":{"value":"private-value"}},
+		{"detail":"The template does not prompt for limit."},
+		{"title":"Conflict"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+	c, waits := newRetryTestClient(t, srv)
+	_, err := c.do(t.Context(), http.MethodPatch, "/ansible/schedules/s1", nil)
+	want := "stackweaver: API error 409: The template does not prompt for limit.\nThe template does not prompt for tags."
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+	if len(*waits) != 0 {
+		t.Errorf("retried %d times, want none because only the first code controls retries", len(*waits))
+	}
+}
