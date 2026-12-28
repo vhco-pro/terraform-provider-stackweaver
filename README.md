@@ -98,7 +98,9 @@ The Ansible run settings work with Stackweaver 5.143.0 and later, whose API imag
 `identity_binding_id` on `stackweaver_ansible_inventory`, `registry` credentials, the typed launch
 values and tracking attributes of `stackweaver_ansible_schedule` and its `inventory_sync` type, and
 the busy retry of `stackweaver_ansible_host` and `stackweaver_ansible_group`. That release carries
-inventory sync schedules and orders host and group edits against inventory syncs.
+inventory sync schedules, orders host and group edits against inventory syncs, and is required for
+the changed-only updates of `stackweaver_ansible_host` and `stackweaver_ansible_group` to keep
+another writer's fields.
 
 The playbook snapshot commit attributes work with Stackweaver 5.150.0 and later, whose API image is
 0.17.157: `cached_commit_subject`, `cached_commit_author` and `snapshot_current` on

@@ -27,13 +27,13 @@ resource in `internal/provider/resource_stackweaver_vcs_connection.go`.
 | Attribute | Type | Req/Opt/Computed | ForceNew | Default | Sensitive | Notes |
 |-----------|------|------------------|----------|---------|-----------|-------|
 | `organization`, `vcs_provider`, `name`, `url`, `auth_method` | string | Required | yes | - | no | The API cannot update these fields in place. A trailing slash is ignored when comparing URLs. `name` is `account_name` on the wire. |
-| `username` | string | Optional+Computed | - | `git` with `token` | no | |
+| `username` | string | Optional+Computed | - | `git` on create with `token` | no | Removing it from the configuration keeps the stored value. To restore the default, set `username = "git"`. |
 | `token`, `private_key`, `passphrase` | string | Optional | - | - | write-only | sent on create and when `credential_version` changes |
 | `credential_version` | int | Optional | - | - | no | Local. Required when setting `generate_key = false` with a private key on an imported SSH connection. |
-| `generate_key` | bool | Optional+Computed | `false` to `true` | `false`; null after an import | no | the API stages a generated key on an update, so turning it on replaces |
+| `generate_key` | bool | Optional+Computed | `false` to `true` | `false`; null after an import | no | the API stages a generated key on an update, so changing a known `false` to `true` replaces; setting `true` on an imported connection (null in state) does not replace or generate a key and records `true` locally when nothing else changes |
 | `known_hosts` | string | Optional+Computed | - | built-in keys of four hosts | no | compared by marker, type and key |
-| `ca_certificate` | string | Optional | - | - | no | compared by certificate; removal sends null |
-| `test_repository` | string | Optional | - | - | no | Required when creating without a generated key and when updating connection settings. The provider omits it when creating a connection that generates its key. |
+| `ca_certificate` | string | Optional | - | - | no | The configured bundle keeps its spelling on read when the certificates match. Editing the bundle, including a PEM comment, can trigger a connection test. Removal sends null. |
+| `test_repository` | string | Optional | - | - | no | Must remain configured unless `generate_key = true`, even when no remote settings change, and required when updating connection settings with `generate_key = true`. The provider omits it when creating a connection that generates its key; changing it alone runs no connection test. |
 | `id`, `public_key`, `verified_at` | string | Computed | - | - | no | `verified_at` is null until a test passed |
 | `capabilities` | list(string) | Computed | - | - | no | |
 
