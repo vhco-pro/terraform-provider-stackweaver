@@ -799,7 +799,21 @@ func resourceTFEWorkspaceUpdateRest(d *schema.ResourceData, meta interface{}, pr
 	var enableAfterMove tfe.WorkspaceUpdateOptions
 	tighterPolicy := ""
 	if projectMove != "" {
-		tighterPolicy = workspaceTighterAutoApplyPolicy(d, policy)
+		previous, planned := workspaceAutoApplyPolicyChange(d)
+		if planned != "" {
+			attrs, err := config.nativeRead(ctx, "/workspaces/"+id)
+			if err != nil {
+				d.Partial(true)
+				return fmt.Errorf("reading auto_apply_policy before moving workspace %s: %w", id, err)
+			}
+			current, _ := nativeString(attrs, "auto-apply-policy")
+			if current != previous {
+				d.Partial(true)
+				return fmt.Errorf("workspace %s auto_apply_policy changed from %q to %q since planning. Create a new plan before applying",
+					id, previous, current)
+			}
+			tighterPolicy = workspaceTighterAutoApplyPolicy(previous, planned)
+		}
 	}
 	tagBindings := d.Get("tags").(map[string]interface{})
 	clearTagBindings := len(tagBindings) == 0 && !d.Get("ignore_additional_tags").(bool)
@@ -1572,25 +1586,29 @@ func resourceTFEWorkspaceCreateContext(ctx context.Context, d *schema.ResourceDa
 	return append(diags, diag.FromErr(workspaceNativeRead(ctx, d, config))...)
 }
 
-// workspaceRestrictiveAutoApplyPolicy returns the configured auto_apply_policy when it narrows
-// automatic applies beyond all-changes (creates-and-updates or creates-only).
-func workspaceRestrictiveAutoApplyPolicy(d *schema.ResourceData) (string, bool) {
-	v, ok := levelConfigured(d.GetRawConfig(), "auto_apply_policy")
-	if !ok {
-		return "", false
+// workspaceAutoApplyPolicyChange returns the prior policy and the planned policy to write.
+// Terraform can retain the prior policy in the plan even when raw configuration differs.
+func workspaceAutoApplyPolicyChange(d *schema.ResourceData) (previous, planned string) {
+	old, _ := d.GetChange("auto_apply_policy")
+	previous, _ = old.(string)
+	value, _ := levelConfigured(d.GetRawPlan(), "auto_apply_policy")
+	planned, _ = value.(string)
+	if planned == previous {
+		planned = ""
 	}
-	policy, _ := v.(string)
-	if policy == "" || policy == "all-changes" {
-		return "", false
-	}
-	return policy, true
+	return previous, planned
 }
 
 // workspaceDeferredAutoApply reports whether auto_apply or auto_apply_run_trigger must stay
 // disabled until a restrictive auto_apply_policy is confirmed on the server.
 func workspaceDeferredAutoApply(d *schema.ResourceData, create bool) (policy string, deferAutoApply, deferRunTrigger bool) {
-	policy, ok := workspaceRestrictiveAutoApplyPolicy(d)
-	if !ok {
+	if create {
+		value, _ := levelConfigured(d.GetRawConfig(), "auto_apply_policy")
+		policy, _ = value.(string)
+	} else {
+		_, policy = workspaceAutoApplyPolicyChange(d)
+	}
+	if policy == "" || policy == "all-changes" {
 		return "", false, false
 	}
 	if create {
@@ -1602,9 +1620,6 @@ func workspaceDeferredAutoApply(d *schema.ResourceData, create bool) (policy str
 			deferRunTrigger = true
 		}
 		return policy, deferAutoApply, deferRunTrigger
-	}
-	if oldPolicy, _ := d.GetChange("auto_apply_policy"); fmt.Sprint(oldPolicy) == policy {
-		return "", false, false
 	}
 	if d.HasChange("auto_apply") {
 		oldAuto, newAuto := d.GetChange("auto_apply")
@@ -1658,14 +1673,20 @@ func workspaceConfirmAndEnableAutoApply(ctx context.Context, d *schema.ResourceD
 }
 
 // workspaceNativeChanges returns the native attributes to PATCH, by wire key, and the setting
-// names they come from: on create every setting the configuration sets, on update those whose
-// configured value differs from state. The values come from the raw configuration, so a
-// configured reset to "", which the plan holds as known after apply, is sent as "".
+// names they come from. On update, use the planned change for auto_apply_policy. Other values
+// come from raw configuration, so a configured reset to "" is sent as "".
 func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any, []string) {
 	raw := d.GetRawConfig()
 	changed := map[string]any{}
 	var keys []string
 	for _, s := range workspaceNativeSettings {
+		if !create && s.key == "auto_apply_policy" {
+			if _, policy := workspaceAutoApplyPolicyChange(d); policy != "" {
+				changed[s.wire] = policy
+				keys = append(keys, s.key)
+			}
+			continue
+		}
 		v, ok := levelConfigured(raw, s.key)
 		if !ok {
 			continue
@@ -1682,11 +1703,9 @@ func workspaceNativeChanges(d *schema.ResourceData, create bool) (map[string]any
 	return changed, keys
 }
 
-func workspaceTighterAutoApplyPolicy(d *schema.ResourceData, policy string) string {
-	old, _ := d.GetChange("auto_apply_policy")
-	previous, _ := old.(string)
+func workspaceTighterAutoApplyPolicy(previous, policy string) string {
 	policies := []string{"all-changes", "creates-and-updates", "creates-only"}
-	if policy != "" && slices.Index(policies, policy) > slices.Index(policies, previous) {
+	if rank := slices.Index(policies, policy); rank > 0 && rank > slices.Index(policies, previous) {
 		return policy
 	}
 	return ""

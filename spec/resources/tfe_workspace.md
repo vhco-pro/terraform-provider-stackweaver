@@ -125,6 +125,8 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   change, the go-tfe PATCH moves the workspace, updates execution settings and turns off either flag
   if requested. A native PATCH applies a tighter policy before that go-tfe move. Enabling either flag,
   loosening the policy, disconnecting VCS and `DeleteAllTagBindings` wait until the API accepts the move.
+  Before a move with a planned policy change, a native GET checks the current policy against the
+  plan's prior value. A mismatch stops the apply before any workspace write and requires a new plan.
 - **Delete:** default is **safe-delete** - `Workspaces.SafeDeleteByID(id)` →
   `POST /workspaces/:id/actions/safe-delete` (gated on `permissions.can-force-delete` being present in
   the response, which Stackweaver advertises as `true`). With `force_delete = true`,
@@ -132,6 +134,7 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
   still manages resources.
 - **Native settings:** after the go-tfe create or update, one native `PATCH /workspaces/:id` (JSON:API
   type `workspaces`) carries the remaining configured native settings whose value differs from state.
+  Updates to `auto_apply_policy` use the planned change, including the effect of `lifecycle.ignore_changes`.
   Every read follows the go-tfe read with a native `GET /workspaces/:id`.
   The create is a `CreateContext`: after it, a refused native PATCH is a warning naming the settings
   and the state holds the values read back, so the workspace is never tainted; on update it is an
@@ -263,7 +266,9 @@ VCS repo block (`vcs_repo { ... }`, `TypeList` MaxItems=1; sent as the `vcs-repo
     when requested, even if a later workspace update fails. A tighter policy is applied in the move
     PATCH when the binding changes. With no binding change, a tighter policy must succeed before the
     go-tfe move PATCH. If the move fails, the state shows the tighter policy in the source project.
-    Enabling either flag or loosening the policy happens after the move.
+    Enabling either flag or loosening the policy happens after the move. A move respects
+    `lifecycle.ignore_changes` for `auto_apply_policy`. When the plan changes the policy and the live
+    policy differs from the plan's prior value, the apply stops before any workspace write.
 14. Adding a key-value tag alone saves it on the workspace. If clearing tags after a move fails, the
     state shows the destination project and the retained tags. A retry clears the tags.
 15. If enabling auto-apply fails after Stackweaver confirms a restrictive policy, the state shows

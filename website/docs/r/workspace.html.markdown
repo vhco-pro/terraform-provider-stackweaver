@@ -107,9 +107,12 @@ The following arguments are supported:
   `auto_apply` or `auto_apply_run_trigger` if requested. A tighter `auto_apply_policy` takes effect
   in the same request when the identity binding changes. Otherwise the provider tightens the policy
   before the move, and that policy stays in effect if the move fails. The provider enables either
-  flag or loosens the policy only after the move. Other separate writes, such as removing all tags
-  or disconnecting VCS, also happen after the move. If a later write fails, the workspace can
-  already be in the destination project.
+  flag or loosens the policy only after the move. Policy writes follow the plan, including
+  `lifecycle.ignore_changes`. If the plan changes the policy and the current policy differs from
+  the plan's prior value, the provider stops before writing to the workspace. Create a new plan
+  before applying again. Other separate writes, such as removing all tags or disconnecting VCS,
+  also happen after the move. If a later write fails, the workspace can already be in the
+  destination project.
 * `queue_all_runs` - (Optional) Whether the workspace should start
   automatically performing runs immediately after its creation. Defaults to
   `true`. When set to `false`, runs triggered by a webhook (such as a commit

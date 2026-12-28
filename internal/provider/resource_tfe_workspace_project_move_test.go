@@ -18,6 +18,7 @@ import (
 
 	"github.com/hashicorp/go-cty/cty"
 	tfe "github.com/hashicorp/go-tfe"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -774,6 +775,96 @@ func TestWorkspaceProjectMoveAutoApplyPolicy(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectMoveAppliesPlannedAutoApplyPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		priorPolicy string
+		planPolicy  string
+		rawPolicy   string
+		livePolicy  string
+	}{
+		{
+			name:        "ignore configured loosening",
+			priorPolicy: "creates-only", planPolicy: "creates-only", rawPolicy: "all-changes",
+		},
+		{
+			name:        "refuse stale plan before tightening",
+			priorPolicy: "all-changes", planPolicy: "creates-and-updates", rawPolicy: "creates-and-updates",
+			livePolicy: "creates-only",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newWorkspaceProjectMoveAPI("prj-source")
+			meta := startWorkspaceProjectMoveAPI(t, api)
+			r := resourceTFEWorkspace()
+			cfg := workspaceNativeTestConfig(map[string]any{
+				"project_id": "prj-source", "auto_apply": true, "auto_apply_policy": tc.priorPolicy,
+				"ignore_additional_tags": true, "auto_destroy_at": "2099-01-01T00:00:00Z",
+			})
+			state, diags := levelSDKApply(t, r, meta, nil, cfg)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			api.take()
+
+			cfg["project_id"], cfg["auto_apply_policy"] = "prj-dest", tc.planPolicy
+			planDiff, planState, _ := levelSDKPlan(t, r, meta, state, cfg)
+			if planDiff == nil {
+				t.Fatal("expected a project move in the plan")
+			}
+			ty := r.CoreConfigSchema().ImpliedType()
+			planned, err := planState.MergeDiff(planDiff).AttrsAsObjectValue(ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior, err := state.AttrsAsObjectValue(ty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// With ignore_changes Terraform retains the prior policy in the plan
+			// and still sends the original configuration when applying it.
+			cfg["auto_apply_policy"] = tc.rawPolicy
+			applyCtx := context.Background()
+			diff, err := schema.DiffFromValues(applyCtx, prior, planned, levelConfigValue(t, r, cfg), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantProject, wantPolicy := "prj-dest", tc.planPolicy
+			if tc.livePolicy != "" {
+				api.mu.Lock()
+				api.native["auto-apply-policy"] = tc.livePolicy
+				api.refuseMoveStatus = http.StatusForbidden
+				api.refuseMoveErrors = []map[string]any{{"status": "403", "title": "Forbidden", "detail": "project move was refused"}}
+				api.mu.Unlock()
+				wantProject, wantPolicy = "prj-source", tc.livePolicy
+			}
+
+			got, diags := r.Apply(applyCtx, state, diff, meta)
+			api.mu.Lock()
+			project, policy := api.projectID, api.native["auto-apply-policy"]
+			api.mu.Unlock()
+			if project != wantProject || policy != wantPolicy {
+				t.Errorf("server project and policy = %s, %q, want %s, %q", project, policy, wantProject, wantPolicy)
+			}
+			for _, req := range api.take() {
+				if req.method == http.MethodPatch && (tc.livePolicy != "" || strings.Contains(req.body, `"auto-apply-policy"`)) {
+					t.Errorf("unexpected PATCH: %s", req.body)
+				}
+			}
+			if tc.livePolicy != "" {
+				wantError := `auto_apply_policy changed from "all-changes" to "creates-only" since planning`
+				if !diags.HasError() || !strings.Contains(workspaceDiagText(diags), wantError) {
+					t.Errorf("diagnostics = %v, want error %q", diags, wantError)
+				}
+			} else if diags.HasError() {
+				t.Fatal(diags)
+			} else if got == nil || got.Attributes["project_id"] != wantProject || got.Attributes["auto_apply_policy"] != wantPolicy {
+				t.Errorf("state after apply = %+v, want project %s and policy %s", got, wantProject, wantPolicy)
+			}
+		})
+	}
+}
+
 func TestWorkspaceProjectMoveEnablesAutoApplyAfterStockMove(t *testing.T) {
 	api := newWorkspaceProjectMoveAPI("prj-source")
 	meta := startWorkspaceProjectMoveAPI(t, api)
@@ -900,7 +991,15 @@ func TestAccStackweaverWorkspace_projectMove(t *testing.T) {
 	prjAName := testAccName("prj-move-a")
 	prjBName := testAccName("prj-move-b")
 
-	config := func(target, mode, policy string, autoApply bool) string {
+	config := func(target, mode, policy string, autoApply, ignorePolicy bool) string {
+		lifecycle := ""
+		if ignorePolicy {
+			lifecycle = `
+
+  lifecycle {
+    ignore_changes = [auto_apply_policy]
+  }`
+		}
 		return fmt.Sprintf(`
 resource "stackweaver_project" "a" {
   organization = %[1]q
@@ -918,7 +1017,7 @@ resource "stackweaver_workspace" "test" {
   project_id        = stackweaver_project.%[5]s.id
   execution_mode    = %[6]q
   auto_apply        = %[7]t
-  auto_apply_policy = %[8]q
+  auto_apply_policy = %[8]q%[9]s
 }
 
 data "stackweaver_workspace" "test" {
@@ -926,16 +1025,23 @@ data "stackweaver_workspace" "test" {
   name         = stackweaver_workspace.test.name
   depends_on   = [stackweaver_workspace.test]
 }
-`, org, prjAName, prjBName, wsName, target, mode, autoApply, policy)
+`, org, prjAName, prjBName, wsName, target, mode, autoApply, policy, lifecycle)
 	}
 
-	var originalID string
+	var originalID, sourceProjectID string
+	setPolicy := func(policy string) {
+		testAccAPI(t, http.MethodPatch, "/workspaces/"+originalID, map[string]any{
+			"data": map[string]any{
+				"type": "workspaces", "attributes": map[string]any{"auto-apply-policy": policy},
+			},
+		})
+	}
 	tfresource.Test(t, tfresource.TestCase{
 		PreCheck:                 func() { testAccStackweaverPreCheck(t) },
 		ProtoV6ProviderFactories: testAccStackweaverProviders(),
 		Steps: []tfresource.TestStep{
 			{
-				Config: config("a", "remote", "all-changes", true),
+				Config: config("a", "remote", "all-changes", true, false),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
 					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.a", "id"),
 					tfresource.TestCheckResourceAttrPair(dsAddr, "project_id", "stackweaver_project.a", "id"),
@@ -947,12 +1053,31 @@ data "stackweaver_workspace" "test" {
 							return err
 						}
 						originalID = id
-						return nil
+						sourceProjectID, err = testAccStateID(s, "stackweaver_project.a")
+						return err
 					},
 				),
 			},
 			{
-				Config: config("b", "local", "creates-only", false),
+				Config: config("b", "remote", "creates-and-updates", true, false),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate),
+						afterPlan(func() { setPolicy("creates-only") }),
+					},
+				},
+				ExpectError: regexpWS("auto_apply_policy changed"),
+			},
+			{
+				PreConfig: func() {
+					doc := testAccAPI(t, http.MethodGet, "/workspaces/"+originalID, nil)
+					project, policy := testAccRelationshipID(doc, "project"), testAccAttribute(doc, "auto-apply-policy")
+					if project != sourceProjectID || policy != "creates-only" {
+						t.Fatalf("server project and policy after stale apply = %s, %v, want %s, creates-only", project, policy, sourceProjectID)
+					}
+					setPolicy("all-changes")
+				},
+				Config: config("b", "local", "creates-only", false, false),
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate)},
 				},
@@ -975,8 +1100,20 @@ data "stackweaver_workspace" "test" {
 				),
 			},
 			{
-				Config:           config("b", "local", "creates-only", false),
+				Config:           config("b", "local", "creates-only", false, false),
 				ConfigPlanChecks: expectEmptyPlan(),
+			},
+			{
+				Config: config("a", "local", "all-changes", true, true),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(wsAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttrPair(wsAddr, "project_id", "stackweaver_project.a", "id"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply", "true"),
+					tfresource.TestCheckResourceAttr(wsAddr, "auto_apply_policy", "creates-only"),
+					tfresource.TestCheckResourceAttr(dsAddr, "auto_apply_policy", "creates-only"),
+				),
 			},
 		},
 	})
