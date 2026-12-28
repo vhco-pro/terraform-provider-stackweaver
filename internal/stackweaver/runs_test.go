@@ -6,6 +6,7 @@ package stackweaver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -42,6 +43,33 @@ func TestRedactRunCreateErrorPreservesNotFound(t *testing.T) {
 	err := redactRunCreateError(ErrNotFound, []*tfe.RunVariable{{Key: "tags", Value: `["a"]`}})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestRedactRunCreateErrorPreservesUndocumentedGatewayTimeout(t *testing.T) {
+	apiErr := newAPIError(http.StatusGatewayTimeout, nil).during(http.MethodPost, "/runs")
+	err := redactRunCreateError(apiErr, []*tfe.RunVariable{{Key: "tags", Value: `["a"]`}})
+	if !errors.Is(err, apiErr) || err.Error() != apiErr.Error() {
+		t.Fatalf("error = %v, want the original error %v", err, apiErr)
+	}
+}
+
+func TestRedactRunCreateErrorSuppressesStringsWithEscapes(t *testing.T) {
+	for _, tc := range []struct{ name, value, echo string }{
+		{"quoted JSON escapes", `"p\u0026ss\u003cword"`, fmt.Sprintf("%q", `"p\u0026ss\u003cword"`)},
+		{"escaped quote", `"p\"ssword"`, fmt.Sprintf("%q", `"p\"ssword"`)},
+		{"escaped backslash", `"p\\ssword"`, fmt.Sprintf("%q", `"p\\ssword"`)},
+		{"HTML characters", `"p&ss<word>"`, `"p\u0026ss\u003cword\u003e"`},
+		{"line separator", "\"p\u2028ssword\"", `"p\u2028ssword"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := &APIError{StatusCode: http.StatusUnprocessableEntity, Detail: "rejected value " + tc.echo}
+			err := redactRunCreateError(apiErr, []*tfe.RunVariable{{Key: "password", Value: tc.value}})
+			const want = `stackweaver: API error 422: run creation failed. The API error could contain sensitive values for "password". Check that each value is an HCL expression, for example jsonencode(...).`
+			if err.Error() != want {
+				t.Fatalf("error = %q, want %q", err, want)
+			}
+		})
 	}
 }
 

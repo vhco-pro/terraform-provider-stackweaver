@@ -6,6 +6,7 @@ package stackweaver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -47,7 +48,7 @@ var runVariableNumber = regexp.MustCompile(`^(?:0|-?[1-9]\d*|-?(?:0|[1-9]\d*)\.\
 
 func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 	var apiErr *APIError
-	if len(variables) == 0 || !errors.As(err, &apiErr) {
+	if len(variables) == 0 || !errors.As(err, &apiErr) || !apiErr.documented() {
 		return err
 	}
 	safe := *apiErr
@@ -62,9 +63,11 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 		}
 
 		secret, errUnquote := strconv.Unquote(value)
+		encoded, _ := json.Marshal(secret)
 		short := len([]rune(secret)) <= 3
-		// Keep the API detail only when we can identify the whole value and its unquoted form.
+		// An error can quote the expression again, so only match strings without escapes in either form.
 		if errUnquote != nil || !strings.HasPrefix(value, `"`) || strings.Contains(value, "${") || strings.Contains(value, "%{") ||
+			value[1:len(value)-1] != secret || string(encoded) != value ||
 			(short && runVariableToken.FindString(secret) != secret) {
 			unsafeKeys = append(unsafeKeys, strconv.Quote(variable.Key))
 			continue
@@ -80,9 +83,6 @@ func redactRunCreateError(err error, variables []*tfe.RunVariable) error {
 			tokens[secret] = true
 		} else {
 			secrets = append(secrets, secret)
-		}
-		if encoded := value[1 : len(value)-1]; encoded != secret {
-			secrets = append(secrets, encoded)
 		}
 	}
 	if len(unsafeKeys) > 0 {
