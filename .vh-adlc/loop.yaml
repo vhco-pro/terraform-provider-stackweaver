@@ -2,7 +2,7 @@
 # references/loop-settings.md documents every field; the local rules live in AGENTS.md.
 schema_version: 1
 
-# Authoring and implementation run on the host on Opus; both independent reviews run on the
+# Authoring runs on the host on Opus and implementation on Sonnet; both independent reviews run on the
 # Codex CLI with the Sol model, the same routes as the Stackweaver repository.
 roles:
   author:
@@ -10,7 +10,7 @@ roles:
     model: opus
   implementer:
     route: host
-    model: opus
+    model: sonnet
   spec_reviewer:
     route: command
     model: gpt-6.2-sol
