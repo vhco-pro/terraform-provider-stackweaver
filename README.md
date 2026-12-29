@@ -1,14 +1,16 @@
 <!-- Copyright (c) VH & Co BV. SPDX-License-Identifier: MPL-2.0 -->
 # Terraform Provider for Stackweaver
 
+[![License MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
+
 The official Terraform provider for the [Stackweaver](https://stackweaver.sh) platform - manage
 workspaces, projects, teams, variables, runs, agent pools, run tasks, the registry, the runner setup
 (identity bindings, pull Secrets, run images, launcher registration tokens), and the full Ansible/AWX
 surface (playbooks, inventories, credentials, job templates, schedules, notifications) as code.
 
 It is a standalone provider **derived from** [`hashicorp/terraform-provider-tfe`](https://github.com/hashicorp/terraform-provider-tfe)
-(MPL-2.0); see [`FORK-NOTICE.md`](./FORK-NOTICE.md). It is **not** an official HashiCorp product and is
-not affiliated with or endorsed by HashiCorp.
+and is maintained by VH & Co. See the [fork notice](./FORK-NOTICE.md) for attribution. It is **not** an
+official HashiCorp product and is not affiliated with or endorsed by HashiCorp.
 
 ## Resource naming
 
@@ -540,8 +542,3 @@ gpg --fingerprint release@vhco.pro
 gpg --verify terraform-provider-stackweaver_<version>_SHA256SUMS.sig terraform-provider-stackweaver_<version>_SHA256SUMS
 shasum -a 256 --check --ignore-missing terraform-provider-stackweaver_<version>_SHA256SUMS
 ```
-
-## License
-
-[Mozilla Public License 2.0](./LICENSE). Upstream `Copyright (c) HashiCorp, Inc.` headers are
-preserved on forked files.
