@@ -19,7 +19,7 @@ alias, so existing Terraform Cloud / Enterprise configurations are a drop-in mig
 terraform {
   required_providers {
     stackweaver = {
-      source = "vhco-pro/stackweaver"
+      source = "registry.terraform.io/vhco-pro/stackweaver"
     }
   }
 }
@@ -36,9 +36,12 @@ resource "stackweaver_project" "example" {
 }
 ```
 
+Keep `registry.terraform.io` in the source: the provider is published in that registry, and OpenTofu looks
+in its own registry when the source names none, so `tofu init` fails. Terraform accepts the same line.
+
 Migrating from `terraform-provider-tfe`? Point the `tfe` provider's `source` at
-`vhco-pro/stackweaver` - your `resource "tfe_*"` blocks keep working - then optionally rename to
-`stackweaver_*` with `moved {}` blocks.
+`registry.terraform.io/vhco-pro/stackweaver` - your `resource "tfe_*"` blocks keep working -
+then optionally rename to `stackweaver_*` with `moved {}` blocks.
 
 Stackweaver-native resources (no TFE equivalent, e.g. the Ansible surface) are exposed under
 `stackweaver_*` only.
