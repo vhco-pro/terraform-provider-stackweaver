@@ -261,6 +261,8 @@ func (p *frameworkProvider) frameworkResources() []func() resource.Resource {
 		NewVCSConnectionResource,
 		// VCS connection project scope (stackweaver_* only, no tfe_ alias).
 		NewVCSConnectionScopeResource,
+		// Workspace generator tool (stackweaver_* only, no tfe_ alias).
+		NewWorkspacePreparationResource,
 	}
 }
 
