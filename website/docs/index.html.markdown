@@ -22,7 +22,7 @@ or endorsed by HashiCorp.
 terraform {
   required_providers {
     stackweaver = {
-      source  = "vhco-pro/stackweaver"
+      source  = "registry.terraform.io/vhco-pro/stackweaver"
       version = "~> 0.1"
     }
   }
@@ -39,6 +39,9 @@ resource "stackweaver_project" "example" {
   name         = "example"
 }
 ```
+
+Keep `registry.terraform.io` in the source: the provider is published in that registry, and OpenTofu looks
+in its own registry when the source names none, so `tofu init` fails. Terraform accepts the same line.
 
 ## Authentication
 
@@ -86,7 +89,7 @@ than its owner may. User tokens, organization tokens and team tokens are not aff
 
 Every Stackweaver-compatible resource is available under **both** its native `stackweaver_*` name and
 a `tfe_*` alias, so existing Terraform Cloud / Enterprise configurations are a drop-in migration:
-point the `tfe` provider's `source` at `vhco-pro/stackweaver` and your existing `resource "tfe_*"`
+point the `tfe` provider's `source` at `registry.terraform.io/vhco-pro/stackweaver` and your existing `resource "tfe_*"`
 blocks keep working. Once migrated, rename resources to `stackweaver_*` with `moved {}` blocks or
 `terraform state mv`.
 
