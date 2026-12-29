@@ -9,7 +9,8 @@ workspaces, projects, teams, variables, runs, agent pools, run tasks, the regist
 surface (playbooks, inventories, credentials, job templates, schedules, notifications) as code.
 
 It is a standalone provider **derived from** [`hashicorp/terraform-provider-tfe`](https://github.com/hashicorp/terraform-provider-tfe)
-and is maintained by VH & Co. See the [fork notice](./FORK-NOTICE.md) for attribution.
+and is maintained by VH & Co. See the [fork notice](./FORK-NOTICE.md) for attribution. It is **not** an
+official HashiCorp product and is not affiliated with or endorsed by HashiCorp.
 
 ## Resource naming
 
