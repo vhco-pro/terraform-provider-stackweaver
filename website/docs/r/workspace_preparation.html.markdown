@@ -19,7 +19,7 @@ Declare at most one `stackweaver_workspace_preparation` per workspace. It is a s
 not an argument of [`stackweaver_workspace`](workspace.html), which keeps the Terraform Enterprise
 arguments of that resource unchanged.
 
-Managing the tool of a workspace needs a Stackweaver release that supports generator tools. Against an
+Managing the tool of a workspace needs Stackweaver 5.205.0 or newer (API image 0.17.299). Against an
 older API, reading it fails with a 404. It also needs permission to administer the workspace.
 
 This is a native Stackweaver resource with no Terraform Enterprise equivalent.
