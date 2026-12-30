@@ -204,7 +204,7 @@ per-endpoint audit before native implement (it must be right - fixtures depend o
 deviations are gone as of Stackweaver 5.97.0, which answers typed resources on every native
 endpoint; see the v0.4.0 section above.
 
-### Native resources (22)
+### Native resources (23)
 
 | Resource | Family | Notes / backing caveats |
 |---|---|---|
@@ -234,6 +234,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_git_credential` | vcs | private Git module credential (`github-app`, `https-token`, `ssh-key`); `kind` ForceNew; write-only `token` and `private_key`; grants as `global`, `workspace_ids`, `project_ids`; import by id ([spec](./resources/stackweaver_git_credential.md)) |
 | `stackweaver_vcs_connection` | vcs | Generic Git connection (`vcs_provider = "git"`): `token`, `ssh_key` or `none`; write-only credential with `credential_version`; `generate_key`; import by organization and id ([spec](./resources/stackweaver_vcs_connection.md)) |
 | `stackweaver_vcs_connection_scope` | vcs | project scope of one VCS connection (`organization_scoped`, `project_ids`) via `PATCH /vcs-connections/:id`; destroy restores organization scope; import by connection id ([spec](./resources/stackweaver_vcs_connection_scope.md)) |
+| `stackweaver_workspace_preparation` | workspaces | generator tool of one workspace (`tool`, `directory`, `command`, `run_image_id`) via `PATCH /workspaces/:id/preparation`; destroy sends an empty tool; a workspace without a tool leaves the state; import by workspace id ([spec](./resources/stackweaver_workspace_preparation.md)) |
 
 ### Native data sources (21)
 

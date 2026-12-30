@@ -92,6 +92,8 @@ These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
   30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
   when omitted.
 - the `stackweaver_organization_usage` data source. On an older API reading it fails with a 404.
+- the `stackweaver_workspace_preparation` resource, which needs Stackweaver 5.205.0 or newer. On an older API
+  reading it fails with a 404.
 
 Stackweaver 5.193.0 needs provider 0.27.0 or later for the `stackweaver_effective_settings` data source
 of a job template that has an agent pool. Provider 0.26.1 and earlier fail to read it with a decoding error.
