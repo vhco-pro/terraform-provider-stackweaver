@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,7 @@ type adminOrgSettingsTestAPI struct {
 	mu       sync.Mutex
 	orgs     map[string]*int64
 	quotas   map[string]*int64
+	keep     bool // answers a quota reset with the quota it still holds, as after a concurrent write
 	older    bool
 	nonAdmin bool
 	errCode  int
@@ -91,24 +93,28 @@ func (a *adminOrgSettingsTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 				Attributes map[string]any `json:"attributes"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(b, &in); err != nil {
+		// Whole numbers stay exact, as in the API, which reads and stores them as int64.
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		if err := dec.Decode(&in); err != nil {
 			replyErr(http.StatusBadRequest, "Bad Request", "invalid json")
 			return
 		}
 		for k, v := range in.Data.Attributes {
 			if k == "storage-quota" && !a.older {
-				f, ok := v.(float64)
-				if v != nil && (!ok || f < 0) {
+				n, ok := adminOrgSettingsWhole(v)
+				if v != nil && !ok {
 					replyErr(http.StatusUnprocessableEntity, "Invalid Attribute", "storage-quota must be a nonnegative integer in bytes or null")
 					return
 				}
 				if a.quotas == nil {
 					a.quotas = map[string]*int64{}
 				}
-				a.quotas[name] = nil
-				if v != nil {
-					n := int64(f)
+				switch {
+				case v != nil:
 					a.quotas[name] = &n
+				case !a.keep:
+					a.quotas[name] = nil
 				}
 				continue
 			}
@@ -116,13 +122,12 @@ func (a *adminOrgSettingsTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 				replyErr(http.StatusUnprocessableEntity, "Invalid Attribute", "This route accepts only registry-storage-limit, cache-size-limit, hosted-max-concurrent-jobs and hosted-placement-group")
 				return
 			}
-			f, ok := v.(float64)
-			if !ok || int64(f) < 0 {
+			n, ok := adminOrgSettingsWhole(v)
+			if !ok {
 				replyErr(http.StatusUnprocessableEntity, "Unprocessable Entity", "registry-storage-limit must be 0 or greater")
 				return
 			}
 			if !a.older {
-				n := int64(f)
 				a.orgs[name] = &n
 				limit = &n
 			}
@@ -131,6 +136,16 @@ func (a *adminOrgSettingsTestAPI) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	default:
 		replyErr(http.StatusMethodNotAllowed, "Method Not Allowed", "")
 	}
+}
+
+// adminOrgSettingsWhole returns v as an int64 of 0 or more.
+func adminOrgSettingsWhole(v any) (int64, bool) {
+	number, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	n, err := number.Int64()
+	return n, err == nil && n >= 0
 }
 
 func (a *adminOrgSettingsTestAPI) seen() []string {
@@ -539,7 +554,7 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	ctx := context.Background()
 	s := adminOrgSettingsTestSchema(t)
 	empty := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-	bytes := func(n int64) *int64 { return &n }
+	whole := func(n int64) *int64 { return &n }
 	quotaOf := func(t *testing.T, st tfsdk.State) types.Int64 {
 		t.Helper()
 		var m modelStackweaverAdminOrganizationSettings
@@ -549,7 +564,7 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 		return m.StorageQuota
 	}
 	newAPI := func(quota *int64) *adminOrgSettingsTestAPI {
-		return &adminOrgSettingsTestAPI{orgs: map[string]*int64{"acme": bytes(100)}, quotas: map[string]*int64{"acme": quota}}
+		return &adminOrgSettingsTestAPI{orgs: map[string]*int64{"acme": whole(100)}, quotas: map[string]*int64{"acme": quota}}
 	}
 	read := func(t *testing.T, r *resourceStackweaverAdminOrganizationSettings, st tfsdk.State) tfsdk.State {
 		t.Helper()
@@ -584,9 +599,10 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 			quota *int64
 			body  string
 		}{
-			{bytes(500), `"storage-quota":500`},
-			{bytes(900), `"storage-quota":900`},
-			{bytes(0), `"storage-quota":0`},
+			{whole(500), `"storage-quota":500`},
+			{whole(900), `"storage-quota":900`},
+			{whole(1<<53 + 1), `"storage-quota":9007199254740993`},
+			{whole(0), `"storage-quota":0`},
 			{nil, `"storage-quota":null`},
 		} {
 			st = adminOrgSettingsStep(t, r, st, nil, tc.quota)
@@ -609,8 +625,8 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	t.Run("one request for both settings", func(t *testing.T) {
 		api := newAPI(nil)
 		r := newAdminOrgSettingsTestResource(t, api)
-		st := adminOrgSettingsStep(t, r, empty, bytes(200), bytes(500))
-		adminOrgSettingsStep(t, r, st, bytes(300), bytes(600))
+		st := adminOrgSettingsStep(t, r, empty, whole(200), whole(500))
+		adminOrgSettingsStep(t, r, st, whole(300), whole(600))
 		if got := api.seen(); len(got) != 2 || !strings.HasPrefix(got[0], "PATCH ") || !strings.HasPrefix(got[1], "PATCH ") {
 			t.Fatalf("requests = %v, want one PATCH per apply", got)
 		}
@@ -620,9 +636,9 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	})
 
 	t.Run("an omitted quota is not sent, read or reset", func(t *testing.T) {
-		api := newAPI(bytes(700))
+		api := newAPI(whole(700))
 		r := newAdminOrgSettingsTestResource(t, api)
-		st := read(t, r, adminOrgSettingsStep(t, r, empty, bytes(200), nil))
+		st := read(t, r, adminOrgSettingsStep(t, r, empty, whole(200), nil))
 		if got := quotaOf(t, st); !got.IsNull() {
 			t.Errorf("storage_quota = %v, want null", got)
 		}
@@ -640,7 +656,7 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	})
 
 	t.Run("import leaves it null", func(t *testing.T) {
-		r := newAdminOrgSettingsTestResource(t, newAPI(bytes(700)))
+		r := newAdminOrgSettingsTestResource(t, newAPI(whole(700)))
 		resp := &resource.ImportStateResponse{State: empty}
 		r.ImportState(ctx, resource.ImportStateRequest{ID: "acme"}, resp)
 		if got := quotaOf(t, read(t, r, resp.State)); !got.IsNull() {
@@ -651,8 +667,8 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	t.Run("read shows a managed quota changed elsewhere", func(t *testing.T) {
 		api := newAPI(nil)
 		r := newAdminOrgSettingsTestResource(t, api)
-		st := adminOrgSettingsStep(t, r, empty, nil, bytes(500))
-		api.quotas["acme"] = bytes(800)
+		st := adminOrgSettingsStep(t, r, empty, nil, whole(500))
+		api.quotas["acme"] = whole(800)
 		st = read(t, r, st)
 		if got := quotaOf(t, st); got.ValueInt64() != 800 {
 			t.Errorf("storage_quota = %v, want 800", got)
@@ -666,7 +682,7 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 	t.Run("destroy resets a managed quota only", func(t *testing.T) {
 		api := newAPI(nil)
 		r := newAdminOrgSettingsTestResource(t, api)
-		st := adminOrgSettingsStep(t, r, empty, bytes(200), bytes(500))
+		st := adminOrgSettingsStep(t, r, empty, whole(200), whole(500))
 		if resp := destroy(r, st); resp.Diagnostics.HasError() {
 			t.Fatal(resp.Diagnostics)
 		}
@@ -680,6 +696,31 @@ func TestAdminOrganizationSettingsStorageQuota(t *testing.T) {
 		api.nonAdmin = true
 		if resp := destroy(r, st); !strings.Contains(errorDetails(resp.Diagnostics), "platform administrator checkbox") {
 			t.Errorf("destroy without the role = %v, want the token error", resp.Diagnostics)
+		}
+	})
+
+	t.Run("a reset that did not take effect", func(t *testing.T) {
+		api := newAPI(nil)
+		r := newAdminOrgSettingsTestResource(t, api)
+		st := adminOrgSettingsStep(t, r, empty, nil, whole(500))
+		api.keep = true
+		api.quotas["acme"] = whole(800)
+		config := adminOrgSettingsVal(t, s, map[string]tftypes.Value{"organization": tftypes.NewValue(tftypes.String, "acme")})
+		plan := adminOrgSettingsVal(t, s, map[string]tftypes.Value{
+			"id":                     tftypes.NewValue(tftypes.String, "acme"),
+			"organization":           tftypes.NewValue(tftypes.String, "acme"),
+			"registry_storage_limit": tftypes.NewValue(tftypes.Number, int64(100)),
+		})
+		resp := &resource.UpdateResponse{State: st}
+		r.Update(ctx, resource.UpdateRequest{Config: tfsdk.Config{Schema: s, Raw: config}, Plan: tfsdk.Plan{Schema: s, Raw: plan}, State: st}, resp)
+		if !strings.Contains(errorDetails(resp.Diagnostics), "800") {
+			t.Errorf("update = %v, want an error naming the quota the server holds", resp.Diagnostics)
+		}
+		if got := quotaOf(t, resp.State); got.ValueInt64() != 500 {
+			t.Errorf("storage_quota = %v, want the state kept at 500 so that the next plan retries", got)
+		}
+		if dresp := destroy(r, st); !strings.Contains(errorDetails(dresp.Diagnostics), "800") {
+			t.Errorf("destroy = %v, want an error naming the quota the server holds", dresp.Diagnostics)
 		}
 	})
 
@@ -850,9 +891,14 @@ resource "stackweaver_admin_organization_settings" "test" {
 				Check:            tfresource.ComposeAggregateTestCheckFunc(tfresource.TestCheckNoResourceAttr(addr, "storage_quota"), serverHolds(nil)),
 			},
 			{
-				Config:           config("2199023255552"),
+				// One above the largest whole number a 64-bit float holds exactly.
+				Config:           config("9007199254740993"),
 				ConfigPlanChecks: updates,
-				Check:            serverHolds(float64(2199023255552)),
+				Check:            tfresource.TestCheckResourceAttr(addr, "storage_quota", "9007199254740993"),
+			},
+			{
+				RefreshState: true,
+				Check:        tfresource.TestCheckResourceAttr(addr, "storage_quota", "9007199254740993"),
 			},
 		},
 	})

@@ -50,6 +50,8 @@ Omit it from the other resource.
   Removing `storage_quota` sends `null`, which returns the organization to the deployment default.
 - **Delete:** sends `storage-quota: null` when the state holds a quota; an organization that is gone is
   no error. Sends nothing otherwise, and never changes `registry-storage-limit`.
+- **Answer checked:** a value the server did not store as sent, or a quota it still holds after a reset, is
+  an error that keeps the prior state, so the next plan tries again.
 - **Import:** by organization name. `storage_quota` stays null.
 - **Older API:** if the server omits `registry-storage-limit`, leaving it out reads as null; configuring
   it returns a clear error. An API older than 5.207.0 refuses `storage-quota` with a 422.

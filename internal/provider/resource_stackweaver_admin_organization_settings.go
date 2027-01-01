@@ -148,6 +148,18 @@ func adminOrgSettingsCheckStored(diags *diag.Diagnostics, attribute, name string
 	}
 }
 
+// adminOrgSettingsCheckReset reports a quota the server still holds after a reset.
+func adminOrgSettingsCheckReset(diags *diag.Diagnostics, org *stackweaver.AdminOrganization) {
+	if org.StorageQuota == nil {
+		return
+	}
+	diags.AddAttributeError(
+		path.Root("storage_quota"),
+		"Storage quota was not reset",
+		fmt.Sprintf("Stackweaver was asked to return the organization to the installation's default quota and answered with %d. Another client may have changed the organization at the same time. Plan again to see what it holds.", *org.StorageQuota),
+	)
+}
+
 // update sends opts in one request and checks that the server stored them.
 func (r *resourceStackweaverAdminOrganizationSettings) update(ctx context.Context, svc *stackweaver.PlatformService, orgName string, opts stackweaver.AdminOrganizationUpdateOptions, diags *diag.Diagnostics) *stackweaver.AdminOrganization {
 	org, err := svc.UpdateAdminOrganization(ctx, orgName, opts)
@@ -157,6 +169,9 @@ func (r *resourceStackweaverAdminOrganizationSettings) update(ctx context.Contex
 	}
 	adminOrgSettingsCheckStored(diags, "registry_storage_limit", "Registry storage limit", opts.RegistryStorageLimit, org.RegistryStorageLimit)
 	adminOrgSettingsCheckStored(diags, "storage_quota", "Storage quota", opts.StorageQuota, org.StorageQuota)
+	if opts.ResetStorageQuota {
+		adminOrgSettingsCheckReset(diags, org)
+	}
 	return org
 }
 
@@ -284,8 +299,11 @@ func (r *resourceStackweaverAdminOrganizationSettings) Delete(ctx context.Contex
 	if svc == nil {
 		return
 	}
-	_, err := svc.UpdateAdminOrganization(ctx, state.Organization.ValueString(), stackweaver.AdminOrganizationUpdateOptions{ResetStorageQuota: true})
-	if err != nil && !adminOrgSettingsGone(err) {
+	org, err := svc.UpdateAdminOrganization(ctx, state.Organization.ValueString(), stackweaver.AdminOrganizationUpdateOptions{ResetStorageQuota: true})
+	switch {
+	case err == nil:
+		adminOrgSettingsCheckReset(&resp.Diagnostics, org)
+	case !adminOrgSettingsGone(err):
 		adminOrgSettingsAddError(&resp.Diagnostics, "Error resetting the organization's storage quota", err)
 	}
 }
