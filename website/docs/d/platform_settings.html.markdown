@@ -55,6 +55,7 @@ The `deployment` block contains:
 * `registry_storage_limit` - Default registry storage limit of an organization when it sets none, in bytes. Needs Stackweaver 5.193.0 or later; null when the server does not report it.
 * `registry_max_concurrent_publishes` - Maximum registry publishes one API replica handles at once. Needs Stackweaver 5.193.0 or later; null when the server does not report it.
 * `registry_max_concurrent_publishes_per_organization` - Maximum registry publishes of one organization one API replica handles at once. Needs Stackweaver 5.193.0 or later; null when the server does not report it.
+* `storage_quota` - Default storage quota of an organization that sets none, in bytes. `0` means the installation has no default quota. The operator sets it with the `STORAGE_QUOTA` environment variable of the API. Needs Stackweaver 5.207.0 or later; null when the server does not report it.
 * `runner_rate_limit` - Request budget of a launcher on the runner control plane, with `rps` and
   `burst`.
 * `job_rate_limit` - Request budget of a job on the runner control plane, with `rps` and `burst`.

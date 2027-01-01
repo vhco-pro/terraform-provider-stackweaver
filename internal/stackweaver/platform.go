@@ -154,16 +154,22 @@ func (c *Client) platformAdminDoBody(ctx context.Context, method, path string, b
 }
 
 // AdminOrganization is an organization as the administrator routes return it. RegistryStorageLimit
-// is nil when an older API omits the attribute.
+// is nil when an older API omits the attribute. StorageQuota is the quota set on the organization
+// itself: 0 for none, and nil when the organization follows the deployment or the API omits it.
 type AdminOrganization struct {
 	ID                   string
 	Name                 string
 	RegistryStorageLimit *int64
+	StorageQuota         *int64
 }
 
 // AdminOrganizationUpdateOptions carries the attributes PATCH /admin/organizations/:name writes.
 type AdminOrganizationUpdateOptions struct {
 	RegistryStorageLimit *int64
+	// StorageQuota sets the organization's quota; ResetStorageQuota sends null instead, which returns
+	// the organization to the deployment's default.
+	StorageQuota      *int64
+	ResetStorageQuota bool
 }
 
 func (s *PlatformService) decodeAdminOrganization(body []byte) (*AdminOrganization, error) {
@@ -172,6 +178,7 @@ func (s *PlatformService) decodeAdminOrganization(body []byte) (*AdminOrganizati
 		Attributes struct {
 			Name                 string `json:"name"`
 			RegistryStorageLimit *int64 `json:"registry-storage-limit"`
+			StorageQuota         *int64 `json:"storage-quota"`
 		} `json:"attributes"`
 	}
 	if err := s.client.jsonapi.Unmarshal(body, &resource); err != nil {
@@ -181,6 +188,7 @@ func (s *PlatformService) decodeAdminOrganization(body []byte) (*AdminOrganizati
 		ID:                   resource.ID,
 		Name:                 resource.Attributes.Name,
 		RegistryStorageLimit: resource.Attributes.RegistryStorageLimit,
+		StorageQuota:         resource.Attributes.StorageQuota,
 	}, nil
 }
 
@@ -204,6 +212,12 @@ func (s *PlatformService) UpdateAdminOrganization(ctx context.Context, name stri
 	attrs := map[string]any{}
 	if opts.RegistryStorageLimit != nil {
 		attrs["registry-storage-limit"] = *opts.RegistryStorageLimit
+	}
+	switch {
+	case opts.ResetStorageQuota:
+		attrs["storage-quota"] = nil
+	case opts.StorageQuota != nil:
+		attrs["storage-quota"] = *opts.StorageQuota
 	}
 	payload, err := s.client.jsonapi.Marshal("organizations", attrs)
 	if err != nil {
@@ -390,6 +404,9 @@ type PlatformDeployment struct {
 	RegistryMaxConcurrentPublishesPerOrganization *int64             `json:"registry-max-concurrent-publishes-per-organization"`
 	RunnerRateLimit                               PlatformRateBudget `json:"runner-rate-limit"`
 	JobRateLimit                                  PlatformRateBudget `json:"job-rate-limit"`
+	// StorageQuota is the default quota of an organization, 0 for none, and nil when the API does not
+	// report it.
+	StorageQuota *int64 `json:"storage-quota"`
 	// Mirror is nil when the deployment configures no mirror.
 	Mirror *PlatformMirror `json:"mirror"`
 }

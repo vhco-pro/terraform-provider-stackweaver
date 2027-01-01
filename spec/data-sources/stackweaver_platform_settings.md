@@ -36,6 +36,7 @@ deployment block the operator configures for the whole installation.
 | `deployment.registry_storage_limit` | int | Computed | - | - | no | default registry storage limit in bytes; null when the server does not report it |
 | `deployment.registry_max_concurrent_publishes` | int | Computed | - | - | no | max concurrent registry publishes per API replica; null when the server does not report it |
 | `deployment.registry_max_concurrent_publishes_per_organization` | int | Computed | - | - | no | max concurrent registry publishes per organization per API replica; null when the server does not report it |
+| `deployment.storage_quota` | int | Computed | - | - | no | default storage quota of an organization in bytes, 0 for none; null when the server does not report it |
 | `deployment.runner_rate_limit` / `job_rate_limit` | object | Computed | - | - | no | `{ rps, burst }` |
 | `deployment.mirror` | object | Computed | - | - | no | **null** when no mirror is configured |
 | `deployment.mirror.galaxy_servers` | list(object) | Computed | - | - | no | `{ name, url, has_token }`; never the token |
@@ -56,7 +57,8 @@ deployment block the operator configures for the whole installation.
 2. Against an API started with a Galaxy server and its token, a CA file and an HTTPS proxy with
    credentials, `has_token` and `has_ca_certificates` are true and `terraform show -json` contains none
    of the token, the PEM text or the proxy password (`TestAccStackweaverPlatformSettingsDataSource_mirror`).
-3. Unit tests: a null mirror stays null; a present mirror maps every member; no schema attribute holds
+3. `deployment.storage_quota` matches the API (`TestAccStackweaverOrganizationStorageDataSource_basic`).
+4. Unit tests: a null mirror stays null; a present mirror maps every member; no schema attribute holds
    a secret.
 
 ## Runtime criterion

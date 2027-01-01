@@ -179,6 +179,7 @@ func (p *frameworkProvider) frameworkDataSources() []func() datasource.DataSourc
 		NewPullSecretDataSource,
 		NewRunImageDataSource,
 		NewHostedCapacityDataSource,
+		NewOrganizationStorageDataSource,
 		NewOrganizationUsageDataSource,
 		NewEffectiveSettingsDataSource,
 		NewPlatformAdminsDataSource,

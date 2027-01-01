@@ -24,8 +24,9 @@ import (
 
 // Native resource - no terraform-provider-tfe equivalent. Manages organization settings that only
 // a platform administrator may override without being a member of the organization. Each setting is
-// managed only while the configuration sets it: leaving it out or removing it leaves the server's
-// value unchanged and plans nothing. Registered only as stackweaver_admin_organization_settings.
+// managed only while the configuration sets it. Removing registry_storage_limit leaves the server's
+// value unchanged and plans nothing; removing storage_quota, or destroying the resource while it
+// sets one, returns the organization to the deployment's default quota. Registered only as stackweaver_admin_organization_settings.
 var (
 	_ resource.Resource                = &resourceStackweaverAdminOrganizationSettings{}
 	_ resource.ResourceWithConfigure   = &resourceStackweaverAdminOrganizationSettings{}
@@ -45,6 +46,7 @@ type modelStackweaverAdminOrganizationSettings struct {
 	ID                   types.String `tfsdk:"id"`
 	Organization         types.String `tfsdk:"organization"`
 	RegistryStorageLimit types.Int64  `tfsdk:"registry_storage_limit"`
+	StorageQuota         types.Int64  `tfsdk:"storage_quota"`
 }
 
 func (r *resourceStackweaverAdminOrganizationSettings) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -88,6 +90,11 @@ func (r *resourceStackweaverAdminOrganizationSettings) Schema(_ context.Context,
 				Validators:    []validator.Int64{int64validator.AtLeast(0)},
 				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
+			"storage_quota": schema.Int64Attribute{
+				Description: "Storage quota of the organization in bytes. Zero means no quota for the organization. Leaving it out leaves the organization's quota as it is and keeps the attribute null. Removing it, or destroying the resource while it is set, returns the organization to the installation's default quota.",
+				Optional:    true,
+				Validators:  []validator.Int64{int64validator.AtLeast(0)},
+			},
 		},
 	}
 }
@@ -113,22 +120,44 @@ func adminOrgSettingsAddError(diags *diag.Diagnostics, summary string, err error
 	diags.AddError(summary, err.Error())
 }
 
-func adminOrgSettingsCheckStorageLimit(diags *diag.Diagnostics, sent int64, org *stackweaver.AdminOrganization) {
-	at := path.Root("registry_storage_limit")
+// adminOrgSettingsGone reports whether err says that the organization does not exist. A 404 without
+// a detail is a refusal of the token instead.
+func adminOrgSettingsGone(err error) bool {
+	var apiErr *stackweaver.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Detail != ""
+}
+
+// adminOrgSettingsCheckStored reports a setting the server did not store as sent. A nil sent was
+// not part of the request.
+func adminOrgSettingsCheckStored(diags *diag.Diagnostics, attribute, name string, sent, stored *int64) {
+	at := path.Root(attribute)
 	switch {
-	case org.RegistryStorageLimit == nil:
+	case sent == nil:
+	case stored == nil:
 		diags.AddAttributeError(
 			at,
-			"Registry storage limit is not available",
-			"This Stackweaver server did not return registry_storage_limit on the administrator organization route. Upgrade Stackweaver, or remove the argument.",
+			name+" is not available",
+			fmt.Sprintf("This Stackweaver server did not return %s on the administrator organization route. Upgrade Stackweaver, or remove the argument.", attribute),
 		)
-	case *org.RegistryStorageLimit != sent:
+	case *stored != *sent:
 		diags.AddAttributeError(
 			at,
-			"Registry storage limit was not stored as sent",
-			fmt.Sprintf("Stackweaver was sent %d and answered with %d. Another client may have changed the organization at the same time. Plan again to see what it holds.", sent, *org.RegistryStorageLimit),
+			name+" was not stored as sent",
+			fmt.Sprintf("Stackweaver was sent %d and answered with %d. Another client may have changed the organization at the same time. Plan again to see what it holds.", *sent, *stored),
 		)
 	}
+}
+
+// update sends opts in one request and checks that the server stored them.
+func (r *resourceStackweaverAdminOrganizationSettings) update(ctx context.Context, svc *stackweaver.PlatformService, orgName string, opts stackweaver.AdminOrganizationUpdateOptions, diags *diag.Diagnostics) *stackweaver.AdminOrganization {
+	org, err := svc.UpdateAdminOrganization(ctx, orgName, opts)
+	if err != nil {
+		adminOrgSettingsAddError(diags, "Error updating administrator organization settings", err)
+		return nil
+	}
+	adminOrgSettingsCheckStored(diags, "registry_storage_limit", "Registry storage limit", opts.RegistryStorageLimit, org.RegistryStorageLimit)
+	adminOrgSettingsCheckStored(diags, "storage_quota", "Storage quota", opts.StorageQuota, org.StorageQuota)
+	return org
 }
 
 func (r *resourceStackweaverAdminOrganizationSettings) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -144,33 +173,28 @@ func (r *resourceStackweaverAdminOrganizationSettings) Create(ctx context.Contex
 	}
 	orgName := plan.Organization.ValueString()
 
+	opts := stackweaver.AdminOrganizationUpdateOptions{StorageQuota: plan.StorageQuota.ValueInt64Pointer()}
+	if !config.RegistryStorageLimit.IsNull() {
+		opts.RegistryStorageLimit = plan.RegistryStorageLimit.ValueInt64Pointer()
+	}
 	var org *stackweaver.AdminOrganization
-	var err error
-	if !config.RegistryStorageLimit.IsNull() && !plan.RegistryStorageLimit.IsNull() && !plan.RegistryStorageLimit.IsUnknown() {
-		limit := plan.RegistryStorageLimit.ValueInt64()
-		org, err = svc.UpdateAdminOrganization(ctx, orgName, stackweaver.AdminOrganizationUpdateOptions{
-			RegistryStorageLimit: &limit,
-		})
-		if err != nil {
-			adminOrgSettingsAddError(&resp.Diagnostics, "Error updating administrator organization settings", err)
-			return
-		}
-		adminOrgSettingsCheckStorageLimit(&resp.Diagnostics, limit, org)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	if opts.RegistryStorageLimit != nil || opts.StorageQuota != nil {
+		org = r.update(ctx, svc, orgName, opts, &resp.Diagnostics)
 	} else {
-		org, err = svc.ReadAdminOrganization(ctx, orgName)
-		if err != nil {
+		var err error
+		if org, err = svc.ReadAdminOrganization(ctx, orgName); err != nil {
 			adminOrgSettingsAddError(&resp.Diagnostics, "Error reading administrator organization settings", err)
-			return
 		}
+	}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	state := modelStackweaverAdminOrganizationSettings{
 		ID:                   types.StringValue(orgName),
 		Organization:         types.StringValue(orgName),
 		RegistryStorageLimit: types.Int64PointerValue(org.RegistryStorageLimit),
+		StorageQuota:         plan.StorageQuota,
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -192,8 +216,7 @@ func (r *resourceStackweaverAdminOrganizationSettings) Read(ctx context.Context,
 
 	org, err := svc.ReadAdminOrganization(ctx, orgName)
 	if err != nil {
-		var apiErr *stackweaver.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Detail != "" {
+		if adminOrgSettingsGone(err) {
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -204,6 +227,10 @@ func (r *resourceStackweaverAdminOrganizationSettings) Read(ctx context.Context,
 	state.ID = types.StringValue(orgName)
 	state.Organization = types.StringValue(orgName)
 	state.RegistryStorageLimit = types.Int64PointerValue(org.RegistryStorageLimit)
+	// A quota this resource does not manage stays null, so that destroy leaves it alone.
+	if !state.StorageQuota.IsNull() {
+		state.StorageQuota = types.Int64PointerValue(org.StorageQuota)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -221,21 +248,23 @@ func (r *resourceStackweaverAdminOrganizationSettings) Update(ctx context.Contex
 	}
 	orgName := plan.Organization.ValueString()
 
-	if !config.RegistryStorageLimit.IsNull() && !plan.RegistryStorageLimit.IsNull() && !plan.RegistryStorageLimit.IsUnknown() &&
-		!plan.RegistryStorageLimit.Equal(state.RegistryStorageLimit) {
-		limit := plan.RegistryStorageLimit.ValueInt64()
-		org, err := svc.UpdateAdminOrganization(ctx, orgName, stackweaver.AdminOrganizationUpdateOptions{
-			RegistryStorageLimit: &limit,
-		})
-		if err != nil {
-			adminOrgSettingsAddError(&resp.Diagnostics, "Error updating administrator organization settings", err)
-			return
-		}
-		adminOrgSettingsCheckStorageLimit(&resp.Diagnostics, limit, org)
+	var opts stackweaver.AdminOrganizationUpdateOptions
+	if !config.RegistryStorageLimit.IsNull() && !plan.RegistryStorageLimit.Equal(state.RegistryStorageLimit) {
+		opts.RegistryStorageLimit = plan.RegistryStorageLimit.ValueInt64Pointer()
+	}
+	if !plan.StorageQuota.Equal(state.StorageQuota) {
+		opts.StorageQuota = plan.StorageQuota.ValueInt64Pointer()
+		opts.ResetStorageQuota = plan.StorageQuota.IsNull()
+	}
+	if opts != (stackweaver.AdminOrganizationUpdateOptions{}) {
+		org := r.update(ctx, svc, orgName, opts, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		state.RegistryStorageLimit = types.Int64PointerValue(org.RegistryStorageLimit)
+		if opts.RegistryStorageLimit != nil {
+			state.RegistryStorageLimit = types.Int64PointerValue(org.RegistryStorageLimit)
+		}
+		state.StorageQuota = plan.StorageQuota
 	}
 
 	state.ID = types.StringValue(orgName)
@@ -243,8 +272,22 @@ func (r *resourceStackweaverAdminOrganizationSettings) Update(ctx context.Contex
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Delete removes the resource from Terraform state and leaves the organization's settings intact.
-func (r *resourceStackweaverAdminOrganizationSettings) Delete(_ context.Context, _ resource.DeleteRequest, _ *resource.DeleteResponse) {
+// Delete returns a managed storage quota to the deployment's default and leaves the organization's
+// other settings as they are.
+func (r *resourceStackweaverAdminOrganizationSettings) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state modelStackweaverAdminOrganizationSettings
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || state.StorageQuota.IsNull() {
+		return
+	}
+	svc := r.service(&resp.Diagnostics)
+	if svc == nil {
+		return
+	}
+	_, err := svc.UpdateAdminOrganization(ctx, state.Organization.ValueString(), stackweaver.AdminOrganizationUpdateOptions{ResetStorageQuota: true})
+	if err != nil && !adminOrgSettingsGone(err) {
+		adminOrgSettingsAddError(&resp.Diagnostics, "Error resetting the organization's storage quota", err)
+	}
 }
 
 // ImportState imports by organization name.

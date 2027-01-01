@@ -31,23 +31,28 @@ detail-less 404 to `ErrPlatformAdminTokenRequired` and keeps the API's detail on
 | `id` | string | Computed | - | - | no | organization name |
 | `organization` | string | Required | yes | - | no | organization name, trimmed non-empty |
 | `registry_storage_limit` | int | Optional+Computed | no | - | no | bytes, 0 or more; 0 uses the deployment default; managed only while set in configuration |
+| `storage_quota` | int | Optional | no | - | no | bytes, 0 or more; 0 means no quota; null while the configuration does not set it |
 
 Set `registry_storage_limit` in either this resource or `stackweaver_organization` for an organization.
 Omit it from the other resource.
 
 ## Wire contract
 
-- **Create:** when `registry_storage_limit` is set, sends `PATCH /api/v2/admin/organizations/:name`
-  (JSON:API type `organizations`) with `registry-storage-limit`. When omitted, sends
-  `GET /api/v2/admin/organizations/:name` only and records the server's value.
+- **Create:** sends one `PATCH /api/v2/admin/organizations/:name` (JSON:API type `organizations`) with
+  the configured attributes, `registry-storage-limit` and `storage-quota`. When neither is set, sends
+  `GET /api/v2/admin/organizations/:name` only. An omitted `registry_storage_limit` records the
+  server's value; an omitted `storage_quota` stays null.
 - **Read:** `GET /api/v2/admin/organizations/:name`. A 404 with detail removes the resource from
   state; a detail-less 404 is reported as a platform administrator token error and keeps state.
-- **Update:** sends `PATCH /api/v2/admin/organizations/:name` only when a configured attribute changed.
-  Removing an attribute from configuration plans no change and leaves the server's value unchanged.
-- **Delete:** removes the resource from Terraform state without modifying the organization.
-- **Import:** by organization name.
+  `storage_quota` is read only when the state holds one.
+- **Update:** sends `PATCH /api/v2/admin/organizations/:name` with the attributes that
+  changed. Removing `registry_storage_limit` plans no change and leaves the server's value unchanged.
+  Removing `storage_quota` sends `null`, which returns the organization to the deployment default.
+- **Delete:** sends `storage-quota: null` when the state holds a quota; an organization that is gone is
+  no error. Sends nothing otherwise, and never changes `registry-storage-limit`.
+- **Import:** by organization name. `storage_quota` stays null.
 - **Older API:** if the server omits `registry-storage-limit`, leaving it out reads as null; configuring
-  it returns a clear error.
+  it returns a clear error. An API older than 5.207.0 refuses `storage-quota` with a 422.
 
 ## Acceptance criteria
 
@@ -59,6 +64,12 @@ Omit it from the other resource.
 5. Unit tests cover create with and without the limit, update, reset to 0, removal from config, delete
    without API writes, import, gone organization on read, non-admin 404, 403/404/409/422 refusals, and
    an older API without the attribute.
+6. `storage_quota` can be set, changed, set to 0, removed and destroyed. Removal and destroy return the
+   organization to the deployment default, and the registry, cache and hosted limits stay as they were
+   (`TestAccStackweaverAdminOrganizationSettings_storageQuota`).
+7. A quota the configuration leaves out is not sent, stays null on read and import, and survives destroy
+   (`TestAccStackweaverAdminOrganizationSettings_unmanagedStorageQuotaKept`,
+   `TestAdminOrganizationSettingsStorageQuota`).
 
 ## Docs + example
 

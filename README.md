@@ -92,6 +92,9 @@ These work with Stackweaver 5.193.0 and later, whose API image is 0.17.274:
   30 on a new organization). On an older API the data source reads it as null, and the resource ignores it
   when omitted.
 - the `stackweaver_organization_usage` data source. On an older API reading it fails with a 404.
+- `storage_quota` on `stackweaver_admin_organization_settings` and `stackweaver_platform_settings`, and the
+  `stackweaver_organization_storage` data source, which need Stackweaver 5.207.0 or newer. An older API refuses
+  the quota with a 422, `stackweaver_platform_settings` reads it as null, and the data source fails with a 404.
 - the `stackweaver_workspace_preparation` resource, which needs Stackweaver 5.205.0 or newer. On an older API
   reading it fails with a 404.
 
