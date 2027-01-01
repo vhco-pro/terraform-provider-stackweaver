@@ -43,7 +43,7 @@ func TestPlatformSettingsDataSourceSchema(t *testing.T) {
 	for _, k := range []string{
 		"images_allowed_registries", "hosted_default_max_concurrent_jobs", "provider_lock_mode_default",
 		"run_timeout_default", "sync_timeout", "job_log_max_bytes", "cache_size_limit",
-		"registry_storage_limit", "registry_max_concurrent_publishes", "registry_max_concurrent_publishes_per_organization",
+		"registry_storage_limit", "registry_max_concurrent_publishes", "registry_max_concurrent_publishes_per_organization", "storage_quota",
 		"runner_rate_limit", "job_rate_limit", "mirror",
 	} {
 		if _, ok := dep.Attributes[k]; !ok {
@@ -108,7 +108,7 @@ func TestPlatformSettingsDataSourceRead(t *testing.T) {
 	if v := platformStateValue[types.Object](t, st, dep.AtName("mirror")); !v.IsNull() {
 		t.Fatalf("mirror = %s, want null without a mirror", v)
 	}
-	for _, k := range []string{"registry_storage_limit", "registry_max_concurrent_publishes", "registry_max_concurrent_publishes_per_organization"} {
+	for _, k := range []string{"registry_storage_limit", "registry_max_concurrent_publishes", "registry_max_concurrent_publishes_per_organization", "storage_quota"} {
 		if v := platformStateValue[types.Int64](t, st, dep.AtName(k)); !v.IsNull() {
 			t.Errorf("%s = %s on an older API, want null", k, v)
 		}
@@ -117,7 +117,7 @@ func TestPlatformSettingsDataSourceRead(t *testing.T) {
 	body = `{"data":{"id":"platform","type":"platform-settings","attributes":{
   "organization-creation":"everyone",
   "deployment":{"images-allowed-registries":[],"hosted-default-max-concurrent-jobs":4,"run-timeout-default":3600,"sync-timeout":600,"job-log-max-bytes":10485760,"cache-size-limit":1073741824,
-    "registry-storage-limit":53687091200,"registry-max-concurrent-publishes":4,"registry-max-concurrent-publishes-per-organization":2,
+    "registry-storage-limit":53687091200,"registry-max-concurrent-publishes":4,"registry-max-concurrent-publishes-per-organization":2,"storage-quota":0,
     "runner-rate-limit":{"rps":20,"burst":40},"job-rate-limit":{"rps":5,"burst":10},"mirror":null}}}}`
 	st, diags = platformDataSourceRead(t, ds, c, nil)
 	if diags.HasError() {
@@ -125,6 +125,9 @@ func TestPlatformSettingsDataSourceRead(t *testing.T) {
 	}
 	if v := platformStateValue[types.Int64](t, st, dep.AtName("registry_storage_limit")); v.ValueInt64() != 53687091200 {
 		t.Errorf("registry_storage_limit = %s, want 53687091200", v)
+	}
+	if v := platformStateValue[types.Int64](t, st, dep.AtName("storage_quota")); v.IsNull() || v.ValueInt64() != 0 {
+		t.Errorf("storage_quota = %s, want 0", v)
 	}
 	if v := platformStateValue[types.Int64](t, st, dep.AtName("registry_max_concurrent_publishes")); v.ValueInt64() != 4 {
 		t.Errorf("registry_max_concurrent_publishes = %s, want 4", v)

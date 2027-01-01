@@ -226,7 +226,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_ansible_notification_template` | ansible | webhook/email/teams; write-only `secret`; **no GET-by-id** → Read = list+filter |
 | `stackweaver_ansible_notification_attachment` | ansible | attach link (create/delete) |
 | `stackweaver_platform_admin` | platform | grants and revokes the platform administrator role by email; a declared administrator fails at plan; needs a platform administrator token ([spec](./resources/stackweaver_platform_admin.md)) |
-| `stackweaver_admin_organization_settings` | platform | manages organization settings (such as `registry_storage_limit`) as a platform administrator without organization membership; manages an attribute only while set in configuration ([spec](./resources/stackweaver_admin_organization_settings.md)) |
+| `stackweaver_admin_organization_settings` | platform | manages organization settings (`registry_storage_limit` and `storage_quota`) as a platform administrator without organization membership; manages an attribute only while set in configuration ([spec](./resources/stackweaver_admin_organization_settings.md)) |
 | `stackweaver_ansible_job` | ansible | **trigger** (mirrors `tfe_workspace_run`); `backing_api: partial` - `LaunchFromTemplate` accepts only `extra_vars` today, so limit/tags/inventory overrides need a small backend extension (route to `/tfe-compat`); computed `placement` record, with `queue_reason` only inside it |
 | `stackweaver_identity_binding` | runners | ServiceAccount and workload identity of a customer pool; import by id ([spec](./resources/stackweaver_identity_binding.md)) |
 | `stackweaver_pull_secret` | runners | registry Secret of a customer pool; import by id ([spec](./resources/stackweaver_pull_secret.md)) |
@@ -262,6 +262,7 @@ endpoint; see the v0.4.0 section above.
 | `stackweaver_git_credential` | Git credential by name within an organization, never its secret ([spec](./data-sources/stackweaver_git_credential.md)) |
 | `stackweaver_ansible_credential_type` | custom Ansible credential type by name within an organization ([spec](./data-sources/stackweaver_ansible_credential_type.md)) |
 | `stackweaver_hosted_capacity` | the organization's hosted capacity, for members ([spec](./data-sources/stackweaver_hosted_capacity.md)) |
+| `stackweaver_organization_storage` | stored bytes of an organization by kind and the storage quota in effect ([spec](./data-sources/stackweaver_organization_storage.md)) |
 | `stackweaver_organization_usage` | monthly execution usage and member count for an organization ([spec](./data-sources/stackweaver_organization_usage.md)) |
 | `stackweaver_effective_settings` | resolved settings and their levels for a workspace, job template, inventory source or inventory ([spec](./data-sources/stackweaver_effective_settings.md)) |
 | `stackweaver_registry_storage` | organization private registry storage usage and effective limit ([spec](./data-sources/stackweaver_registry_storage.md)) |

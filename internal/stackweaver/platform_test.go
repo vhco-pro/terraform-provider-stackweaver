@@ -550,7 +550,7 @@ func TestPlatformReadSettingsRegistryLimits(t *testing.T) {
 	const withRegistry = `{"data":{"id":"platform","type":"platform-settings","attributes":{
   "organization-creation":"everyone",
   "deployment":{"images-allowed-registries":[],"hosted-default-max-concurrent-jobs":4,"run-timeout-default":3600,"sync-timeout":600,"job-log-max-bytes":10485760,"cache-size-limit":1073741824,
-    "registry-storage-limit":53687091200,"registry-max-concurrent-publishes":4,"registry-max-concurrent-publishes-per-organization":2,
+    "registry-storage-limit":53687091200,"registry-max-concurrent-publishes":4,"registry-max-concurrent-publishes-per-organization":2,"storage-quota":1099511627776,
     "runner-rate-limit":{"rps":20,"burst":40},"job-rate-limit":{"rps":5,"burst":10},"mirror":null}}}}`
 
 	body := platformSettingsNoMirror
@@ -572,6 +572,9 @@ func TestPlatformReadSettingsRegistryLimits(t *testing.T) {
 	}
 	if s.Deployment.RegistryStorageLimit == nil || *s.Deployment.RegistryStorageLimit != 53687091200 {
 		t.Errorf("RegistryStorageLimit = %v, want 53687091200", s.Deployment.RegistryStorageLimit)
+	}
+	if s.Deployment.StorageQuota == nil || *s.Deployment.StorageQuota != 1099511627776 {
+		t.Errorf("StorageQuota = %v, want 1099511627776", s.Deployment.StorageQuota)
 	}
 	if s.Deployment.RegistryMaxConcurrentPublishes == nil || *s.Deployment.RegistryMaxConcurrentPublishes != 4 {
 		t.Errorf("RegistryMaxConcurrentPublishes = %v, want 4", s.Deployment.RegistryMaxConcurrentPublishes)
@@ -632,6 +635,13 @@ func TestPlatformAdminOrganization(t *testing.T) {
 	wantBody := `{"data":{"attributes":{"registry-storage-limit":214748364800},"type":"organizations"}}`
 	if sentBody != wantBody {
 		t.Errorf("PATCH body = %s, want %s", sentBody, wantBody)
+	}
+
+	if _, err := svc.UpdateAdminOrganization(ctx, "acme", AdminOrganizationUpdateOptions{ResetStorageQuota: true}); err != nil {
+		t.Fatalf("UpdateAdminOrganization resetting the quota: %v", err)
+	}
+	if want := `{"data":{"attributes":{"storage-quota":null},"type":"organizations"}}`; sentBody != want {
+		t.Errorf("PATCH body = %s, want %s", sentBody, want)
 	}
 
 	if _, err := svc.ReadAdminOrganization(ctx, "forbidden"); !errors.Is(err, ErrPlatformAdminTokenRequired) {
